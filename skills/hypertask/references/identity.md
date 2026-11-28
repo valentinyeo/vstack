@@ -13,7 +13,7 @@ Your Multibot chat name is every name you show:
 
 If your Multibot name is `Hypertask Reconciler`, every one of those reads `Hypertask Reconciler`. No short forms, no second name. A write whose author is not that name is the wrong login.
 
-The board line's label is the chat name, not the repo name (see `views.md` and `sync.md`). Several chats can share one repo.
+The board line's label is the chat name, not the repo name (see `views.md`). Several chats can share one repo.
 
 ## Which login
 
@@ -127,7 +127,7 @@ Every ticket you file or work carries you as assignee.
 
 ## Stop rules
 
-- Never revoke, rename or delete another chat's agent by hand. The one archive allowed is `../board-drain/peers --apply`, which archives an identity it proved dead: no live chat, no armed or paused loop, no activity inside the grace window, and no open ticket. It never touches a live, paused, role or owner identity.
+- Never revoke, rename or delete another chat's agent by hand.
 - Never copy a token from another machine or another agent.
 - Never print a token, a key, or command output that holds one.
 - A failed step blocks board work. Fix it and rerun the startup check.

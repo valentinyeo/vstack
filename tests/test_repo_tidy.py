@@ -591,17 +591,17 @@ class TestStreamingManyRepos(unittest.TestCase):
         home = root / "home"
         projects = home / "projects"
         projects.mkdir(parents=True)
+        config = home / '.gitconfig'
+        config.write_text('[user]\n\tname = t\n\temail = t@example.com\n')
+        env = dict(os.environ, HOME=str(home), GIT_CONFIG_GLOBAL=str(config),
+                   GIT_CONFIG_NOSYSTEM='1')
         for index in range(20):
             repo = projects / ("stream-%02d" % index)
             repo.mkdir()
-            subprocess.run(["git", "init", "-q", str(repo)], check=True)
-            subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@example.com"],
-                           check=True)
-            subprocess.run(["git", "-C", str(repo), "config", "user.name", "t"], check=True)
+            subprocess.run(["git", "init", "-q", str(repo)], check=True, env=env)
             (repo / "f").write_text("x\n")
-            subprocess.run(["git", "-C", str(repo), "add", "f"], check=True)
-            subprocess.run(["git", "-C", str(repo), "commit", "-qm", "init"], check=True)
-        env = dict(os.environ, HOME=str(home))
+            subprocess.run(["git", "-C", str(repo), "add", "f"], check=True, env=env)
+            subprocess.run(["git", "-C", str(repo), "commit", "-qm", "init"], check=True, env=env)
         proc = subprocess.Popen(
             [sys.executable, "-u", str(TIDY), "--all", "--projects-root", str(projects)],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, bufsize=1)

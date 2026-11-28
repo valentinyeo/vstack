@@ -15,20 +15,6 @@ Run `"$HOME/.local/bin/vps-state"` from any directory. It reads /proc live on ev
 No central enforcer runs this for you. Set up your own check, once, for your own chat.
 
 1. In your own loop or launcher, run `"$HOME/.local/bin/vps-state" --can-launch worker` before you start a worker, or `--can-launch chat` before a chat. Exit 0 means start. Exit 1 means start one and ask again before a second. Exit 2 means hold. Further rules are in [What HOLD obliges](#what-hold-obliges).
-2. Optional: have the answer print as your session opens. Add this to your own project's `.claude/settings.json`. `install` puts the hook file at that path. It does not register it for you.
-
-```json
-{
-  "hooks": {
-    "SessionStart": [
-      { "hooks": [ { "type": "command", "command": "\"$HOME/.local/share/vstack/hooks/run-hook\" \"$HOME/.claude/hooks/vps-state-hook\"" } ] }
-    ]
-  }
-}
-```
-
-If that file already has a `SessionStart` list, add this entry to the list. `run-hook` warns and exits 0 for a missing or non-executable script, so the session still opens.
-
 ## When to run
 
 1. Before you start a chat, a worker, a build or a test run.
@@ -67,6 +53,6 @@ It reports, it never deletes. Clean only what this session made. Never touch ano
 - `load5` per core above 1.0 means the queue is longer than the machine.
 - cpu and io pressure are kernel averages of the share of time work waited.
 - memory needs 24G free before another worker, and the room line leaves that reserve alone.
-- disk at 85% used or more stops ADD (it answers CAREFUL, never HOLD): a worker still starts, and the line names `repo-tidy --prune-caches --project .` then `vps-tidy --apply`, the two commands that hand the space back. Under 80G free also stops new builds. On a small disk both free-GB floors shrink with it: ADD needs more than 20% of the disk free, HOLD below 7.5%, and a 400G or larger disk keeps the 80G and 30G numbers.
+- disk at 85% used or more stops ADD (it answers CAREFUL, never HOLD): a worker still starts, and the line names `repo-tidy --prune-caches --project .`, which removes only safe project caches. Under 80G free also stops new builds. On a small disk both free-GB floors shrink with it: ADD needs more than 20% of the disk free, HOLD below 7.5%, and a 400G or larger disk keeps the 80G and 30G numbers.
 
 If a line says unknown, that probe failed. Answer CAREFUL at best, never ADD.

@@ -50,7 +50,7 @@ Valentin Review, Done and Not now never move. On board 15 the protected columns 
 hypertask task move <ticket> --section "<name>"
 ```
 
-A hand move is allowed when the board is wrong and the reconcile will not fix it in time. Say why in an agent-lane note. A hand move is also a gap in the reconcile: report it (see `sync.md`).
+A hand move is allowed when the board is wrong and the reconcile will not fix it in time. Say why in an agent-lane note. A hand move is also a gap in the reconcile: report it through `hypertask feedback`.
 
 ## Worker leases
 
@@ -70,7 +70,7 @@ a feature branch starts normally; a directory outside git starts only when it ho
 
 A start on a board over its review-debt cap is refused the same way: exit 75 and one
 `lease: <KEY> held: board <id> review debt <N> > <cap> (Checks + AI Review); ship or
-review first` line, where the cap is `wip-cap`'s `REVIEW_DEBT_CAPS` row for that board
+review first` line, where the cap is `skills/hypertask-work/labels.py`'s `REVIEW_DEBT_CAPS` row for that board
 (the cards in Checks and AI Review, every label). An urgent ticket and a card already
 in a working column still start, and a board with no row is unchanged.
 
@@ -94,4 +94,4 @@ On the way out the lease prints one line with the worker's own exit code: `lease
 
 A worker is live when the lease is fresh and its PID exists, or when a live agent CLI process (`hax`, `pi`, `codex`, `cursor-agent`, `claude`, `opencode`, `gemini`) names the ticket in its arguments and is not under another worker's lease. A dead PID, a lease older than 15 minutes, a search, a grep or any other command that only reads the ticket is not a live worker.
 
-The lease syncs the card when the worker starts and ends, and takes the ticket as this chat's agent when nobody is assigned to it. A ticket a person or another agent already holds is left alone. See `sync.md`.
+The lease syncs the card when the worker starts and ends, and takes the ticket as this chat's agent when nobody is assigned to it. A ticket a person or another agent already holds is left alone. Use `reconcile --ticket <KEY>` for a read-only plan and add `--apply` to sync that card.

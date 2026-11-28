@@ -60,7 +60,7 @@ CMD_TIMEOUT = 5
 TMP_BUDGET = 5
 TMP_AGE_DAYS = 2
 STATUS_REL = os.path.join(".local", "state", "vps-load", "status")
-DISK_HINT = ("run repo-tidy --prune-caches --project . then vps-tidy --apply "
+DISK_HINT = ("run repo-tidy --prune-caches --project . "
              "to take the space back")
 
 PRINT_FLAGS = ("-p", "--print")

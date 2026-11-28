@@ -44,11 +44,6 @@ def main():
     evidence = Path(args.evidence)
     evidence.mkdir(parents=True, exist_ok=True)
 
-    plan_pick = Path.home() / '.local/bin/plan-pick'
-    if plan_pick.is_file():
-        gate = subprocess.run([str(plan_pick), '--claude-helper'], capture_output=True, text=True)
-        if gate.returncode != 0:
-            return skip('Claude is ahead of pace: ' + ' '.join(gate.stdout.split())[:200], evidence)
     claude = shutil.which('claude')
     if not claude:
         return skip('no claude binary on PATH', evidence)

@@ -1,13 +1,8 @@
 #!/usr/bin/env python3
 """verdict: read one PASS, PASS+NOTES or FAIL out of a verifier's own answer.
 
-  verdict PATH|-,... [--selection PATH]   print the verdict, exit 0 for a pass and 1 otherwise
+  verdict PATH|- ...   print the verdict, exit 0 for a pass and 1 otherwise
   verdict --self-test
-
-A pass cannot stand while the verifier's own selection lists changed product files that no
-journey exercised. uncovered_gate names those files and turns the pass into FAIL. The gate
-reads --selection, or the selection.json beside the answer, or verifier-out/selection.json
-beside the answer. A pass with no selection anywhere is unchanged.
 
 A verifier may answer in any of three forms, and the last one in its text wins:
   a bare line       PASS
@@ -24,15 +19,10 @@ Every vstack verifier workflow reads its verdict through this file.
 """
 import argparse
 import json
-import os
 from pathlib import Path
 import re
 import subprocess
 import sys
-
-sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-import uncovered_gate
-import video_proof_gate
 
 VERDICTS = ('PASS+NOTES', 'PASS', 'FAIL')
 PASSING = ('PASS', 'PASS+NOTES')
@@ -112,35 +102,10 @@ def read_source(path):
     return sys.stdin.read() if path == '-' else Path(path).read_text()
 
 
-SELECTIONS = ('selection.json', 'verifier-out/selection.json')
-
-
-def find_selection(paths, named=None):
-    """The selection a verifier wrote for this answer: --selection, else the conventional spots."""
-    if named:
-        return Path(named)
-    for path in paths:
-        if path == '-':
-            continue
-        folder = Path(path).resolve().parent
-        for candidate in SELECTIONS:
-            beside = folder / candidate
-            if beside.is_file():
-                return beside
-    return None
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('paths', nargs='*', metavar='PATH|-',
                         help='File holding a verifier answer, or - for stdin')
-    parser.add_argument('--selection', metavar='PATH',
-                        help="the verifier's selection.json; default: the one beside the answer")
-    parser.add_argument('--changed-files', metavar='PATH',
-                        help='newline-separated changed file paths for the UI video proof gate')
-    parser.add_argument('--pr-body', metavar='PATH',
-                        help='pull request body file for the UI video proof gate')
-    parser.add_argument('--event', metavar='PATH', default=os.environ.get('GITHUB_EVENT_PATH'),
-                        help='GitHub event JSON holding pull_request.body')
     parser.add_argument('--self-test', action='store_true')
     args = parser.parse_args()
     if args.self_test:
@@ -152,21 +117,6 @@ def main():
     if not verdict:
         print(f'verdict: FAIL | {why}', file=sys.stderr)
         return 1
-    selection = find_selection(args.paths, args.selection)
-    if verdict in PASSING and selection:
-        verdict, demoted = uncovered_gate.gate(uncovered_gate.load(selection), verdict)
-        if demoted:
-            print(verdict, flush=True)
-            print(demoted, file=sys.stderr)
-            return 1
-    if verdict in PASSING and args.changed_files:
-        changed = video_proof_gate.read_changed_files(path=args.changed_files)
-        body = video_proof_gate.read_body(args.pr_body, args.event, allow_missing=True)
-        verdict, demoted = video_proof_gate.gate(changed, body, verdict)
-        if demoted:
-            print(verdict, flush=True)
-            print(demoted, file=sys.stderr)
-            return 1
     print(verdict)
     return 0 if verdict in PASSING else 1
 

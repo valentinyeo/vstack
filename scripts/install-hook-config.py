@@ -44,6 +44,9 @@ def install_skill(skill, home):
     if target.is_symlink():
         target.unlink()
     target.mkdir(parents=True, exist_ok=True)
+    for link in target.iterdir():
+        if link.is_symlink() and not (skill / link.name).exists():
+            link.unlink()
     for source in skill.iterdir():
         if source.name == 'SKILL.md':
             continue

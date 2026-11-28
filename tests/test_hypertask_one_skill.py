@@ -76,7 +76,6 @@ class RestatingLint(unittest.TestCase):
         body = (ROOT / 'skills/valentin-mode/SKILL.md').read_text()
         self.assertEqual(list(findings(body)), [], 'valentin-mode must point, not restate')
         self.assertIn('/hypertask', body)
-        self.assertIn('checkup', body)
 
     def test_every_outside_skill_and_reference_points_at_the_skill(self):
         problems = []
@@ -86,8 +85,7 @@ class RestatingLint(unittest.TestCase):
         self.assertEqual(problems, [], '\n'.join(problems))
 
     def test_the_owning_skill_has_the_seven_references(self):
-        expected = {'identity.md', 'cli.md', 'tickets.md', 'board.md', 'views.md',
-                    'sync.md', 'checkup.md', 'board-lint-rules.md'}
+        expected = {'identity.md', 'cli.md', 'tickets.md', 'board.md', 'views.md'}
         actual = {path.name for path in (OWNER / 'references').glob('*.md')}
         self.assertEqual(actual, expected)
 

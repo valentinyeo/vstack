@@ -4,8 +4,7 @@ The version is a plain number: commits that touched the skill folder. version.sh
 lives next to the skill and is run here in throwaway repos: one level with
 origin/main, one a commit behind it, and one with no git at all. An installed
 copy has no history, so install writes a VERSION stamp and version.sh reads it
-when git cannot (VSTA-203). The skill's context.py hook runs it at the chat's
-first tool call and hands the line over.
+when git cannot (VSTA-203). Harness startup reads the script; owner chats can also run it directly.
 """
 
 import json
@@ -22,8 +21,8 @@ ROOT = Path(__file__).resolve().parents[1]
 SKILL_DIR = ROOT / 'skills/valentin-mode'
 SCRIPT = SKILL_DIR / 'version.sh'
 SKILL = SKILL_DIR / 'SKILL.md'
-LOAD_HOOK = 'python3 "$CLAUDE_PLUGIN_ROOT/context.py"'
-BULLET = '- **Version:** your first reply after loading names that version line.'
+LOAD_HOOK = 'python3 "$CLAUDE_PLUGIN_ROOT/no-bare-ids.py"'
+BULLET = 'Your first reply after loading names that version line.'
 LATEST = re.compile(r'^valentin-mode v\d+ \(latest\)$')
 BEHIND = re.compile(
     r'^valentin-mode v\d+, latest is v\d+ \(update the shared checkout\)$')
@@ -189,7 +188,7 @@ class LoadLine(unittest.TestCase):
     def test_the_hook_hands_the_chat_a_version_line(self):
         with tempfile.TemporaryDirectory() as home:
             result = subprocess.run(
-                ['python3', str(SKILL_DIR / 'context.py')],
+                ['python3', str(ROOT / 'hooks/harness-start.py')],
                 input='{"session_id": "load-line"}', capture_output=True, text=True,
                 timeout=60, env=dict(os.environ, HOME=home))
         self.assertEqual(result.returncode, 0, result.stderr)

@@ -33,18 +33,18 @@ class AntigravityInstallTest(unittest.TestCase):
                 source = (ROOT / 'skills/valentin-mode/SKILL.md').read_text()
                 self.assertEqual(installed.split('\n---', 1)[1], source.split('\n---', 1)[1])
                 self.assertIn('hooks/run-hook', installed)
-                self.assertTrue((link / 'context.py').samefile(ROOT / 'skills/valentin-mode/context.py'))
+                self.assertTrue((link / 'no-bare-ids.py').samefile(ROOT / 'skills/valentin-mode/no-bare-ids.py'))
             hooks = json.loads((home / '.gemini/config/hooks.json').read_text())
             block = hooks.get('vstack-valentin-mode', {})
-            self.assertIn('PreToolUse', block)
+            self.assertEqual(set(block), {'PreInvocation', 'Stop'})
             self.assertIn('Stop', block)
             joined = json.dumps(block)
-            self.assertIn('context.py', joined)
-            self.assertIn('idle-stop.py', joined)
+            self.assertIn('no-bare-ids.py', joined)
+            self.assertIn('harness-start.py', joined)
 
     def test_context_self_test_passes(self):
         result = subprocess.run(
-            ['python3', str(ROOT / 'skills/valentin-mode/context.py'), '--self-test'],
+            ['python3', str(ROOT / 'skills/valentin-mode/no-bare-ids.py'), '--self-test'],
             capture_output=True,
             text=True,
             check=False,

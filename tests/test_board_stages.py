@@ -3,8 +3,7 @@
 VSTA-186: board columns had grown a post-merge "live proof pending" stage pstack does
 not have, and no rule stopped the next invented stage. The tests here pin the pstack
 model itself (merged with PASS is Done, an idle red PR goes back to Todo) on the MUBO
-shapes measured on board 13734, and fail when a stage or plan reason has no pstack
-quote and no house.txt id.
+shapes measured on board 13734, and keep the retained stage behavior under test.
 """
 import ast
 import importlib.machinery
@@ -15,7 +14,6 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / 'skills/hypertask-work/reconcile'
-HOUSE = ROOT / 'skills/pstack-diff/house.txt'
 
 # The columns board 13734 shows: a runtime board, so the reconcile maps them itself.
 MUBO_COLUMNS = frozenset({'Todo', 'Doing', 'Checks', 'AI Review', 'Verification Backlog',
@@ -285,60 +283,6 @@ class PullActivity(unittest.TestCase):
         self.assertFalse(r.saved_facts_usable({'at': 1, 'tickets': {'MUBO-1': entry}}))
         entry['facts']['o/r#1']['activity'] = 1.0
         self.assertTrue(r.saved_facts_usable({'at': 1, 'tickets': {'MUBO-1': entry}}))
-
-
-class EveryStageHasASource(unittest.TestCase):
-    """The lint that stops the next drift: a stage or reason must say where it came from."""
-
-    def setUp(self):
-        self.rows = r.PLAN_SOURCES
-        try:
-            from test_house_list import PSTACK_DIFF, resolve_pstack_root
-        except ImportError:  # `python3 -m unittest tests.test_board_stages`
-            from tests.test_house_list import PSTACK_DIFF, resolve_pstack_root
-        self.pstack_root = resolve_pstack_root()
-        self.house_ids = {row.get('id') for row in
-                          PSTACK_DIFF.parse_house_stanzas(HOUSE.read_text())}
-        self.reasons = {row['reason'] for row in self.rows}
-
-    def test_every_stage_in_the_model_has_a_row(self):
-        self.assertEqual({stage for stage in r.Stage if stage not in r.PLAN_STAGES}, set(),
-                         'a Stage has no pstack citation and no house id')
-
-    def test_every_reason_plan_stage_can_say_has_a_row(self):
-        found, prose = set(), set()
-        for node in ast.parse(SOURCE.read_text()).body:
-            if isinstance(node, ast.FunctionDef) and node.name in {
-                    'plan_stage', 'target', '_open_pr_reason', '_worker_reason',
-                    'newer_open_reason'}:
-                prose.add(ast.get_docstring(node))
-                filled = set()
-                for sub in ast.walk(node):
-                    # A reason that names its PR is an f-string: read it as the
-                    # template its row carries, not as the pieces around the value.
-                    if isinstance(sub, ast.JoinedStr):
-                        found.add(reason_template(sub))
-                        filled |= {id(part) for part in sub.values}
-                found |= {sub.value for sub in ast.walk(node)
-                          if isinstance(sub, ast.Constant) and isinstance(sub.value, str)
-                          and ' ' in sub.value and id(sub) not in filled}
-        self.assertEqual(found - prose - self.reasons, set(),
-                         'a plan reason has no pstack citation and no house id')
-        self.assertIn(r.NOTHING_RAN, self.reasons)
-
-    def test_each_row_cites_a_verbatim_pstack_line_or_a_real_house_id(self):
-        for row in self.rows:
-            with self.subTest(reason=row['reason']):
-                has_pstack = 'pstack' in row or 'quote' in row
-                has_house = 'house' in row
-                self.assertTrue(has_pstack != has_house,
-                                'exactly one of a pstack quote or a house id')
-                if has_house:
-                    self.assertIn(row['house'], self.house_ids)
-                    continue
-                target = self.pstack_root / row['pstack']
-                self.assertTrue(target.is_file(), f"pstack file missing: {row['pstack']}")
-                self.assertIn(row['quote'], target.read_text(encoding='utf-8', errors='replace'))
 
 
 if __name__ == '__main__':

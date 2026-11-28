@@ -36,35 +36,56 @@ def load(name, path):
 
 reconcile = load('fleet_reconcile', Path(__file__).with_name('reconcile'))
 session = load('fleet_session', Path(__file__).with_name('session_login.py'))
-wip = load('board_drain_wip_cap', Path(__file__).resolve().parents[1] / 'board-drain' / 'wip-cap')
-LOOP_STATE = Path(__file__).resolve().parents[1] / 'board-drain' / 'loop-state'
-LOOP_ERRORS = (*wip.ERRORS, ImportError)
-_loop_state = None
+wip = reconcile.wip
 
 
-def loop_state():
-    """The one owner of loop state, loaded on first use, the way the hook loads it."""
-    global _loop_state
-    if _loop_state is None:
-        _loop_state = (sys.modules.get('board_drain_loop_state')
-                       or load('board_drain_loop_state', LOOP_STATE))
-    return _loop_state
+def label_records():
+    """Read existing chat labels without depending on the retired loop runner."""
+    directory = Path(os.environ.get('BOARD_DRAIN_STATE_DIR') or
+                     Path.home() / '.local/state/board-drain')
+    records = []
+    for path in sorted(directory.glob('*.json')):
+        try:
+            record = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(record, dict) and isinstance(record.get('label'), str):
+            records.append(record)
+    return records
 
 
-def own_label():
-    """The board label of the chat starting this worker, or '' when it cannot be read."""
-    try:
-        return loop_state().own_label()
-    except LOOP_ERRORS:
-        return ''
+def own_label(env=None):
+    """The starting chat's label, from its name or nearest parent process."""
+    env = os.environ if env is None else env
+    name = str(env.get('BOARD_DRAIN_NAME') or '').strip()
+    if not name:
+        for key in session.TAB_KEYS:
+            if env.get(key):
+                name = session.session_name(Path(env.get('HOME') or Path.home()), env[key])
+                if name:
+                    break
+    records = label_records()
+    for record in records:
+        if name and record.get('name') == name and record['label'].strip():
+            return record['label'].strip()
+    pid, above = os.getppid(), []
+    while pid > 1 and pid not in above:
+        above.append(pid)
+        try:
+            fields = (reconcile.PROC / str(pid) / 'stat').read_text().rsplit(')', 1)[1].split()
+            pid = int(fields[1])
+        except (OSError, ValueError, IndexError):
+            break
+    mine = [record for record in records if record.get('host') == socket.gethostname()
+            and record.get('owner_pid') in above and record['label'].strip()]
+    latest = max(mine, key=lambda record: reconcile.moment(record.get('armed_at')) or 0.0,
+                 default={})
+    return latest.get('label', '').strip()
 
 
 def chat_labels():
-    """The labels chats here drain; a label outside these is no start's cap."""
-    try:
-        return loop_state().chat_labels()
-    except LOOP_ERRORS:
-        return frozenset()
+    return frozenset(record['label'].strip().casefold() for record in label_records()
+                     if record['label'].strip())
 
 
 def write(key, action, pid, directory=None, now=None):

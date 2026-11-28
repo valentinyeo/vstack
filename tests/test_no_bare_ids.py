@@ -7,8 +7,8 @@ a key like ABCD-123 sits outside a full https:// link. Code blocks and his own q
 Valentin, 2026-11-24: "agents must reply with hypertask tickets and pr urls, never JUST pr urls", so the same
 hook blocks a reply that shows a pull request link with no ticket link beside it.
 
-The hook is declared in skills/valentin-mode/SKILL.md's frontmatter, the way context.py and responsive
-mode's said-started.py are, so it runs in every valentin-mode chat and nowhere else.
+The hook is declared in skills/valentin-mode/SKILL.md's frontmatter and also used by Antigravity.
+It reads transcripts inline without importing another skill.
 """
 import json
 import shutil
@@ -132,6 +132,21 @@ class NoBareIds(unittest.TestCase):
                 result = self.hook(payload=payload)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout.strip(), '')
+
+    def test_antigravity_reply_is_read_without_the_retired_reader(self):
+        entries = [{'type': 'PLANNER_RESPONSE', 'source': 'MODEL', 'content': 'VSTA-357 is ready'}]
+        self.assertIn('VSTA-357', self.reason(self.hook(entries=entries)))
+        entries.append({'type': 'PLANNER_RESPONSE', 'source': 'SYSTEM', 'content': 'not a reply'})
+        self.assertIn('VSTA-357', self.reason(self.hook(entries=entries)))
+
+    def test_last_main_assistant_reply_wins_over_sidechains(self):
+        entries = [say('The cleanup is ready.'), dict(say('VSTA-357 is ready'), isSidechain=True)]
+        result = self.hook(entries=entries)
+        self.assertEqual(result.stdout, '')
+
+    def test_last_assistant_payload_is_used_when_transcript_is_missing(self):
+        result = self.hook(payload=json.dumps({'last_assistant_message': 'VSTA-357 is ready'}))
+        self.assertIn('VSTA-357', self.reason(result))
 
     def test_its_self_test_passes(self):
         result = subprocess.run([sys.executable, str(HOOK), '--self-test'], text=True, capture_output=True)

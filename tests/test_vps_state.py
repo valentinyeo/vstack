@@ -1,4 +1,4 @@
-"""Tests for skills/vps-state/vps-state, hooks/vps-state-hook and the verify skill.
+"""Tests for skills/vps-state/vps-state and its verification journey.
 
 Every run is fed fixtures under tests/fixtures/vps-state, never this host, so the
 answers are the same on GitHub's runners as here. Fixtures hold real /proc files.
@@ -18,7 +18,6 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "skills" / "vps-state" / "vps-state"
-HOOK = ROOT / "hooks" / "vps-state-hook"
 VERIFY = ROOT / ".claude" / "skills" / "verify-vstack" / "tools" / "vps-state"
 VERIFY_RUN = VERIFY / "run"
 FIX = ROOT / "tests" / "fixtures" / "vps-state"
@@ -337,7 +336,7 @@ class DiskWarning(unittest.TestCase):
         line = self.disk_line(result)
         self.assertIn("85% used", line)
         self.assertIn("repo-tidy --prune-caches", line)
-        self.assertIn("vps-tidy --apply", line)
+        self.assertNotIn("vps-tidy", line)
 
     def test_below_the_warning_line_still_adds(self):
         # 84% used: no warning, no block, one more worker fits.
@@ -524,36 +523,6 @@ class BrokenProbes(unittest.TestCase):
         self.assertIn("unknown", proc.stdout.lower())
 
 
-class SessionHook(unittest.TestCase):
-    def test_hook_is_executable(self):
-        self.assertTrue(os.access(HOOK, os.X_OK), HOOK)
-
-    def test_hook_prints_one_server_line_fast(self):
-        home = pathlib.Path(tempfile.mkdtemp(prefix="vps-state-hook-"))
-        env = dict(os.environ)
-        env["HOME"] = str(home)
-        env["PATH"] = "/usr/bin:/bin"
-        env.pop("VPS_STATE_PROC", None)
-        start = time.monotonic()
-        proc = subprocess.run([str(HOOK)], env=env, capture_output=True, text=True, timeout=30)
-        elapsed = time.monotonic() - start
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertLess(elapsed, 3.0, "hook took {:.1f}s".format(elapsed))
-        lines = [line for line in proc.stdout.splitlines() if line.strip()]
-        server = [line for line in lines if line.startswith("Server: ")]
-        self.assertEqual(len(server), 1, proc.stdout)
-        self.assertIn("run ~/.local/bin/vps-state before starting chats or workers", proc.stdout)
-        self.assertTrue(server[0].strip() != "Server:", proc.stdout)
-
-    def test_hook_exits_0_with_no_script_and_prints_nothing(self):
-        home = pathlib.Path(tempfile.mkdtemp(prefix="vps-state-hook-"))
-        env = dict(os.environ)
-        env["HOME"] = str(home)
-        env["PATH"] = "/usr/bin:/bin"
-        env["VPS_STATE_BIN"] = "/nonexistent/vps-state"
-        proc = subprocess.run([str(HOOK)], env=env, capture_output=True, text=True, timeout=30)
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(proc.stdout.strip(), "")
 
 
 class ClaudeBashPath(unittest.TestCase):
@@ -596,13 +565,6 @@ class ClaudeBashPath(unittest.TestCase):
                 else:
                     self.assertIn(proc.returncode, (0, 1, 2, 3), proc.stderr)
 
-    def test_hook_prints_its_line_without_127(self):
-        home = self.installed_home()
-        proc = self.run_in_minimal_env([str(HOOK)], home)
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn("Server: ", proc.stdout)
-        self.assertNotIn("command not found", proc.stderr)
-        self.assertNotIn("No such file or directory", proc.stderr)
 
     def test_docs_name_no_bare_command(self):
         for path in DOCS:
@@ -616,11 +578,10 @@ class ClaudeBashPath(unittest.TestCase):
 class VerifySkillPaths(unittest.TestCase):
     def test_run_resolves_the_script_and_the_hook_by_absolute_path(self):
         run_skill = load_verify_run()
-        for path in (run_skill.DEFAULT_SCRIPT, run_skill.HOOK):
+        for path in (run_skill.DEFAULT_SCRIPT,):
             self.assertTrue(path.is_absolute(), "{} is not absolute".format(path))
             self.assertTrue(path.is_file(), "{} is missing".format(path))
         self.assertEqual(run_skill.DEFAULT_SCRIPT.resolve(), SCRIPT.resolve())
-        self.assertEqual(run_skill.HOOK.resolve(), HOOK.resolve())
 
 
 class Install(unittest.TestCase):
@@ -636,9 +597,7 @@ class Install(unittest.TestCase):
         link = home / ".local" / "bin" / "vps-state"
         self.assertTrue(link.is_symlink(), link)
         self.assertEqual(link.resolve(), SCRIPT.resolve())
-        hook = home / ".claude" / "hooks" / "vps-state-hook"
-        self.assertTrue(hook.is_symlink(), hook)
-        self.assertEqual(hook.resolve(), HOOK.resolve())
+
 
 
 class VerifySkillGrade(unittest.TestCase):

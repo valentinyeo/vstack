@@ -29,7 +29,7 @@ Dry run by default. `--apply` removes.
 
 ## Set up your own check
 
-After each merge, run `"$HOME/.local/bin/repo-tidy" --apply --mine "<main checkout>" --branch "<your merged branch>"` from outside the finished worktree. On a new project, run `"$HOME/.local/bin/repo-tidy" --apply --project "<main checkout>"` once and read the holds. Keep every gate. Retry held items on your own next loop tick. PR housekeeping retains your observed PR as `cleanup` until its local refs are gone, even after a worker exits. No timer cleans other chats' work.
+After each merge, run `"$HOME/.local/bin/repo-tidy" --apply --mine "<main checkout>" --branch "<your merged branch>"` from outside the finished worktree. On a new project, run `"$HOME/.local/bin/repo-tidy" --apply --project "<main checkout>"` once and read the holds. Keep every gate. Retry held items on your own next loop tick. No timer cleans other chats' work.
 
 ## The gates
 
@@ -104,9 +104,8 @@ directory under repo-tidy.
 
 `--quick` asks GitHub nothing, fetches nothing and writes no log, so a loop tick
 can run it. It prints one `TIDY <path>` line per folder that already passes the
-local gates, and `tidy: PASS` when there are none. `skills/board-drain/drain-check`
-runs it, so a merge that kept its folder shows up as a finding without anyone
-remembering it. What local git cannot see, such as a squash merge, waits for the
+local gates, and `tidy: PASS` when there are none. What local git cannot see,
+such as a squash merge, waits for the
 gated `--apply` run; `--quick` never removes anything.
 
 ## Proof

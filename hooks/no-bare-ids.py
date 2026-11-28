@@ -15,20 +15,17 @@ What is ignored, because it is not a ticket named at him:
   - anything inside a full https:// URL, which tells him where the ticket is
   - encoding and standard names such as UTF-8 and SHA-256
 
-Declared in skills/valentin-mode/SKILL.md's frontmatter Stop hooks, so it runs in every valentin-mode chat
-and nowhere else. The reply is read through skills/responsive-mode/reply-check.py's events(), the one
-transcript reader, not a second copy. Fails open: any problem allows the stop.
+Declared in skills/valentin-mode/SKILL.md's Stop hook. Reads the last assistant
+reply directly and fails open on missing or unreadable transcripts.
 
 no-bare-ids.py              hook mode, reads hook JSON on stdin
 no-bare-ids.py --self-test
 """
-import importlib.util
 import json
 import re
 import sys
 from pathlib import Path
 
-REPLY_CHECK = Path(__file__).resolve().parents[1] / "skills/responsive-mode/reply-check.py"
 KEY = re.compile(r"(?<![A-Za-z0-9_/-])([A-Z]{2,6}-\d{2,6})(?![A-Za-z0-9_])")
 FENCE = re.compile(r"```.*?(?:```|\Z)", re.S)
 INLINE = re.compile(r"`[^`\n]*`")
@@ -85,25 +82,39 @@ def lone_pr_links(reply):
     return found
 
 
-def load_reader():
+def last_reply(path):
+    text = ""
     try:
-        spec = importlib.util.spec_from_file_location("reply_check", REPLY_CHECK)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return module
-    except Exception:
-        return None
+        lines = Path(path).read_text(errors="ignore").splitlines()[-2000:]
+    except (OSError, TypeError):
+        return text
+    for line in lines:
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict) or entry.get("isSidechain"):
+            continue
+        if entry.get("type") == "assistant":
+            message = entry.get("message") or {}
+            content = message.get("content") if isinstance(message, dict) else None
+        elif entry.get("type") == "PLANNER_RESPONSE" and entry.get("source") in (None, "MODEL"):
+            content = entry.get("content")
+        else:
+            continue
+        if isinstance(content, list):
+            content = "\n".join(block["text"] for block in content
+                                if isinstance(block, dict) and block.get("type") == "text"
+                                and isinstance(block.get("text"), str))
+        if isinstance(content, str) and content.strip():
+            text = content
+    return text
 
 
 def reply_text(payload):
-    """The chat's last assistant reply, or "" when the transcript has none to read."""
-    path = payload.get("transcript_path") or ""
-    reader = load_reader()
-    if reader is not None and path:
-        try:
-            text = reader.last_reply(path)
-        except Exception:
-            text = ""
+    path = payload.get("transcript_path")
+    if path:
+        text = last_reply(path)
         if text:
             return text
     fallback = payload.get("last_assistant_message")

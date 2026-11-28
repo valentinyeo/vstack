@@ -48,10 +48,10 @@ def self_test():
     else:
         fragment = json.loads(FRAGMENT.read_text())
         block = fragment.get('vstack-valentin-mode', {})
-        if 'PreToolUse' not in block or 'Stop' not in block:
+        if set(block) != {'PreInvocation', 'Stop'}:
             bad.append('fragment missing valentin-mode events')
         commands = json.dumps(block)
-        if 'context.py' not in commands or 'idle-stop.py' not in commands:
+        if 'harness-start.py' not in commands or 'no-bare-ids.py' not in commands:
             bad.append('fragment missing hook commands')
     with tempfile.TemporaryDirectory() as raw:
         home = Path(raw)

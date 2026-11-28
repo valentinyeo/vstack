@@ -159,28 +159,30 @@ class HookPaths(unittest.TestCase):
         staged.symlink_to(ROOT / 'skills/valentin-mode')
         env = {**self.env, 'VSTACK_INSTALL_ANYWHERE': '1',
                'VSTACK_DIR': str(self.home / '.local/share/vstack')}
-        for _ in range(2):
+        for run in range(2):
             result = subprocess.run([str(ROOT / 'install')], env=env,
                                     capture_output=True, text=True, timeout=60)
             self.assertEqual(result.returncode, 0, result.stderr)
+            if run == 0:
+                (staged / 'context.py').symlink_to('/retired/context.py')
+        self.assertFalse((staged / 'context.py').is_symlink())
         self.assertEqual(settings.stat().st_mode & 0o777, 0o600)
-        command = json.loads(settings.read_text())['hooks']['UserPromptSubmit'][0]['hooks'][0]['command']
-        self.assertEqual(command.count('hooks/run-hook'), 1)
+        self.assertEqual(json.loads(settings.read_text())['hooks']['UserPromptSubmit'], [])
         self.assertEqual(local.read_bytes(), unrelated)
         self.assertEqual((ROOT / 'skills/valentin-mode/SKILL.md').read_bytes(), source)
         skill = self.home / '.claude/skills/valentin-mode'
         installed = (skill / 'SKILL.md').read_text()
         commands = [line.split('command:', 1)[1].strip() for line in installed.splitlines()
                     if line.strip().startswith('command:')]
-        self.assertEqual(len(commands), 4)
+        self.assertEqual(len(commands), 1)
         self.assertTrue(all('hooks/run-hook' in c for c in commands))
         # Remove the installed script, then invoke the actual installed frontmatter command.
-        (skill / 'context.py').unlink()
+        (skill / 'no-bare-ids.py').unlink()
         done = subprocess.run(['sh', '-c', commands[0]],
                               env={**env, 'CLAUDE_PLUGIN_ROOT': str(skill)},
                               input='{}', capture_output=True, text=True, timeout=10)
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn('context.py', done.stderr)
+        self.assertIn('no-bare-ids.py', done.stderr)
 
     def test_repo_mode_never_checks_home_settings(self):
         self.settings(self.home / '.claude/settings.json', 'python3 /absent.py')

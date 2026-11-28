@@ -66,7 +66,7 @@ class InstallGuard(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         link = self.home / '.claude' / 'skills' / 'valentin-mode'
         self.assertEqual(link.resolve(), self.home / '.local/state/vstack/skills/valentin-mode')
-        self.assertTrue((link / 'context.py').samefile(ROOT / 'skills/valentin-mode/context.py'))
+        self.assertTrue((link / 'no-bare-ids.py').samefile(ROOT / 'skills/valentin-mode/no-bare-ids.py'))
 
     def test_escape_refuses_the_real_home(self):
         """A worker ran install with VSTACK_INSTALL_ANYWHERE=1 and rewired every chat."""
