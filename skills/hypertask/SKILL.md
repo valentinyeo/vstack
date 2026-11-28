@@ -2,10 +2,10 @@
 name: hypertask
 description: >-
   Everything an agent needs to work with Hypertask: its own agent login, the
-  hypertask CLI, tickets and comments, columns and worker leases, views and
-  labels, board sync, the checkup, and what to file a ticket for. Use for any
+  hypertask CLI, tickets and comments, columns, worker leases, views and
+  labels. Use for any
   Hypertask work: filing, onboarding or writing a ticket, comments, boards,
-  views, agent login, board sync, the checkup, or when Hypertask cannot do
+  views, agent login, worker leases, or when Hypertask cannot do
   what you need.
 ---
 
@@ -32,14 +32,9 @@ Prior art: pstack `poteto-mode` was checked for task workflow rules; it covers s
 | `references/tickets.md` | Filing, onboarding or writing a ticket or comment: parts, labels, Questions, the guard. |
 | `references/board.md` | Creating or moving a ticket: columns, true column, protected columns, manual overrides, worker leases. |
 | `references/views.md` | Setting up your own view and label, or reading a board line. |
-| `references/sync.md` | Setting up or debugging board sync: lease events, the board watcher, status records, reconcile flags, reporting a miss. |
-| `references/checkup.md` | Running the checkup: the checks and what each one fixes. |
-| `references/board-lint-rules.md` | Board rule ids, what enforces each, and the read-only lint command. |
 
-## Three commands
+## Commands
 
 **File a ticket from one line.** `/hypertask <the problem or ask>` files one ticket on the project's board, as you, with a brain tag, then onboards it. Read `references/tickets.md` first.
 
 **Onboard a ticket by id.** `/hypertask VSTA-33` or a ticket URL sets you up on that ticket: read it, move it to its working column, put your name on it, print the `/rename` line. Read `references/tickets.md` first.
-
-**Run the checkup.** `/hypertask checkup` health-checks your own board and view, fixes your gaps, and reports one line per check. Read `references/checkup.md` first.

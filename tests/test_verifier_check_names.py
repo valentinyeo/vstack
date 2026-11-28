@@ -1,7 +1,6 @@
 """VSTA-193: vstack's own verifier check counts as the PASS on a merged PR.
 
-vstack's verifier is the `verifier` job of .github/workflows/pstack-sources.yml (house
-delta `github-actions-verifier` in skills/pstack-diff/house.txt), not pstack's
+vstack's verifier is the `verifier` job of .github/workflows/pstack-sources.yml , not pstack's
 `pstack-verifier`. The board sync read only the pstack name, so vstack PRs #344, #342,
 #337 and #315 merged with a real PASS on their merged head and their cards went back to
 Todo as "merged without PASS".

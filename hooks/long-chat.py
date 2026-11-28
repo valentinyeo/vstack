@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""UserPromptSubmit, Stop, and PreCompact (auto): valentin-mode chats hand off before autocompact.
+"""UserPromptSubmit, Stop, and PreCompact (auto): chats hand off before autocompact.
 
 Context size is the last assistant message.usage total in the transcript JSONL, read from the
 file end. Soft threshold injects additionalContext once per 10% band; hard threshold blocks Stop
@@ -9,7 +9,6 @@ FAIL-OPEN: any exception exits 0 with no output.
 
 long-chat.py --self-test
 """
-import importlib.util
 import json
 import os
 import re
@@ -38,12 +37,6 @@ FRESH_TAIL = 500
 SKILL = '~/.claude/skills/long-chat/SKILL.md'
 READ_CHUNK = 1 << 20
 MAX_TAIL_LINES = 4000
-
-_spec = importlib.util.spec_from_file_location(
-    'valentin_mode_loaded',
-    Path(__file__).resolve().with_name('valentin_mode_loaded.py'))
-valentin = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(valentin)
 
 
 def state_dir(home):
@@ -477,8 +470,6 @@ def warn_no_host(paused=False):
 
 
 def user_prompt(payload, env):
-    if not valentin.loaded(payload.get('transcript_path')):
-        return {}
     session_id = payload.get('session_id')
     if not session_id:
         return {}
@@ -506,8 +497,6 @@ def stop_or_precompact(payload, env, event_name):
     if event_name == 'PreCompact' and payload.get('trigger') != 'auto':
         return {}
     if payload.get('stop_hook_active'):
-        return {}
-    if not valentin.loaded(payload.get('transcript_path')):
         return {}
     session_id = payload.get('session_id')
     if not session_id:
@@ -549,11 +538,6 @@ def hook(payload, env):
 
 
 def self_test():
-    loaded_mark = (
-        '{"type":"user","message":{"content":[{"type":"tool_result",'
-        '"content":"Base directory for this skill: /x/valentin-mode\\n"}]}}\n'
-    )
-
     def write_transcript(where, name, assistant_usage, model='claude-sonnet', extra_user=''):
         path = where / name
         usage_json = json.dumps(assistant_usage)
@@ -565,7 +549,7 @@ def self_test():
             + usage_json
             + '}}\n'
         )
-        path.write_text(loaded_mark + body)
+        path.write_text(body)
         return str(path)
 
     with tempfile.TemporaryDirectory() as temp:
@@ -589,7 +573,7 @@ def self_test():
         sid = 'sess-a'
 
         assert hook({'hook_event_name': 'UserPromptSubmit', 'session_id': sid,
-                     'transcript_path': str(plain)}, env) == {}, 'not loaded -> nothing'
+                     'transcript_path': str(plain)}, env) == {}, 'no usage -> nothing'
         assert hook({'hook_event_name': 'UserPromptSubmit', 'session_id': sid,
                      'transcript_path': small}, env) == {}, 'under soft -> nothing'
 

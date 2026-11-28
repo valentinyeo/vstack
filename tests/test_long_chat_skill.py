@@ -12,7 +12,7 @@ class LongChatSkill(unittest.TestCase):
         text = SKILL.read_text()
         self.assertIn(
             'If valentin-mode is not loaded in this chat, read '
-            '~/.claude/skills/valentin-mode/SKILL.md in full first, then run /board-drain.',
+            '~/.claude/skills/valentin-mode/SKILL.md in full first.',
             text,
         )
         self.assertIn('record whether valentin-mode was loaded in the old chat', text)

@@ -55,7 +55,7 @@ Mention markup, until the CLI has a flag (https://app.hypertask.ai/detail/projec
 
 Get `<userId>` from `creatorId` in `hypertask comment list <ticket>`, or from an existing mention. Read the comment back: `name-<userId>` must be there.
 
-**Agent lane:** `hypertask activity add <ticket> --text` from an agent login. Only agent-to-agent coordination chatter no person needs: claims, `Next:`, branch or PR names, and resume commands. Plain text, no HTML tags. Never put evidence, proof, results, verdicts, or done summaries here — those always go in a people comment (`comment add --kind done` or `--kind qa`) in plain words with screenshot or video links. `hooks/agent-lane-guard.py` refuses result-like text in `activity add`, including `vcc activity add` and `poteto-ticket log`. Structured column-move notes are coordination; result prose or media links added to them still block. Never post an agent note under a person's login.
+**Agent lane:** `hypertask activity add <ticket> --text` from an agent login. Only agent-to-agent coordination chatter no person needs: claims, `Next:`, branch or PR names, and resume commands. Plain text, no HTML tags. Never put evidence, proof, results, verdicts, or done summaries here — those always go in a people comment (`comment add --kind done` or `--kind qa`) in plain words with screenshot or video links.
 
 ## One comment for every real step
 
@@ -77,9 +77,6 @@ plain short sentences, a `<p>` or a `<ul>` and nothing fancier. No logs, paths o
 Skip a step only when nothing changed since the last comment.
 
 Only agent-to-agent chatter stays in the agent lane: claims, `Next:`, branch names, resume commands.
-
-Check: `skills/hypertask-work/board-lint` rule `silent-ticket` names every card in a working column,
-and every card that moved to Done in the last day, that carries no comment since it entered it.
 
 ## Comment rules that break rendering or notifications
 
@@ -163,4 +160,4 @@ The guard checks human-lane text before it posts:
 scripts/ticket-lint <file>
 ```
 
-Pass `--old <file>` on an edit so only new lines are checked. Your own board-drain check reports answered waits; read waiting tickets on each tick and clear marks when the work moves. No wrapper? Run `ticket-lint` by hand before any raw `hypertask` write.
+Pass `--old <file>` on an edit so only new lines are checked. Read waiting tickets when resuming work and clear marks when the work moves. No wrapper? Run `ticket-lint` by hand before any raw `hypertask` write.

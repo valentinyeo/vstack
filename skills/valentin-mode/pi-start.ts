@@ -2,8 +2,7 @@ import { execFile } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-// A chat switched from Claude to Pi dropped valentin-mode and its board drain loop: Pi runs no
-// skill frontmatter hook, so nothing handed it the version line or the re-arm order (VSTA-305).
+// Pi loads the personal rules without a skill-frontmatter startup hook.
 
 interface StartContext {
   customType: string;
@@ -19,13 +18,12 @@ interface PiApi {
 export default function (pi: PiApi) {
   pi.on("session_start", () => {
     execFile(
-      "python3",
-      [join(homedir(), ".claude", "hooks", "harness-start.py"),
-       "--harness", "pi", "--event", "start"],
+      "sh",
+      [join(homedir(), ".pi", "agent", "skills", "valentin-mode", "version.sh")],
       { timeout: 5000, env: process.env },
       (_error: Error | null, stdout: string) => {
-        const text = (stdout || "").trim();
-        if (!text) return;
+        const text = (stdout || "").trim() +
+          "\nRead ~/.pi/agent/skills/valentin-mode/SKILL.md in full before your first reply.";
         pi.sendMessage(
           { customType: "vstack-valentin-mode", content: text, display: false },
           { deliverAs: "nextTurn" },

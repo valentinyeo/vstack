@@ -126,8 +126,8 @@ stamp_version
 
 # Retired skills that now live inside another skill. Move a real folder to the
 # dupes store; never delete it. A link is the old install, so drop the link.
-for name in ticket hypertask-checkup; do
-  for dest in "${dests[@]}"; do
+for name in ticket hypertask-checkup board-drain vps-tidy responsive-mode pstack-diff fleet-report pr-housekeeping test-timeout deep-work deeper; do
+  for dest in "${dests[@]}" "$HOME/.local/state/vstack/skills"; do
     t="$dest/$name"
     if [ -L "$t" ]; then
       rm -f "$t"
@@ -151,9 +151,6 @@ for hook in "$ROOT"/hooks/*; do
   link_one "$(basename "$hook")" "$hook" "$HOME/.claude/hooks"
 done
 link_one vps-state "$ROOT/skills/vps-state/vps-state" "$HOME/.local/bin"
-# vps-tidy is the one cleaner for temp files, caches, docker leftovers and stray
-# programs. Any chat runs it from its own loop; this script only links the tool.
-link_one vps-tidy "$ROOT/skills/vps-tidy/vps-tidy" "$HOME/.local/bin"
 link_one excalidraw-share "$ROOT/skills/excalidraw/excalidraw-share" "$HOME/.local/bin"
 link_one ci-key-set "$ROOT/tools/ci-key-set" "$HOME/.local/bin"
 
@@ -185,29 +182,6 @@ else
   echo "vstack install: skip antigravity hooks (no $ROOT/scripts/merge-antigravity-hooks.py)" >&2
 fi
 
-# The pacer rule follows a chat to Codex and Antigravity: an owner chat there reads the rule
-# from its own rule file and is refused by the same guard, whatever harness it switched to
-# (VSTA-283). One rule text, marked blocks, and a hooks merge that keeps every entry already there.
-# A partial checkout has no config or rule text, so a missing script skips like the merge above.
-if [ -f "$ROOT/scripts/install-pacer-rules.py" ]; then
-  python3 "$ROOT/scripts/install-pacer-rules.py" || {
-    echo "vstack install: install-pacer-rules failed; Codex and Antigravity chats have no pacer rule" >&2
-    exit 1
-  }
-else
-  echo "vstack install: skip Codex and Antigravity pacer rules (no $ROOT/scripts/install-pacer-rules.py)" >&2
-fi
-
-# Pacer workers on OpenCode and Antigravity never run Claude hooks, so the same refusal
-# is generated as a command shim on a folder plan-pick puts first on a worker's PATH
-# (VSTA-165). The shims come from the config the hook reads, so the two cannot drift.
-python3 "$ROOT/scripts/worker-shims" --dir "$HOME/.local/state/vstack/worker-shims" \
-  --hook "$HOME/.claude/hooks/heavy-local-guard.py" \
-  --pr-cap-hook "$HOME/.claude/hooks/pr-cap-guard.py" \
-  --agent-lane-hook "$HOME/.claude/hooks/agent-lane-guard.py" || {
-  echo "vstack install: worker-shims failed; pacer workers have no guard" >&2
-}
-
 # Record the commit this install came from. A chat links to this checkout, so a
 # chat that reports a broken hook can be tied to the tree it is actually
 # running, rather than the one someone thought was installed (VSTA-137).
@@ -234,11 +208,10 @@ PY
 link_one repo-tidy "$ROOT/skills/repo-tidy/repo-tidy" "$HOME/.local/bin"
 link_one vstack-feedback "$ROOT/skills/vstack-feedback/vstack-feedback" "$HOME/.local/bin"
 link_one failed-handover "$ROOT/skills/long-chat/failed-handover" "$HOME/.local/bin"
-link_one worker-shims "$ROOT/scripts/worker-shims" "$HOME/.local/bin"
 
 # Remove retired registrations before their links, including the old bare Python
 # command that would otherwise block every prompt when its file disappears.
-retired_hooks=(claude-helper-gate.py gh-watch-guard.py launch-gate.py plan-pick-only.py pstack-reply.py reconcile-auto.py repo-tidy-stop)
+retired_hooks=(claude-helper-gate.py gh-watch-guard.py launch-gate.py plan-pick-only.py pstack-reply.py reconcile-auto.py repo-tidy-stop agent-identity-guard.py agent-lane-guard.py ask-first-guard.py billing-quiet.py board-drain-guard.py book-check.py heavy-local-guard.py out-of-bounds.py pr-cap-guard.py pstack-new-gates.py pstack-source.py said-started.py skill-update.py subagent_call.py test-timeout-guard.py ticket-way.py token-ladder-prompt.py valentin_mode_loaded.py vps-state-hook context.py reply-check.py idle-stop.py)
 python3 - "$HOME/.claude/settings.json" "$ROOT/.claude/settings.local.json" -- "${retired_hooks[@]}" <<'PY'
 import json
 import os
@@ -247,7 +220,7 @@ import re
 import sys
 
 split = sys.argv.index('--')
-pattern = re.compile(r'/hooks/(?:' + '|'.join(re.escape(name) for name in sys.argv[split + 1:])
+pattern = re.compile(r'/(?:'  + '|'.join(re.escape(name) for name in sys.argv[split + 1:])
                      + r''')(?=[\s"';]|$)''')
 for name in sys.argv[1:split]:
     path = Path(name)
@@ -277,53 +250,35 @@ for name in sys.argv[1:split]:
         os.replace(temporary, path)
 PY
 
-# A hook named only in a repo's .claude/settings.json fires only in chats whose cwd is
-# that repo, so a Multi Bot chat on its own project reached neither the PR cap nor the
-# valentin-mode reload (VSTA-204, VSTA-207). Register the hooks every chat needs in user
-# settings through run-hook, once however often this runs.
-SKILL_UPDATE_HOOK='{"type": "command", "command": "\"$HOME/.local/share/vstack/hooks/run-hook\" \"$HOME/.claude/hooks/skill-update.py\""}'
-PR_CAP_HOOK='{"type": "command", "command": "\"$HOME/.local/share/vstack/hooks/run-hook\" \"$HOME/.claude/hooks/pr-cap-guard.py\"", "timeout": 30}'
-AGENT_LANE_HOOK='{"type": "command", "command": "\"$HOME/.local/share/vstack/hooks/run-hook\" \"$HOME/.claude/hooks/agent-lane-guard.py\"", "timeout": 10}'
-# ask-first-guard shipped as a loose file wired by full path; --replace drops that entry (VSTA-289).
-ASK_FIRST_HOOK='{"type": "command", "command": "\"$HOME/.local/share/vstack/hooks/run-hook\" \"$HOME/.claude/hooks/ask-first-guard.py\""}'
-python3 "$ROOT/scripts/register-user-hook.py" --event UserPromptSubmit \
-  --entry "$SKILL_UPDATE_HOOK" || {
-  echo "vstack install: could not register skill-update in ~/.claude/settings.json" >&2
-  exit 1
-}
-python3 "$ROOT/scripts/register-user-hook.py" --event PreToolUse \
-  --matcher Bash --matcher 'mcp__.*create_pull_request' \
-  --entry "$PR_CAP_HOOK" || {
-  echo "vstack install: could not register pr-cap-guard in ~/.claude/settings.json" >&2
-  exit 1
-}
-python3 "$ROOT/scripts/register-user-hook.py" --event PreToolUse \
-  --matcher Bash \
-  --entry "$AGENT_LANE_HOOK" || {
-  echo "vstack install: could not register agent-lane-guard in ~/.claude/settings.json" >&2
-  exit 1
-}
-python3 "$ROOT/scripts/register-user-hook.py" --event Stop --replace \
-  --entry "$ASK_FIRST_HOOK" || {
-  echo "vstack install: could not register ask-first-guard in ~/.claude/settings.json" >&2
-  exit 1
-}
-
-if [ -f "$ROOT/scripts/install-ladder-hook.py" ]; then
-  python3 "$ROOT/scripts/install-ladder-hook.py" || {
-    echo "vstack install: could not wire token-ladder prompt hook" >&2
-    exit 1
-  }
+# Codex owns a single build/test guard fragment; preserve unrelated registrations.
+if [ -f "$ROOT/config/codex-hooks.json" ]; then
+  python3 - "$ROOT/config/codex-hooks.json" "$HOME/.codex/hooks.json" <<'PYCODEX'
+import json
+import os
+from pathlib import Path
+import re
+import sys
+source, target = map(Path, sys.argv[1:])
+data = json.loads(target.read_text()) if target.is_file() else {}
+for event, groups in list(data.get('hooks', {}).items()):
+    kept = []
+    for group in groups:
+        hooks = [hook for hook in group.get('hooks', [])
+                 if not re.search(r'(?:pacer-guard|harness-start)\.py', hook.get('command', ''))]
+        if hooks:
+            kept.append(dict(group, hooks=hooks))
+    data['hooks'][event] = kept
+for event, groups in json.loads(source.read_text())['hooks'].items():
+    data.setdefault('hooks', {}).setdefault(event, []).extend(groups)
+target.parent.mkdir(parents=True, exist_ok=True)
+temporary = target.with_name(target.name + '.vstack-tmp')
+temporary.write_text(json.dumps(data, indent=2) + '\n')
+if target.exists():
+    temporary.chmod(target.stat().st_mode & 0o777)
+os.replace(temporary, target)
+PYCODEX
 fi
 
-# Only Claude runs a skill's frontmatter hook, so a chat switched to Codex, Antigravity or Pi
-# dropped valentin-mode and its board drain loop (VSTA-305).
-if [ -f "$ROOT/scripts/install-mode-start-hook.py" ]; then
-  python3 "$ROOT/scripts/install-mode-start-hook.py" || {
-    echo "vstack install: could not wire the Codex valentin-mode start hook" >&2
-    exit 1
-  }
-fi
 if [ -f "$ROOT/skills/valentin-mode/pi-start.ts" ]; then
   link_one vstack-valentin-mode.ts "$ROOT/skills/valentin-mode/pi-start.ts" "$HOME/.pi/agent/extensions"
 fi
@@ -335,7 +290,13 @@ fi
 
 # Drop retired links from older installs; preserve real files and unrelated hooks.
 for name in "${retired_hooks[@]}"; do
-  [ ! -L "$HOME/.claude/hooks/$name" ] || rm -f "$HOME/.claude/hooks/$name"
+  for dest in "$HOME/.claude/hooks" "$HOME/.local/bin"; do
+    [ ! -L "$dest/$name" ] || rm -f "$dest/$name"
+  done
+done
+
+for name in vps-tidy worker-shims; do
+  [ ! -L "$HOME/.local/bin/$name" ] || rm -f "$HOME/.local/bin/$name"
 done
 
 # Nothing moved the shared checkout after a merge, so one server lagged the other

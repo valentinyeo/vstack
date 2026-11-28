@@ -21,7 +21,7 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-SKILL = ROOT / 'skills/board-drain'
+SKILL = ROOT / 'skills/hypertask-work'
 NOW = 1800000000
 LABEL = 'Board Drain Loop'
 OTHER = 'Responsive Mode'
@@ -38,8 +38,7 @@ def load(name, path):
     return module
 
 
-wip = load('board_drain_wip_cap_test', SKILL / 'wip-cap')
-drain = load('board_drain_check_cap', SKILL / 'drain-check')
+wip = load('fleet_labels_test', SKILL / 'labels.py')
 lease = load('fleet_lease_cap', ROOT / 'skills/hypertask-work/lease')
 
 
@@ -342,11 +341,11 @@ class OwnLabelTest(unittest.TestCase):
         loop_state = patch.dict(os.environ, {'BOARD_DRAIN_STATE_DIR': str(self.directory)})
         loop_state.start()
         self.addCleanup(loop_state.stop)
-        self.loop = drain.loop_state
+        self.loop = lease
         self.env = {'HOME': str(self.directory)}
 
     def record(self, name, label, owner_pid=1):
-        (self.directory / f'{self.loop.slug(name)}.json').write_text(json.dumps(
+        (self.directory / f"{name.lower().replace(' ', '-')}.json").write_text(json.dumps(
             {'name': name, 'label': label, 'owner_pid': owner_pid,
              'host': socket.gethostname(), 'armed_at': iso(NOW)}))
 
@@ -371,77 +370,6 @@ class OwnLabelTest(unittest.TestCase):
         self.record('Multi Bot Bugs', PRODUCT)
         self.assertEqual(self.loop.chat_labels(),
                          frozenset({OWN.casefold(), PRODUCT.casefold()}))
-
-
-class DrainCheckCapTest(unittest.TestCase):
-    """drain-check says the label is full instead of asking for another start."""
-
-    def setUp(self):
-        wip._warned.clear()
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.directory = Path(self.temp.name)
-        for patcher in (patch.dict(os.environ, {'BOARD_DRAIN_STATE_DIR': str(self.directory)}),
-                        patch.object(drain.loop_state, 'timer_enabled', return_value=True),
-                        patch.object(drain, 'open_pull_rows', return_value=[])):
-            patcher.start()
-            self.addCleanup(patcher.stop)
-
-    def run_check(self, rows, label=LABEL):
-        fixture = self.directory / 'fixture.json'
-        fixture.write_text(json.dumps(rows))
-        out = io.StringIO()
-        argv = ['--board', '13556', '--label', label, '--fixture', str(fixture),
-                '--now', iso(NOW)]
-        with patch.object(drain, 'probe_load', return_value=(0, 'ADD worker, ADD chat')), \
-                patch.object(drain, 'probe_lane', return_value=None), \
-                patch.object(drain.reconcile, 'worker_alive', return_value=False), \
-                contextlib.redirect_stdout(out):
-            code = drain.main(argv)
-        return code, out.getvalue()
-
-    def test_five_open_on_the_label_fails_and_stops_asking_for_a_start(self):
-        code, out = self.run_check(open_rows(5) + [card('VSTA-206')])
-        self.assertEqual(code, 1, out)
-        self.assertIn(f'over cap: {HELD}', out)
-        self.assertNotIn('loop off', out)
-        self.assertNotIn('stale:', out)
-        self.assertIn('drain-check: FAIL (1 findings)', out)
-
-    def test_four_open_still_reports_the_idle_loop(self):
-        code, out = self.run_check(open_rows(4) + [card('VSTA-206')])
-        self.assertEqual(code, 1, out)
-        self.assertNotIn('over cap', out)
-        self.assertIn('loop off: 1 workable Todo, nothing in Doing.', out)
-        self.assertIn('stale: VSTA-206 workable in Todo for 3h.', out)
-        self.assertIn('drain-check: FAIL (2 findings)', out)
-
-    def test_another_labels_cards_do_not_make_it_fail(self):
-        code, out = self.run_check(open_rows(5, label=OTHER) + [card('VSTA-206')])
-        self.assertEqual(code, 1, out)
-        self.assertNotIn('over cap', out)
-        self.assertIn('loop off: 1 workable Todo, nothing in Doing.', out)
-        self.assertIn('drain-check: FAIL (2 findings)', out)
-
-    def test_a_generic_label_the_chat_armed_with_counts_its_cards(self):
-        """A Triage loop counts its own Triage cards, though Triage is generic (VSTA-291)."""
-        triage = [{'task': open_card(index, label='Triage'), 'comments': []}
-                  for index in range(5)]
-        code, out = self.run_check(triage + [card('SOFT-3068', labels=['Triage', 'brain-hard'])],
-                                   label='Triage')
-        self.assertEqual(code, 1, out)
-        self.assertIn('over cap: label Triage has 5 open tickets in Doing+Checks+AI Review '
-                      '(cap 5); ship one first', out)
-        self.assertNotIn('loop off', out)
-
-    def test_an_urgent_card_still_gets_its_nudge_at_cap(self):
-        code, out = self.run_check(open_rows(5) + [card('VSTA-206', priority=URGENT, age=1800)])
-        self.assertEqual(code, 1, out)
-        self.assertIn(f'over cap: {HELD}', out)
-        self.assertIn('loop off: 1 workable Todo, nothing in Doing.', out)
-        self.assertIn('urgent: VSTA-206 is urgent and waiting in Todo; start it before any '
-                      'other ticket.', out)
-        self.assertIn('drain-check: FAIL (3 findings)', out)
 
 
 if __name__ == '__main__':

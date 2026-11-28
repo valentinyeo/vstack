@@ -51,12 +51,9 @@ def load_verdict():
 
 
 def load_wip():
-    """The one owner of what counts as an agent label vs a generic classification label."""
-    path = str(Path(__file__).resolve().parents[1] / 'board-drain' / 'wip-cap')
-    module = sys.modules.get('board_drain_wip_cap')
-    if module is not None and getattr(module, '__file__', None) == path:
-        return module
-    loader = importlib.machinery.SourceFileLoader('board_drain_wip_cap', path)
+    """Board-label and worker start-limit helpers kept beside the lease."""
+    path = Path(__file__).resolve().with_name('labels.py')
+    loader = importlib.machinery.SourceFileLoader('fleet_labels', str(path))
     spec = importlib.util.spec_from_loader(loader.name, loader)
     module = importlib.util.module_from_spec(spec)
     sys.modules[loader.name] = module

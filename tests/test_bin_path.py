@@ -107,7 +107,7 @@ class BoardDrainTest(Scratch):
         self.assertEqual(self.log.read_text().strip(), '--json context')
 
     def test_wip_cap_loads_with_the_same_bare_path(self):
-        wip = load('wip_cap_path_under_test', ROOT / 'skills/board-drain/wip-cap')
+        wip = load('wip_cap_path_under_test', ROOT / 'skills/hypertask-work/labels.py')
         self.assertEqual(wip.cap_for('Vstack'), 5)
 
 
@@ -126,21 +126,6 @@ class LeaseTest(Scratch):
                                               env=dict(os.environ)), '')
 
 
-class IdleStopTest(Scratch):
-    def setUp(self):
-        super().setUp()
-        self.path = plant(self.home, 'hypertask', 'exit 0\n')
-        self.module = load('idle_stop_path_under_test',
-                           ROOT / 'skills/responsive-mode/idle-stop.py')
-
-    def test_cli_falls_back_to_local_bin(self):
-        os.environ.pop('IDLE_STOP_CLI', None)
-        self.assertEqual(self.module.cli(), str(self.path))
-
-    def test_the_stub_still_wins(self):
-        self.assertEqual(self.module.cli(), str(self.path))
-        with patch.dict(os.environ, {'IDLE_STOP_CLI': '/bin/true'}):
-            self.assertEqual(self.module.cli(), '/bin/true')
 
 
 if __name__ == '__main__':

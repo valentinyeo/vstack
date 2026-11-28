@@ -82,9 +82,6 @@ class HiddenSkills(unittest.TestCase):
 
 
 class LoadedSkills(unittest.TestCase):
-    def test_responsive_mode_stays_loadable(self):
-        # valentin-mode loads it with the Skill tool, which refuses a hidden skill.
-        self.assertNotIn('disable-model-invocation', frontmatter('responsive-mode'))
 
     def test_valentin_mode_stays_hidden(self):
         self.assertIn(FLAG, frontmatter('valentin-mode').splitlines())

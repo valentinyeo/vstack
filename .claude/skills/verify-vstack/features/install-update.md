@@ -9,7 +9,7 @@
 - `bin-links` links `vps-state`, `repo-tidy`, `vstack-feedback` into `.local/bin`, and each link resolves.
 - `drive-skill` leaves `valentin-mode/SKILL.md` readable through its link, because that is the skill Drive loads.
 - `retire` removes links to skills and hooks the checkout no longer ships, and moves a real folder to the dupe store instead of deleting it.
-- `user-hooks` registers `skill-update.py` (UserPromptSubmit) and `pr-cap-guard.py` (PreToolUse, Bash and MCP create) once each in `~/.claude/settings.json` through `run-hook`, via `scripts/register-user-hook.py`, so a chat in any project hears that valentin-mode changed and is refused above the PR cap; a re-run adds no second entry (VSTA-204, VSTA-207).
+- `retirement` unregisters retired Claude hooks and removes stale hook and skill links; unrelated settings and real local copies are preserved.
 
 ## How to get to it (user POV)
 

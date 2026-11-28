@@ -14,6 +14,7 @@ doctor.py --checkout DIR --scratch DIR --evidence DIR
 import argparse
 import json
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -79,11 +80,15 @@ def check_base_wiring(checkout, launch):
     """
     registered, _shipped = base_wiring(checkout, launch.get('base', ''))
     current = {path.name for path in (Path(checkout) / 'hooks').iterdir()}
-    missing = sorted(registered - current)
+    install = Path(checkout) / 'install'
+    text = install.read_text() if install.is_file() else ''
+    match = re.search(r'^retired_hooks=\(([^)]*)\)', text, re.M)
+    retired = set(shlex.split(match[1])) if match else set()
+    missing = sorted(registered - current - retired)
     if missing:
         return False, ('base wiring registers ' + ', '.join(missing)
                        + '; this checkout does not ship them')
-    return True, f'{len(registered)} hook names wired at base still ship'
+    return True, f'{len(registered)} hook names at base ship or are explicitly retired'
 
 
 def check_wiring(scratch, checkout):

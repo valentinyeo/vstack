@@ -24,7 +24,7 @@ A fresh chat with only the hypertask skill sets itself up on a board and works o
 
 Preconditions:
 
-- `~/.local/share/vstack` holds the skill under test, installed with `./install`. On a PR, install the branch first (`git checkout <branch> && ./install` there), then restore main.
+- `~/.local/share/vstack` holds the skill under test, installed with `./install`. For a branch, use a scratch-HOME install; never repoint the shared checkout from a worktree.
 - Test login "VVM Test Agent" on board 2060, token at `~/.config/hypertask-agents/credentials/sessions/vvm-test-agent-agent-token`, mode 600. Never print it.
 - Scratch ticket SOFT-2849 on board 2060 with label `vvm-test`; test chats write there and nobody works it.
 - `~/.local/bin/plan-pick --claude-helper` exits 0.
@@ -39,7 +39,7 @@ Preconditions:
 
 ## Gotchas
 
-- Never run a test chat with user hooks off (`--setting-sources`): the guard against writing as Valentin goes too.
+- Use the test agent login, never Valentin's token. Keep the chat's normal hook settings.
 - An apply without `--label vvm-test` fails the check, because it can move real tickets.
 - A second run at the same time gets `SKIP ... already running` from the board lock.
 - SOFT-2849 carries the label and is older than any run, so it never counts as the filed ticket. Zero new tickets fails, and two or more fails.

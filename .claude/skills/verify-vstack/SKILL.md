@@ -34,20 +34,20 @@ Read the doctor output: one `CHECK <name> PASS|FAIL <detail>` line per check, th
 | Check | Passes when |
 | --- | --- |
 | `settings` | the scratch wiring parses, and the line names its entry count |
-| `base-wiring` | every hook the base commit's wiring registers still ships in `hooks/` |
+| `base-wiring` | each hook registered at base still ships or is explicitly retired by install |
 | `wiring` | every registered command names a file that exists in the scratch HOME |
 | `hook-links`, `skill-links`, `bin-links` | every link a chat follows resolves |
 | `drive-skill` | `valentin-mode/SKILL.md` is readable through its link |
 | `install` | the install record names the checkout's commit |
 | `frontmatter` | every `$CLAUDE_PLUGIN_ROOT` hook in a linked skill's frontmatter exists |
 
-`base-wiring` catches the incident: `install` repairs the two settings files this repo owns, and every project sets up its own, so a deleted hook keeps a dead registration elsewhere. [hook-wiring.md](features/hook-wiring.md).
+`base-wiring` rejects unplanned deletions. Planned retirement belongs in install, which unregisters the old hooks; the scratch wiring must then resolve. [hook-wiring.md](features/hook-wiring.md).
 
 ## Drive
 
 Drive starts one fresh headless chat in a scratch copy of the checkout at `HEAD`, prompts `/valentin-mode` plus one Bash command, and reads the harness debug log, never the chat's words. It passes when the chat exits 0, the command's file exists, and no hook line reports a non-zero status.
 
-Drive needs Claude credentials and one Sonnet chat's pace. Launch copies no tokens, so it runs only with `ANTHROPIC_API_KEY` set and `~/.local/bin/plan-pick --claude-helper` at exit 0. Otherwise it writes `DRIVE SKIP <reason>` and Doctor alone is the merge gate. A skip is never a pass.
+Drive needs Claude credentials and one Sonnet chat's pace. Launch copies no tokens, so it runs only with `ANTHROPIC_API_KEY` set. Otherwise it writes `DRIVE SKIP <reason>` and only the wiring was checked. A skip is never a pass.
 
 ## Evidence
 
@@ -73,10 +73,10 @@ Grading reads the harness, never a chat's claim. Attach the verdict file to a PR
 
 ## When it runs
 
-CI runs Doctor, never Drive, on a PR that touches `hooks/`, `install`, a `SKILL.md` frontmatter hook block or a settings file: one free GitHub runner, no AI call. The PR owner runs the full `run` here before merging.
+CI runs hook self-tests, path checks, unit tests and the scratch install test directly. Use this journey for a focused wiring investigation; Drive is optional and never a second merge gate.
 
 ## Gotchas
 
 - A fail-open entry (`[ -f "$f" ] || exit 0`) for a missing hook loses the rule silently. That is a wiring failure.
 - `hypertask-work` is linked without a `SKILL.md` on purpose.
-- A FAIL on `base-wiring` is a finding about the change, not a broken check.
+- A retired hook must be unregistered by install, not kept as a dead reference.

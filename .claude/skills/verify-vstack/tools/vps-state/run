@@ -24,7 +24,6 @@ import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[5]
 DEFAULT_SCRIPT = ROOT / "skills" / "vps-state" / "vps-state"
-HOOK = ROOT / "hooks" / "vps-state-hook"
 EVIDENCE_ROOT = pathlib.Path.home() / ".local" / "state" / "verify-vps-state"
 STATUS = pathlib.Path.home() / ".local" / "state" / "vps-load" / "status"
 RUN_TIMEOUT = 30
@@ -166,13 +165,6 @@ def drive(script, directory):
         (directory / "can-launch-{}.code".format(kind)).write_text("{}\n".format(code))
         results["can-launch-" + kind] = {"code": code, "seconds": elapsed}
 
-    if os.access(HOOK, os.X_OK):
-        done, elapsed = run_cmd([str(HOOK)], timeout=10)
-        (directory / "hook.out").write_text(done.stdout if done else "")
-        (directory / "hook.code").write_text("{}\n".format(done.returncode if done else None))
-        results["hook"] = {"code": done.returncode if done else None, "seconds": elapsed,
-                           "out": done.stdout if done else ""}
-    results["status_after_hook"] = read_status()
     (directory / "status.txt").write_text("{}\n".format(results.get("status")))
     return results
 
@@ -230,18 +222,6 @@ def grade_run(directory, results, live):
     checks.append(("speed", slowest < SLOW_SECONDS,
                    "slowest run {:.2f}s, budget {:.0f}s".format(slowest, SLOW_SECONDS)))
 
-    hook = results.get("hook")
-    if hook is None:
-        checks.append(("hook", False, "hooks/vps-state-hook missing"))
-    else:
-        hook_lines = hook["out"].splitlines()
-        first = hook_lines[0] if hook_lines else ""
-        ok = (hook["code"] == 0 and first.startswith("Server: ")
-              and any("run ~/.local/bin/vps-state before starting chats or workers" in line
-                      for line in hook_lines)
-              and hook["seconds"] < 3.0 and len(hook_lines) == 2)
-        checks.append(("hook", ok, "exit {} in {:.2f}s: {}".format(
-            hook["code"], hook["seconds"], " / ".join(hook_lines) or "(no output)")))
     return checks, payload
 
 
