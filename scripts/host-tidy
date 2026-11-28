@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Conservative nightly /tmp cleanup. Nothing is removed without --apply."""
+import argparse
+import fnmatch
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'scripts'))
+from host_units import write_units
+
+EXCLUSIONS = ('.*', 'systemd-*', 'ssh-*', 'tmux-*', 'screen-*', 'pulse-*', 'dbus-*',
+              'snap.*', 'multiprompt*', 'agent-host*')
+
+
+def safe_entry(path, cutoff):
+    """A stale parent alone is not proof: every descendant must be stale and ours."""
+    try:
+        root = path.lstat()
+        stack = [path]
+        while stack:
+            current = stack.pop()
+            info = current.lstat()
+            if (info.st_uid != os.getuid() or info.st_dev != root.st_dev
+                    or info.st_mtime >= cutoff or current.is_mount()
+                    or stat.S_ISLNK(info.st_mode)
+                    or not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode))
+                    or current.name == '.git'
+                    or any(fnmatch.fnmatch(current.name, pattern) for pattern in EXCLUSIONS)):
+                return False
+            if current.is_dir():
+                # Bare repositories and git worktrees belong to repo-tidy, never this timer.
+                if (current / 'HEAD').exists() and (current / 'objects').is_dir():
+                    return False
+                stack.extend(current.iterdir())
+        return True
+    except OSError:
+        return False
+
+
+def active_paths():
+    """Keep open files and process working directories, including non-git scratch work."""
+    paths = []
+    for process in Path('/proc').glob('[0-9]*'):
+        for link in [process / 'cwd', *process.glob('fd/*')]:
+            try:
+                target = link.readlink()
+                if target.is_absolute():
+                    paths.append(target)
+            except OSError:
+                pass
+    return paths
+
+
+def tidy(directory, days, apply=False, docker=False):
+    cutoff = time.time() - days * 86400
+    active = active_paths()
+    for path in sorted(directory.iterdir()):
+        if any(target == path or path in target.parents for target in active):
+            continue
+        if not safe_entry(path, cutoff):
+            continue
+        print(f'{"REMOVE" if apply else "WOULD REMOVE"} {path}')
+        if apply and safe_entry(path, cutoff):
+            try:
+                if path.is_dir():
+                    shutil.rmtree(path)
+                else:
+                    path.unlink()
+            except OSError as error:
+                print(f'KEEP {path}: {error}')
+    if docker and shutil.which('docker'):
+        command = ['docker', 'system', 'prune', '-f', '--filter', 'until=72h']
+        print(('RUN ' if apply else 'WOULD RUN ') + ' '.join(command))
+        if apply:
+            subprocess.run(command, timeout=240, check=True)
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--apply', action='store_true')
+    parser.add_argument('--max-age-days', type=float, default=3)
+    parser.add_argument('--docker', action='store_true')
+    parser.add_argument('--write-units', action='store_true')
+    parser.add_argument('--dir', type=Path, default=ROOT)
+    parser.add_argument('--no-enable', action='store_true')
+    args = parser.parse_args(argv)
+    if not 0 < args.max_age_days < float('inf'):
+        parser.error('--max-age-days must be a positive finite number')
+    if args.write_units:
+        return write_units(args.dir, 'host-tidy', 'vps-tidy',
+                           'OnCalendar=*-*-* 03:00:00\nRandomizedDelaySec=10min',
+                           300, not args.no_enable)
+    return tidy(Path('/tmp'), args.max_age_days, args.apply, args.docker)
+
+
+if __name__ == '__main__':
+    sys.exit(main())

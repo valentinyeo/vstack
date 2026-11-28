@@ -12,13 +12,21 @@ Hypertask board: 13556, label: Vstack Maintainer
   `~/.local/bin/plan-pick --run` from a worktree on a branch.
 - Use `skills/hypertask/SKILL.md` for tickets, own login and plain comments.
 - Keep `hypertask-work/reconcile`, `lease`, `session_login.py` and `aliases/`
-  working until their replacement in VSTA-356. Their label helper lives beside them.
+  working as the shared board engine and immediate worker lifecycle tools.
+  Their label helper lives beside them.
 - Keep the twelve approved voice, writing, design and feedback skills untouched.
 - Never run `./install` from a worktree against the real HOME. Tests use a scratch
   HOME with `VSTACK_INSTALL_ANYWHERE=1`.
 - Heavy builds and full suites belong on GitHub-hosted runners, not this server.
   Use focused tests while fixing, with a timeout.
 - Never commit a worker's `brief.txt`.
+- Board sync runs once per host via `board-reconcile.timer` every three minutes,
+  not from per-chat loops. `board-reconcile` defaults to dry-run; `--apply`
+  requests at most ten moves per board and wakes only new actionable edges.
+- `vps-tidy.timer` runs `host-tidy --apply` at 03:00 daily. It keeps git worktrees,
+  runtime directories and active files. Docker cleanup is opt-in, not scheduled.
+- `install` links both commands and writes their user units; scratch installs
+  pass `--no-enable`. See README for tokens, state and chat-target resolution.
 
 ## Rule table
 
@@ -35,7 +43,7 @@ Hypertask board: 13556, label: Vstack Maintainer
 
 ## Verification
 
-CI runs the following checks. Run each with its timeout when verifying this prune.
+CI runs the following checks on GitHub-hosted runners. Use focused tests locally.
 Installation checks write only to a throwaway HOME.
 
 ```sh
@@ -44,6 +52,7 @@ timeout 60 python3 scripts/skill-validate.py
 for h in hooks/*.py; do echo "== $h"; timeout 60 python3 "$h" --self-test; done
 timeout 300 python3 -m unittest discover -s tests
 timeout 180 bash tests/install.sh
+python3 .claude/skills/verify-reconcile-formal/check_model.py
 ```
 
 `.claude/skills/verify-vstack/` holds scratch-install and focused tool journeys.

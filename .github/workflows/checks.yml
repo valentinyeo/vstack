@@ -25,3 +25,4 @@ jobs:
           for h in hooks/*.py; do timeout 60 python3 "$h" --self-test; done
       - run: timeout 300 python3 -m unittest discover -s tests
       - run: timeout 180 bash tests/install.sh
+      - run: python3 .claude/skills/verify-reconcile-formal/check_model.py
