@@ -38,11 +38,17 @@ retired = [{'type': 'command', 'command': 'python3 ~/.claude/hooks/' + name}
 # Skill-local paths also need unregistering, not just /hooks/ paths.
 retired += [{'type': 'command', 'command': 'python3 ~/.claude/skills/responsive-mode/reply-check.py'},
             {'type': 'command', 'command': 'python3 ~/.claude/skills/valentin-mode/context.py'}]
+long_chat = [
+    {'type': 'command', 'command': 'python3 ~/.claude/hooks/long-chat.py'},
+    {'type': 'command', 'command':
+     '"$HOME/.local/share/vstack/hooks/run-hook" "$HOME/.claude/hooks/long-chat.py"'},
+]
 kept = {'type': 'command', 'command': 'echo unrelated', 'timeout': 7}
 path.write_text(json.dumps({'env': {'KEEP': 'yes'}, 'hooks': {
-    'UserPromptSubmit': [{'hooks': retired}],
-    'PreToolUse': [{'matcher': '*', 'hooks': [retired[0], retired[-1], kept]}],
-    'Stop': [{'hooks': []}]
+    'UserPromptSubmit': [{'hooks': retired + long_chat + [kept]}],
+    'PreToolUse': [{'matcher': '*', 'hooks': [retired[0], kept]}],
+    'Stop': [{'hooks': long_chat + [kept]}],
+    'PreCompact': [{'matcher': 'auto', 'hooks': long_chat + [kept]}]
 }}))
 path.chmod(0o600)
 PY
@@ -90,11 +96,12 @@ from pathlib import Path
 import sys
 home = Path(sys.argv[1])
 settings = home / '.claude/settings.json'
+kept = {'type': 'command', 'command': 'echo unrelated', 'timeout': 7}
 assert json.loads(settings.read_text()) == {'env': {'KEEP': 'yes'}, 'hooks': {
-    'UserPromptSubmit': [],
-    'PreToolUse': [{'matcher': '*', 'hooks': [
-        {'type': 'command', 'command': 'echo unrelated', 'timeout': 7}]}],
-    'Stop': [{'hooks': []}]
+    'UserPromptSubmit': [{'hooks': [kept]}],
+    'PreToolUse': [{'matcher': '*', 'hooks': [kept]}],
+    'Stop': [{'hooks': [kept]}],
+    'PreCompact': [{'matcher': 'auto', 'hooks': [kept]}]
 }}
 assert settings.stat().st_mode & 0o777 == 0o600
 agy = json.loads((home / '.gemini/config/hooks.json').read_text())['vstack-valentin-mode']

@@ -14,13 +14,15 @@ adds personal voice, Hypertask integration and a few shared-server tools.
 - **Hypertask:** own login, tickets, plain comments, boards, views and ticket-lint.
   `hypertask-work` retains reconcile, worker leases, session login and aliases
   until the next migration. Its helpers no longer import retired skills.
-- **Tools:** cloud-agent, long-chat, repo-tidy, vps-state and vstack-feedback.
+- **Tools:** cloud-agent, repo-tidy, vps-state and vstack-feedback.
+  `/long-chat` is a manual handover skill.
 - **Hooks:** run-hook, no-bare-ids, harness-start and pacer-guard.
   The guard blocks heavy local builds/tests, not source edits or lightweight tools.
 
 Antigravity gets only startup context and the ticket-link Stop check, with no
 PreToolUse hooks. Codex gets only the heavy-build guard. Pi keeps its mode startup
-extension. Long-chat retains its handover checks without another mode detector.
+extension. Long chats compact normally; `/long-chat` runs manual handover only
+when asked.
 
 ## Install
 
