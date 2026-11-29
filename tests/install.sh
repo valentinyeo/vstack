@@ -13,9 +13,9 @@ retired_hooks=(claude-helper-gate.py gh-watch-guard.py launch-gate.py plan-pick-
   ask-first-guard.py billing-quiet.py board-drain-guard.py book-check.py heavy-local-guard.py
   out-of-bounds.py pr-cap-guard.py pstack-new-gates.py pstack-source.py said-started.py
   skill-update.py subagent_call.py test-timeout-guard.py ticket-way.py token-ladder-prompt.py
-  valentin_mode_loaded.py vps-state-hook context.py reply-check.py idle-stop.py)
+  valentin_mode_loaded.py vps-state-hook context.py reply-check.py idle-stop.py long-chat.py)
 mkdir -p "$TEST_HOME/.claude/hooks" "$TEST_HOME/.local/bin"
-for name in "${retired_hooks[@]}" vps-tidy worker-shims; do
+for name in "${retired_hooks[@]}" vps-tidy worker-shims failed-handover; do
   ln -s "$ROOT/gone/$name" "$TEST_HOME/.local/bin/$name"
 done
 for name in "${retired_hooks[@]}"; do
@@ -41,7 +41,7 @@ retired += [{'type': 'command', 'command': 'python3 ~/.claude/skills/responsive-
 kept = {'type': 'command', 'command': 'echo unrelated', 'timeout': 7}
 path.write_text(json.dumps({'env': {'KEEP': 'yes'}, 'hooks': {
     'UserPromptSubmit': [{'hooks': retired}],
-    'PreToolUse': [{'matcher': '*', 'hooks': [retired[0], kept]}],
+    'PreToolUse': [{'matcher': '*', 'hooks': [retired[0], retired[-1], kept]}],
     'Stop': [{'hooks': []}]
 }}))
 path.chmod(0o600)
@@ -67,11 +67,11 @@ for run in 1 2; do
     [ ! -L "$TEST_HOME/.claude/hooks/$name" ]
     [ ! -L "$TEST_HOME/.local/bin/$name" ]
   done
-  for name in vps-tidy worker-shims; do
+  for name in vps-tidy worker-shims failed-handover; do
     [ ! -L "$TEST_HOME/.local/bin/$name" ]
   done
   [ "$(cat "$TEST_HOME/.claude/hooks/user-hook.py")" = 'user hook' ]
-  for name in ci-key-set repo-tidy vps-state vstack-feedback failed-handover excalidraw-share board-reconcile host-tidy; do
+  for name in ci-key-set repo-tidy vps-state vstack-feedback excalidraw-share board-reconcile host-tidy; do
     [ -x "$TEST_HOME/.local/bin/$name" ]
   done
   [ -x "$TEST_HOME/.claude/skills/hypertask-work/reconcile" ]

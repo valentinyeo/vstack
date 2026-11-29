@@ -32,7 +32,7 @@ Prior art: pstack `poteto-mode` owns the work loop, shipping and verification. T
 - **Shared server:** focused tests while fixing are local; full suites, heavy builds and CI run on GitHub-hosted runners. No self-hosted runner. Run `~/.local/bin/vps-state --can-launch worker` before starting a worker. Put a timeout in front of long commands.
 - **Finish line:** tickets waiting on Valentin or BlockedBy stay outside it. One owner carries a ticket and its PR through shipping using pstack.
 - **Gaps:** report Hypertask, Multi Bot or vstack faults through their feedback tools before working around them.
-- **Long chats:** follow ../long-chat/SKILL.md to save a handover and start fresh in the same Multibot chat. Never /clear.
+- **Long chats:** let the runtime compact or summarize normally. Use ../long-chat/SKILL.md only when Valentin asks for a fresh start in the same Multibot chat.
 - **Own chat only:** operate on your own chat, never another session's files or work.
 - **Cleanup:** after your PR merges, use ../repo-tidy/SKILL.md to clean only shipped, idle work.
 - **Decisions:** Valentin decides money, keys, going public and deleting live data. Ask once, with your pick. Make reversible design choices yourself; show needs-design variants before building.

@@ -15,7 +15,7 @@ adds personal voice, Hypertask integration and a few shared-server tools.
   `hypertask-work` retains reconcile, worker leases, session login and aliases
   until the next migration. Its helpers no longer import retired skills.
 - **Tools:** cloud-agent, long-chat, repo-tidy, vps-state and vstack-feedback.
-- **Hooks:** run-hook, no-bare-ids, harness-start, long-chat and pacer-guard.
+- **Hooks:** run-hook, no-bare-ids, harness-start and pacer-guard.
   The guard blocks heavy local builds/tests, not source edits or lightweight tools.
 
 Antigravity gets only startup context and the ticket-link Stop check, with no
