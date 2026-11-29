@@ -13,9 +13,9 @@ retired_hooks=(claude-helper-gate.py gh-watch-guard.py launch-gate.py plan-pick-
   ask-first-guard.py billing-quiet.py board-drain-guard.py book-check.py heavy-local-guard.py
   out-of-bounds.py pr-cap-guard.py pstack-new-gates.py pstack-source.py said-started.py
   skill-update.py subagent_call.py test-timeout-guard.py ticket-way.py token-ladder-prompt.py
-  valentin_mode_loaded.py vps-state-hook context.py reply-check.py idle-stop.py)
+  valentin_mode_loaded.py vps-state-hook context.py reply-check.py idle-stop.py long-chat.py)
 mkdir -p "$TEST_HOME/.claude/hooks" "$TEST_HOME/.local/bin"
-for name in "${retired_hooks[@]}" vps-tidy worker-shims; do
+for name in "${retired_hooks[@]}" vps-tidy worker-shims failed-handover; do
   ln -s "$ROOT/gone/$name" "$TEST_HOME/.local/bin/$name"
 done
 for name in "${retired_hooks[@]}"; do
@@ -38,11 +38,17 @@ retired = [{'type': 'command', 'command': 'python3 ~/.claude/hooks/' + name}
 # Skill-local paths also need unregistering, not just /hooks/ paths.
 retired += [{'type': 'command', 'command': 'python3 ~/.claude/skills/responsive-mode/reply-check.py'},
             {'type': 'command', 'command': 'python3 ~/.claude/skills/valentin-mode/context.py'}]
+long_chat = [
+    {'type': 'command', 'command': 'python3 ~/.claude/hooks/long-chat.py'},
+    {'type': 'command', 'command':
+     '"$HOME/.local/share/vstack/hooks/run-hook" "$HOME/.claude/hooks/long-chat.py"'},
+]
 kept = {'type': 'command', 'command': 'echo unrelated', 'timeout': 7}
 path.write_text(json.dumps({'env': {'KEEP': 'yes'}, 'hooks': {
-    'UserPromptSubmit': [{'hooks': retired}],
+    'UserPromptSubmit': [{'hooks': retired + long_chat + [kept]}],
     'PreToolUse': [{'matcher': '*', 'hooks': [retired[0], kept]}],
-    'Stop': [{'hooks': []}]
+    'Stop': [{'hooks': long_chat + [kept]}],
+    'PreCompact': [{'matcher': 'auto', 'hooks': long_chat + [kept]}]
 }}))
 path.chmod(0o600)
 PY
@@ -67,11 +73,11 @@ for run in 1 2; do
     [ ! -L "$TEST_HOME/.claude/hooks/$name" ]
     [ ! -L "$TEST_HOME/.local/bin/$name" ]
   done
-  for name in vps-tidy worker-shims; do
+  for name in vps-tidy worker-shims failed-handover; do
     [ ! -L "$TEST_HOME/.local/bin/$name" ]
   done
   [ "$(cat "$TEST_HOME/.claude/hooks/user-hook.py")" = 'user hook' ]
-  for name in ci-key-set repo-tidy vps-state vstack-feedback failed-handover excalidraw-share board-reconcile host-tidy; do
+  for name in ci-key-set repo-tidy vps-state vstack-feedback excalidraw-share board-reconcile host-tidy; do
     [ -x "$TEST_HOME/.local/bin/$name" ]
   done
   [ -x "$TEST_HOME/.claude/skills/hypertask-work/reconcile" ]
@@ -90,11 +96,12 @@ from pathlib import Path
 import sys
 home = Path(sys.argv[1])
 settings = home / '.claude/settings.json'
+kept = {'type': 'command', 'command': 'echo unrelated', 'timeout': 7}
 assert json.loads(settings.read_text()) == {'env': {'KEEP': 'yes'}, 'hooks': {
-    'UserPromptSubmit': [],
-    'PreToolUse': [{'matcher': '*', 'hooks': [
-        {'type': 'command', 'command': 'echo unrelated', 'timeout': 7}]}],
-    'Stop': [{'hooks': []}]
+    'UserPromptSubmit': [{'hooks': [kept]}],
+    'PreToolUse': [{'matcher': '*', 'hooks': [kept]}],
+    'Stop': [{'hooks': [kept]}],
+    'PreCompact': [{'matcher': 'auto', 'hooks': [kept]}]
 }}
 assert settings.stat().st_mode & 0o777 == 0o600
 agy = json.loads((home / '.gemini/config/hooks.json').read_text())['vstack-valentin-mode']

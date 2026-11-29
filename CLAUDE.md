@@ -34,7 +34,7 @@ Hypertask board: 13556, label: Vstack Maintainer
 | --- | --- |
 | No bare ticket ids to Valentin; PR links include ticket links | `hooks/no-bare-ids.py`, `tests/test_no_bare_ids.py` |
 | Owner chats can make small edits; heavy local builds/tests are blocked | `hooks/pacer-guard.py`, `tests/test_pacer_guard_pace.py` |
-| A full chat saves a handover before starting fresh | `hooks/long-chat.py`, `skills/long-chat/SKILL.md`, `tests/test_long_chat_skill.py` |
+| Manual handover starts fresh in the same Multibot chat only when asked | `skills/long-chat/SKILL.md`, `tests/test_long_chat_skill.py` |
 | Harness startup gives the personal mode version and load instruction | `hooks/harness-start.py`, `tests/test_harness_start.py` |
 | Installed hook paths resolve; retired hooks are unregistered | `scripts/check-hook-paths`, `tests/test_hook_paths.py`, `tests/install.sh` |
 | Installation never rewires chats from a worktree | `install`, `tests/test_install_guard.py` |
