@@ -71,9 +71,10 @@ board 15 defaults to `ht-product-lead-agent-token` in that folder. Override with
 non-agent tokens skip the board. The existing board-15 membership guard remains.
 
 Wakeups go through `mp-send` only for new Todo, answered-wait or idle-red PR
-edges. Each chat may hold five Doing/Checks/AI Review cards before non-urgent
-Todo wakes stop; urgent Todo, answers and idle-red PRs bypass that cap. Targets
-come from Multibot's `chat-names.json` and `agent-host/*.config.json`. Supported
+edges. Each chat may hold five Doing/Checks/AI Review cards across the boards
+read in the pass before non-urgent Todo wakes stop; urgent Todo, answers and
+idle-red PRs bypass that cap. Targets come from Multibot's `chat-names.json` and
+`agent-host/*.config.json`. Supported
 providers are claude, codex, pi, hax and cursor. Missing targets and delivery
 failures are logged without blocking other chats. State is atomically saved in
 `~/.local/state/board-reconcile/state.json` before delivery, so unchanged edges

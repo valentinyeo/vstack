@@ -3328,10 +3328,15 @@ def write_snapshot(path, plans, board):
     cache = board_cache_read(f'wake-comments-{board.id}.json')
     fresh = {}
     for task, facts in plans:
-        waiting = task.get('waitingOnUserId') or task.get('blockerCommentId')
+        marks = (task.get('waitingOnUserId'), task.get('blockerCommentId'))
+        waiting = ':'.join(str(mark or '') for mark in marks) if any(marks) else ''
+        wait_at = moment(task.get('waitingOnSetAt'))
         reply_at = 0
-        if str(task.get('waitingOnUserId')) == '6':
+        if waiting:
             comments = comments_cached(task, cache, ticket_comments, fresh)
+            if wait_at is None and task.get('blockerCommentId'):
+                wait_at = next((moment(c.get('createdAt')) for c in comments
+                                if str(c.get('id')) == str(task['blockerCommentId'])), None)
             reply_at = max(((moment(c.get('createdAt')) or 0) for c in comments
                             if str(c.get('creatorId')) == '6'
                             and not c.get('agentId') and not c.get('agentDisplayName')), default=0)
@@ -3340,7 +3345,7 @@ def write_snapshot(path, plans, board):
                      'stage': stage.value, 'labels': [wip.name_of(label) for label in task.get('labels') or ()],
                      'urgent': wip.carries(task, 'urgent') or wip.urgent(task),
                      'waiting': str(waiting or ''),
-                     'wait_at': moment(task.get('waitingOnSetAt')),
+                     'wait_at': wait_at,
                      'reply_at': reply_at, 'blocked': facts.blocked,
                      'alive': facts.alive,
                      'idle_red': not facts.alive and facts.pr_idle and any(

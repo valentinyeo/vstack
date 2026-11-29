@@ -95,6 +95,23 @@ class BoardReconcileTest(unittest.TestCase):
         _, entered = b.edges(rows[3:], current, {'maintainer', 'other'}, 200)
         self.assertEqual(entered['maintainer']['todo'], ['VSTA-1'])
 
+    def test_wip_cap_counts_the_same_chat_across_boards(self):
+        calls = []
+
+        def run(command, **kwargs):
+            calls.append(command)
+            board = command[command.index('--board') + 1]
+            if board == '13556':
+                rows = [card(), card('VSTA-2', stage='checks'), card('VSTA-3', stage='review')]
+            else:
+                rows = [card(f'SOFT-{n}', stage='in_progress') for n in range(1, 4)]
+            Path(command[command.index('--snapshot') + 1]).write_text(json.dumps(rows))
+            return subprocess.CompletedProcess(command, 0)
+        with patch.object(b.subprocess, 'run', side_effect=run):
+            self.assertEqual(b.main(['--apply', '--boards', '13556,2060']), 0)
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn('WAKE maintainer', self.output.getvalue())
+
     def test_wait_cleared_or_operator_replied_wakes_only_once(self):
         waiting = card(waiting='6', wait_at=90, stage='protected')
         first, entered = b.edges([waiting], {}, {'maintainer'}, 100)
@@ -214,6 +231,21 @@ class BoardReconcileTest(unittest.TestCase):
         self.assertEqual(row['stage'], 'backlog')
         self.assertEqual(row['reply_at'], 110)
         self.assertTrue(row['idle_red'])
+
+    def test_blocker_only_wait_can_be_answered_by_operator(self):
+        r = b.load_reconcile()
+        task = {'ticketNumber': 'VSTA-1', 'section': 'Doing', 'blockerCommentId': 10,
+                'labels': [{'name': 'Maintainer'}]}
+        comments = [{'id': 10, 'creatorId': 6, 'agentId': 'bot', 'createdAt': 100},
+                    {'id': 11, 'creatorId': 6, 'createdAt': 110}]
+        with patch.object(r, 'board_cache_read', return_value={}), \
+                patch.object(r, 'ticket_comments', return_value=comments):
+            path = self.home / 'snapshot.json'
+            r.write_snapshot(path, [(task, r.Facts('Doing', 8000, blocked=True))], r.BOARDS[13556])
+        rows = json.loads(path.read_text())
+        self.assertEqual(rows[0]['wait_at'], 100)
+        _, entered = b.edges(rows, {}, {'maintainer'}, 200)
+        self.assertEqual(entered['maintainer']['answered'], ['VSTA-1'])
 
     def test_applied_snapshot_reports_the_real_column_not_a_deferred_target(self):
         r = b.load_reconcile()

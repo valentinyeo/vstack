@@ -72,7 +72,7 @@ def targets(home):
     return found
 
 
-def edges(rows, previous, known, now):
+def edges(rows, previous, known, now, other_rows=()):
     """Board state is ticket waiting history plus three actionable key sets per label."""
     labels, tickets = {}, {}
     active = {}
@@ -81,7 +81,9 @@ def edges(rows, previous, known, now):
             if label not in known:
                 continue
             labels.setdefault(label, {kind: [] for kind in KINDS})
-            if row['stage'] in ('in_progress', 'checks', 'review'):
+    for row in [*rows, *other_rows]:
+        if row['stage'] in ('in_progress', 'checks', 'review'):
+            for label in {name.strip().casefold() for name in row['labels']}:
                 active[label] = active.get(label, 0) + 1
     for row in rows:
         key, waiting = row['key'], row['waiting']
@@ -147,7 +149,7 @@ def reconcile_boards(args, state_dir):
     state_path = state_dir / 'state.json'
     state = read_json(state_path, {'boards': {}})
     chats = targets(Path.home())
-    wakes = {}
+    snapshots, wakes = {}, {}
     for board in boards:
         try:
             env = token_environment(board, args.token_file, reconcile)
@@ -161,18 +163,20 @@ def reconcile_boards(args, state_dir):
                 if result.returncode or not snapshot.is_file():
                     print(f'SKIP board {board}: pass failed or skipped; previous edges retained')
                     continue
-                rows = read_json(snapshot, [])
-            known = set(chats) | {name.strip().casefold() for row in rows for name in row['labels']
-                                  if reconcile.wip.is_agent_label(name)}
-            current, entered = edges(rows, state['boards'].get(str(board), {}), known, time.time())
-            state['boards'][str(board)] = current
-            for label, delta in entered.items():
-                parts = [f'{kind}: {", ".join(keys[:5])}'
-                         + (f' (+{len(keys) - 5} more)' if len(keys) > 5 else '')
-                         for kind, keys in delta.items() if keys]
-                wakes.setdefault(label, []).append(f'board {board} ' + '; '.join(parts))
+                snapshots[board] = read_json(snapshot, [])
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
             print(f'SKIP board {board}: {error}')
+    for board, rows in snapshots.items():
+        known = set(chats) | {name.strip().casefold() for row in rows for name in row['labels']
+                              if reconcile.wip.is_agent_label(name)}
+        other_rows = [row for other, cards in snapshots.items() if other != board for row in cards]
+        current, entered = edges(rows, state['boards'].get(str(board), {}), known, time.time(), other_rows)
+        state['boards'][str(board)] = current
+        for label, delta in entered.items():
+            parts = [f'{kind}: {", ".join(keys[:5])}'
+                     + (f' (+{len(keys) - 5} more)' if len(keys) > 5 else '')
+                     for kind, keys in delta.items() if keys]
+            wakes.setdefault(label, []).append(f'board {board} ' + '; '.join(parts))
     # Persist before delivery: a failed chat must not receive the same edge every tick.
     if args.apply:
         save_state(state_path, state)

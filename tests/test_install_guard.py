@@ -24,23 +24,30 @@ class InstallGuard(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name)
+        (self.home / 'bin').mkdir()
+        systemctl = self.home / 'bin/systemctl'
+        systemctl.write_text('#!/bin/sh\nexit 0\n')
+        systemctl.chmod(0o755)
 
     def run_install(self, script, **extra):
         env = {k: v for k, v in os.environ.items()
                if k not in ('VSTACK_DIR', 'VSTACK_INSTALL_ANYWHERE')}
         env['HOME'] = str(self.home)
+        env['XDG_CONFIG_HOME'] = str(self.home / '.config')
+        env['PATH'] = str(self.home / 'bin') + os.pathsep + env.get('PATH', '')
         env.update(extra)
         return subprocess.run(['bash', str(script)], env=env, text=True, capture_output=True)
 
     def shared_checkout(self):
-        """A fake shared checkout: this install, the hook registrar and one skill."""
+        """A fake shared checkout with install, unit writers and one skill."""
         share = self.home / '.local' / 'share' / 'vstack'
         skill = share / 'skills' / 'valentin-mode'
         skill.mkdir(parents=True)
         (skill / 'SKILL.md').write_text('name: valentin-mode\n')
         shutil.copy2(ROOT / 'install', share / 'install')
         (share / 'scripts').mkdir()
-        shutil.copy2(ROOT / 'scripts/register-user-hook.py', share / 'scripts')
+        for name in ('register-user-hook.py', 'board-reconcile', 'host-tidy', 'host_units.py'):
+            shutil.copy2(ROOT / 'scripts' / name, share / 'scripts')
         return share
 
     def test_refuses_a_checkout_that_is_not_the_shared_one(self):
