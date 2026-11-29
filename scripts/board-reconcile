@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+"""One host board pass and edge-only chat wakes. Read-only unless --apply is set."""
+import argparse
+import fcntl
+import importlib.machinery
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'scripts'))
+from host_units import write_units
+
+PROVIDERS = {'claude', 'codex', 'pi', 'hax', 'cursor'}
+KINDS = ('todo', 'answered', 'idle_red')
+
+
+def load_reconcile():
+    loader = importlib.machinery.SourceFileLoader('host_reconcile', str(ROOT / 'skills/hypertask-work/reconcile'))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[loader.name] = module
+    loader.exec_module(module)
+    return module
+
+
+def read_json(path, default):
+    try:
+        return json.loads(path.read_text())
+    except FileNotFoundError:
+        return default
+
+
+def targets(home):
+    base = home / '.local/state/multiprompt'
+    try:
+        names = read_json(base / 'chat-names.json', {})
+    except (OSError, ValueError) as error:
+        print(f'SKIP targets: chat names unavailable: {error}')
+        return {}
+    if not isinstance(names, dict):
+        print('SKIP targets: chat names must be a map')
+        return {}
+    names = {tab: entry for tab, entry in names.items() if isinstance(entry, dict)}
+    configs = []
+    for path in sorted((base / 'agent-host').glob('*.config.json')):
+        try:
+            config = read_json(path, {})
+            if isinstance(config, dict):
+                configs.append(config)
+        except (OSError, ValueError) as error:
+            print(f'SKIP target {path.name}: {error}')
+    found = {}
+    for tab, entry in sorted(names.items(), key=lambda pair: pair[1].get('at', 0), reverse=True):
+        name = str(entry.get('name') or '').strip()
+        if not name or name.casefold() in found:
+            continue
+        # Only the newest published tab owns a name, even if its target is unavailable.
+        found[name.casefold()] = None
+        matches = [c for c in configs if c.get('tmux') == tab and c.get('enabled', True)
+                   and (not entry.get('sid') or c.get('sid') == entry['sid'])]
+        if len(matches) == 1:
+            config = matches[0]
+            provider, sid = config.get('provider'), config.get('sid')
+            if provider in PROVIDERS and isinstance(sid, str) and sid and not sid.startswith('-'):
+                found[name.casefold()] = (provider, sid)
+    return found
+
+
+def edges(rows, previous, known, now, other_rows=()):
+    """Board state is ticket waiting history plus three actionable key sets per label."""
+    labels, tickets = {}, {}
+    active = {}
+    for row in rows:
+        for label in set(name.strip().casefold() for name in row['labels'] if name.strip()):
+            if label not in known:
+                continue
+            labels.setdefault(label, {kind: [] for kind in KINDS})
+    for row in [*rows, *other_rows]:
+        if row['stage'] in ('in_progress', 'checks', 'review'):
+            for label in {name.strip().casefold() for name in row['labels']}:
+                active[label] = active.get(label, 0) + 1
+    for row in rows:
+        key, waiting = row['key'], row['waiting']
+        old = previous.get('tickets', {}).get(key, {})
+        new_wait = bool(waiting) and (waiting != old.get('waiting') or
+                                     row.get('wait_at') != old.get('wait_at'))
+        since = (row.get('wait_at') or now) if new_wait else old.get('since', now)
+        answered = False if new_wait else old.get('answered', False)
+        if old.get('waiting') and not waiting:
+            answered = True
+        if waiting and row.get('reply_at', 0) > since:
+            answered = True
+        tickets[key] = {'waiting': waiting, 'wait_at': row.get('wait_at'),
+                        'since': since, 'answered': answered}
+        for label in set(name.strip().casefold() for name in row['labels'] if name.strip()):
+            if label not in labels or row['stage'] == 'done':
+                continue
+            sets = labels[label]
+            if (row['stage'] == 'backlog' and not waiting and not row['blocked']
+                    and not row['alive'] and (active.get(label, 0) < 5 or row['urgent'])):
+                sets['todo'].append(key)
+            if answered:
+                sets['answered'].append(key)
+            if row['idle_red']:
+                sets['idle_red'].append(key)
+    entered = {}
+    for label, sets in labels.items():
+        old = previous.get('labels', {}).get(label, {})
+        delta = {kind: sorted(set(keys) - set(old.get(kind, []))) for kind, keys in sets.items()}
+        if any(delta.values()):
+            entered[label] = delta
+        labels[label] = {kind: sorted(set(keys)) for kind, keys in sets.items()}
+    return {'tickets': tickets, 'labels': labels}, entered
+
+
+def token_environment(board, token_file, reconcile):
+    home = Path.home()
+    sessions = home / '.config/hypertask-agents/credentials/sessions'
+    configured = token_file or os.environ.get(f'HT_BOARD_{board}_TOKEN_FILE')
+    name = 'HT Product Lead' if board == 15 else 'Vstack Maintainer'
+    if configured:
+        token = Path(configured).expanduser().read_text().strip()
+    elif os.environ.get('HT_TOKEN'):
+        token = os.environ['HT_TOKEN'].strip()
+    else:
+        token = (sessions / ('ht-product-lead-agent-token' if board == 15
+                             else 'vstack-maintainer-agent-token')).read_text().strip()
+    if not reconcile.session.token_agent_id(token):
+        raise ValueError('token has no agent identity; refusing personal login')
+    return {**os.environ, 'HT_TOKEN': token, 'SHIP_SESSION_NAME': name}
+
+
+def save_state(path, state):
+    with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, delete=False) as out:
+        json.dump(state, out, sort_keys=True)
+        out.write('\n')
+    os.replace(out.name, path)
+
+
+def reconcile_boards(args, state_dir):
+    reconcile = load_reconcile()
+    boards = list(dict.fromkeys(args.boards or reconcile.BOARDS))
+    state_path = state_dir / 'state.json'
+    state = read_json(state_path, {'boards': {}})
+    chats = targets(Path.home())
+    snapshots, wakes = {}, {}
+    for board in boards:
+        try:
+            env = token_environment(board, args.token_file, reconcile)
+            with tempfile.TemporaryDirectory(prefix='board-reconcile-', dir=state_dir) as tmp:
+                snapshot = Path(tmp) / 'snapshot.json'
+                command = [str(ROOT / 'skills/hypertask-work/reconcile'), '--board', str(board),
+                           '--snapshot', str(snapshot)]
+                if args.apply:
+                    command += ['--apply', '--limit', '10']
+                result = subprocess.run(command, env=env, timeout=90, check=False)
+                if result.returncode or not snapshot.is_file():
+                    print(f'SKIP board {board}: pass failed or skipped; previous edges retained')
+                    continue
+                snapshots[board] = read_json(snapshot, [])
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+            print(f'SKIP board {board}: {error}')
+    for board, rows in snapshots.items():
+        known = set(chats) | {name.strip().casefold() for row in rows for name in row['labels']
+                              if reconcile.wip.is_agent_label(name)}
+        other_rows = [row for other, cards in snapshots.items() if other != board for row in cards]
+        current, entered = edges(rows, state['boards'].get(str(board), {}), known, time.time(), other_rows)
+        state['boards'][str(board)] = current
+        for label, delta in entered.items():
+            parts = [f'{kind}: {", ".join(keys[:5])}'
+                     + (f' (+{len(keys) - 5} more)' if len(keys) > 5 else '')
+                     for kind, keys in delta.items() if keys]
+            wakes.setdefault(label, []).append(f'board {board} ' + '; '.join(parts))
+    # Persist before delivery: a failed chat must not receive the same edge every tick.
+    if args.apply:
+        save_state(state_path, state)
+    for label, parts in wakes.items():
+        target = chats.get(label)
+        summary = 'Board update. ' + ' | '.join(parts)
+        if target is None:
+            print(f'SKIP wake {label}: unsupported or missing chat target')
+            continue
+        print(f'{"WAKE" if args.apply else "WOULD WAKE"} {label}: {summary}')
+        if args.apply:
+            try:
+                subprocess.run(['mp-send', *target, summary], timeout=15, check=True)
+            except (OSError, subprocess.SubprocessError) as error:
+                print(f'SKIP wake {label}: delivery failed: {error}')
+    return 0
+
+
+def board_csv(value):
+    try:
+        boards = [int(part) for part in value.split(',')]
+        if not boards or any(board < 1 for board in boards):
+            raise ValueError
+        return boards
+    except ValueError:
+        raise argparse.ArgumentTypeError('--boards takes positive board IDs separated by commas')
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--apply', action='store_true')
+    parser.add_argument('--boards', type=board_csv)
+    parser.add_argument('--token-file')
+    parser.add_argument('--write-units', action='store_true')
+    parser.add_argument('--dir', type=Path, default=ROOT)
+    parser.add_argument('--no-enable', action='store_true')
+    args = parser.parse_args(argv)
+    if args.write_units:
+        return write_units(args.dir, 'board-reconcile', 'board-reconcile',
+                           'OnBootSec=1min\nOnUnitActiveSec=3min\nRandomizedDelaySec=15s\nPersistent=false',
+                           120, not args.no_enable)
+    directory = Path.home() / '.local/state/board-reconcile'
+    directory.mkdir(parents=True, exist_ok=True)
+    with (directory / 'run.lock').open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print('board-reconcile: already running; nothing to do')
+            return 0
+        return reconcile_boards(args, directory)
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -252,93 +252,6 @@ BOARDS = {
 FLEET_RELEASES = {'hypertask-ai/hypertask': 'production', 'valentinyeo/vstack': 'main'}
 DEFAULT = BOARDS[2060]
 
-# One row per stage and per plan reason this file can emit, in one table so the next
-# change cannot land without saying where it came from. Each row cites a pstack
-# playbook line verbatim, or the house.txt id of a delta Valentin approved. House
-# delta gone from `plan_stage`? Drop or rewrite its row here in the same change.
-# tests/test_board_stages.py fails when a Stage or a planned reason has no row, or a
-# quote has drifted out of the pinned pstack.
-PLAYBOOKS = 'skills/poteto-mode/playbooks'
-PLAN_SOURCES = (
-    {'stage': Stage.BACKLOG, 'reason': 'merged without PASS: rule break; owner must verify',
-     'pstack': f'{PLAYBOOKS}/shipping.md',
-     'quote': 'Walk up from the lowest unmerged PR and stop at the first one without `PASS` or `PASS+NOTES`.'},
-    {'stage': Stage.BACKLOG, 'reason': 'red PR idle 1h; owner must fix or close',
-     'pstack': f'{PLAYBOOKS}/autopilot-full.md',
-     'quote': 'An agent is stuck when it errors, cannot start turns, or shows nothing new past its stuck-after runtime, and so is an owner that has neither pushed nor written a trail row by the first tick. One waiting on you or the operator is not stuck, so answer it. Replace a stuck agent at once, without waiting for its stop to land.'},
-    {'stage': Stage.BACKLOG, 'reason': 'no live worker and no PR',
-     'pstack': f'{PLAYBOOKS}/autopilot-full.md',
-     'quote': 'Replace a stuck agent at once, without waiting for its stop to land.'},
-    {'stage': Stage.BACKLOG, 'reason': 'merged PR older than column entry; kept',
-     'pstack': f'{PLAYBOOKS}/shipping.md',
-     'quote': 'Re-check that the verdicts still describe the code.'},
-    {'stage': Stage.BACKLOG, 'reason': 'column entry unreadable; kept',
-     'pstack': 'skills/principle-boundary-discipline/SKILL.md',
-     'quote': 'Validate, narrow types, and handle errors where data crosses a system boundary'},
-    {'stage': Stage.IN_PROGRESS, 'reason': 'live worker: lease or process',
-     'pstack': f'{PLAYBOOKS}/autopilot-full.md',
-     'quote': 'Spawn one owner per PR, and keep its work where a replacement can find it.'},
-    {'stage': Stage.IN_PROGRESS, 'reason': 'live worker',
-     'pstack': f'{PLAYBOOKS}/autopilot-full.md',
-     'quote': 'Spawn one owner per PR, and keep its work where a replacement can find it.'},
-    {'stage': Stage.IN_PROGRESS, 'reason': 'nothing ran, waiting for a lane',
-     'house': 'board-drain-plan-pick-owners'},
-    {'stage': Stage.CHECKS, 'reason': 'open PR checks running, red, or missing',
-     'pstack': f'{PLAYBOOKS}/babysit.md',
-     'quote': 'Order: conflicts, threads, CI.'},
-    {'stage': Stage.REVIEW, 'reason': 'open PR checks green; verifier or merge pending',
-     'pstack': f'{PLAYBOOKS}/autopilot-full.md',
-     'quote': 'Green CI alone never authorizes a merge.'},
-    {'stage': Stage.REVIEW, 'reason': 'open PR',
-     'pstack': f'{PLAYBOOKS}/autopilot-full.md',
-     'quote': 'The owner merges only what you verified, tested on the trunk it lands on.'},
-    {'stage': Stage.DONE, 'reason': 'merged with PASS',
-     'pstack': f'{PLAYBOOKS}/shipping.md',
-     'quote': 'Only a verdict from an agent that did not write the code counts, because an author checks what it meant to build.'},
-    # The `{}` is the open PR's url, filled in by `newer_open_reason` (VSTA-205).
-    {'stage': Stage.CHECKS, 'reason': 'newer open PR {} than the merged PASS; card follows it',
-     'pstack': f'{PLAYBOOKS}/autopilot-full.md',
-     'quote': 'One owner carries each PR from build to merge, and nothing merges until your swarm, which never wrote the code, has proven the code that lands.'},
-    {'stage': Stage.REVIEW, 'reason': 'newer open PR {} than the merged PASS; card follows it',
-     'pstack': f'{PLAYBOOKS}/autopilot-full.md',
-     'quote': 'One owner carries each PR from build to merge, and nothing merges until your swarm, which never wrote the code, has proven the code that lands.'},
-    {'stage': Stage.VERIFICATION, 'reason': 'verification ticket',
-     'pstack': f'{PLAYBOOKS}/investigation.md',
-     'quote': 'Investigation requests are read-only. They produce a cited explanation or a recommendation, not a code change.'},
-    {'stage': Stage.VERIFICATION, 'reason': 'not a verification ticket',
-     'pstack': f'{PLAYBOOKS}/investigation.md',
-     'quote': 'Investigation requests are read-only. They produce a cited explanation or a recommendation, not a code change.'},
-    {'stage': Stage.VERIFICATION, 'reason': 'verification backlog; kept',
-     'pstack': f'{PLAYBOOKS}/investigation.md',
-     'quote': 'Investigation requests are read-only. They produce a cited explanation or a recommendation, not a code change.'},
-    {'stage': Stage.PROTECTED, 'reason': 'protected column',
-     'pstack': f'{PLAYBOOKS}/autopilot-full.md',
-     'quote': "The grant covers only the queue's items, so items the operator names as theirs and PRs outside the queue stop at merge-ready."},
-    {'stage': Stage.UNMANAGED, 'reason': 'unknown column; kept',
-     'pstack': f'{PLAYBOOKS}/autopilot-full.md',
-     'quote': 'Block a PR only for a problem you can show, with a failing run at the head or a doc line the PR made wrong.'},
-    {'stage': Stage.UNMANAGED, 'reason': 'target column missing; kept',
-     'pstack': 'skills/principle-boundary-discipline/SKILL.md',
-     'quote': 'Parse raw data into domain types at the boundary, and keep transport and framework types out of the public surface.'},
-    {'stage': None, 'reason': 'waiting or blocked; kept',
-     'pstack': f'{PLAYBOOKS}/autopilot-full.md',
-     'quote': 'One waiting on you or the operator is not stuck, so answer it.'},
-    {'stage': None, 'reason': 'blocked by {}; kept',
-     'pstack': f'{PLAYBOOKS}/autopilot-full.md',
-     'quote': 'One waiting on you or the operator is not stuck, so answer it.'},
-    {'stage': None, 'reason': 'touched within 2h',
-     'pstack': 'skills/principle-encode-lessons-in-structure/SKILL.md',
-     'quote': 'Encode the rule as a lint, metadata flag, runtime check, or script instead of more text.'},
-    {'stage': None, 'reason': 'idle In Progress; no live worker or open PR',
-     'pstack': f'{PLAYBOOKS}/autopilot-full.md',
-     'quote': 'Replace a stuck agent at once, without waiting for its stop to land.'},
-    {'stage': None, 'reason': 'no live worker or open PR; kept',
-     'pstack': f'{PLAYBOOKS}/babysit.md',
-     'quote': 'Owner approval is a wait. Babysitting never authorizes merging.'},
-)
-PLAN_REASONS = {row['reason']: row for row in PLAN_SOURCES}
-PLAN_STAGES = {row['stage'] for row in PLAN_SOURCES if row['stage'] is not None}
-
 
 def _open_pr_reason(board):
     return 'open PR' if product_board(board) else 'open PR checks green; verifier or merge pending'
@@ -378,8 +291,7 @@ def merged_since_entry(pull, facts, here):
 def merged_with_pass(pulls):
     """A merged PR with a PASS verdict on its head, and only that counts as proof.
 
-    Reads the same `passed` fact the plan reads, so board-lint and `plan_stage`
-    cannot disagree about what makes a merge proven.
+    Reads the same `passed` fact as `plan_stage`.
     """
     for pull in pulls or ():
         state = pull.get('state') if isinstance(pull, dict) else pull.state
@@ -449,8 +361,7 @@ def newest_pr_unmerged(pulls):
 def merged_without_pass(pulls, merged=None):
     """True when a card has a post-cutoff merge without PASS and no newer unmerged PR.
 
-    Shared by reconcile's `plan_stage` and board-lint's `check_merged_no_pass` so
-    both agree on pre-verifier history and open/parked follow-up PRs (VSTA-255).
+    Pre-verifier history and newer open or parked PRs do not count (VSTA-255).
     """
     all_pulls = tuple(pulls or ())
     checked = all_pulls if merged is None else tuple(merged)
@@ -772,7 +683,7 @@ def live_lease(key, now, directory=None):
     """A lease beaten inside the freshness window, on this host, with its PID alive.
 
     `now` is the moment the caller's read began, and a read can outlast a beat: the
-    lease helper beats every 60s, and drain-check's read runs for over a minute on a
+    lease helper beats every 60s, and a board read can run for over a minute on a
     slow GitHub probe. A beat that landed while that read ran is later than `now` and
     still proves the worker alive, so a beat ahead of `now` counts the same as one
     behind it, and only a beat beyond the whole window is no proof (VSTA-257).
@@ -1093,8 +1004,7 @@ def budget_skip_line(refused):
     """The one line a tick over the gh budget prints: gh's own wait-until text.
 
     A refused budget is a skipped tick, never a failed run: nothing moves, no saved
-    fact is rewritten, and the run exits 0. Sync, its watcher and drain-check all
-    read this line as skipped.
+    fact is rewritten, and the run exits 0.
     """
     found = BUDGET_WAIT.search(getattr(refused, 'line', '') or '')
     wait = found[0].strip() if found else 'reset time unknown'
@@ -1934,7 +1844,7 @@ def read_ticket(key):
     task = rows[0]
     if 'blockingTasks' not in task:
         # A single-ticket read is the one board read that carries no links, so the
-        # blockers come from the call drain-check makes for the same set (VSTA-208).
+        # blockers come from the relations read (VSTA-208).
         task['blockingTasks'] = [relation['otherTask']
                                  for relation in api('task', 'relations', key).get('relations') or ()
                                  if isinstance(relation, dict)
@@ -2614,8 +2524,7 @@ def jobs_evidence(repo, run_id):
 
 # The check run each repo's own verifier workflow posts, one row per repo so no repo
 # accepts another repo's verifier name. vstack's verifier answers as the `verifier` job
-# of .github/workflows/pstack-sources.yml (VSTA-193, house delta
-# github-actions-verifier in skills/pstack-diff/house.txt); every repo that runs the
+# of .github/workflows/pstack-sources.yml (VSTA-193); every repo that runs the
 # pstack verifier workflow posts `pstack-verifier`, so that name is the default and
 # needs no row. postbox posts its verdict as `verify-verdict` and requires that name
 # on main, so it keeps a row of its own (VSTA-196). house-rules runs the same verifier
@@ -3205,7 +3114,11 @@ def apply_plan(plans, limit, pulls, board=DEFAULT, names=None, label=None, unlab
         if target(final, board, names) != target(facts, board, names):
             print(f'SKIP {task["ticketNumber"]} | facts changed during preflight', flush=True)
             continue
-        reconcile(current, final, apply=True, names=names, label=label, unlabeled=unlabeled, **options)
+        column = reconcile(current, final, apply=True, names=names, label=label,
+                           unlabeled=unlabeled, **options)
+        for observed, _ in plans:
+            if observed['ticketNumber'] == current['ticketNumber']:
+                observed['section'] = column
     return 0
 
 
@@ -3409,6 +3322,39 @@ def main():
     return code
 
 
+def write_snapshot(path, plans, board):
+    """Export the same board pass for host edge detection, not a second board read."""
+    rows = []
+    cache = board_cache_read(f'wake-comments-{board.id}.json')
+    fresh = {}
+    for task, facts in plans:
+        marks = (task.get('waitingOnUserId'), task.get('blockerCommentId'))
+        waiting = ':'.join(str(mark or '') for mark in marks) if any(marks) else ''
+        wait_at = moment(task.get('waitingOnSetAt'))
+        reply_at = 0
+        if waiting:
+            comments = comments_cached(task, cache, ticket_comments, fresh)
+            if wait_at is None and task.get('blockerCommentId'):
+                wait_at = next((moment(c.get('createdAt')) for c in comments
+                                if str(c.get('id')) == str(task['blockerCommentId'])), None)
+            reply_at = max(((moment(c.get('createdAt')) or 0) for c in comments
+                            if str(c.get('creatorId')) == '6'
+                            and not c.get('agentId') and not c.get('agentDisplayName')), default=0)
+        stage = column_stage_map(board).get(task['section'], Stage.UNMANAGED)
+        rows.append({'key': task['ticketNumber'], 'section': task['section'],
+                     'stage': stage.value, 'labels': [wip.name_of(label) for label in task.get('labels') or ()],
+                     'urgent': wip.carries(task, 'urgent') or wip.urgent(task),
+                     'waiting': str(waiting or ''),
+                     'wait_at': wait_at,
+                     'reply_at': reply_at, 'blocked': facts.blocked,
+                     'alive': facts.alive,
+                     'idle_red': not facts.alive and facts.pr_idle and any(
+                         p.state == 'OPEN' and p.checks in ('red', 'missing') for p in facts.pulls)})
+    if fresh:
+        board_cache_update(f'wake-comments-{board.id}.json', fresh)
+    path.write_text(json.dumps(rows) + '\n')
+
+
 def board_run():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--board', type=int,
@@ -3419,6 +3365,7 @@ def board_run():
     parser.add_argument('--unlabeled', action='store_true',
                         help='Sync only tickets carrying no agent label')
     parser.add_argument('--ticket', help='Sync exactly one ticket, on the board it belongs to')
+    parser.add_argument('--snapshot', type=Path, help='Write observed tasks and wake facts as JSON')
     parser.add_argument('--self-test', action='store_true')
     parser.add_argument('--limit', type=int, default=5, help='Maximum moves per apply run; default 5')
     args = parser.parse_args()
@@ -3610,8 +3557,10 @@ def board_run():
                                                               probe_since=probe_since, saved=saved,
                                                               refreshed=refreshed))
         if args.apply and not errors:
-            return apply_plan(plans, args.limit, pulls, names=names, label=args.label,
-                              unlabeled=args.unlabeled, **options)
+            apply_plan(plans, args.limit, pulls, names=names, label=args.label,
+                       unlabeled=args.unlabeled, **options)
+        if args.snapshot and not errors:
+            write_snapshot(args.snapshot, plans, board)
         return bool(errors)
 
 

@@ -71,12 +71,19 @@ for run in 1 2; do
     [ ! -L "$TEST_HOME/.local/bin/$name" ]
   done
   [ "$(cat "$TEST_HOME/.claude/hooks/user-hook.py")" = 'user hook' ]
-  for name in ci-key-set repo-tidy vps-state vstack-feedback failed-handover excalidraw-share; do
+  for name in ci-key-set repo-tidy vps-state vstack-feedback failed-handover excalidraw-share board-reconcile host-tidy; do
     [ -x "$TEST_HOME/.local/bin/$name" ]
   done
   [ -x "$TEST_HOME/.claude/skills/hypertask-work/reconcile" ]
   [ -e "$TEST_HOME/.claude/skills/hypertask-work/labels.py" ]
   [ -e "$TEST_HOME/.config/systemd/user/vstack-update.timer" ]
+  for unit in board-reconcile vps-tidy; do
+    [ -e "$TEST_HOME/.config/systemd/user/$unit.service" ]
+    [ -e "$TEST_HOME/.config/systemd/user/$unit.timer" ]
+    [ ! -e "$TEST_HOME/.config/systemd/user/timers.target.wants/$unit.timer" ]
+  done
+  grep -q 'OnUnitActiveSec=3min' "$TEST_HOME/.config/systemd/user/board-reconcile.timer"
+  grep -q 'OnCalendar=\*-\*-\* 03:00:00' "$TEST_HOME/.config/systemd/user/vps-tidy.timer"
   python3 - "$TEST_HOME" <<'PY'
 import json
 from pathlib import Path

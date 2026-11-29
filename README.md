@@ -44,6 +44,42 @@ shared checkout elsewhere.
 Never install a worktree into your real HOME. Scratch installation requires both
 `VSTACK_INSTALL_ANYWHERE=1` and a throwaway HOME.
 
+## Host timers
+
+Install writes and enables two user timers, once per host. Do not start board
+sync loops or cleanup daemons from individual chats.
+
+- `board-reconcile.timer` runs `scripts/board-reconcile --apply` every three
+  minutes. One lock covers the host; each configured board is read in one pass
+  through `skills/hypertask-work/reconcile`, with at most ten moves requested per
+  board (board 15 retains its five-move safety cap).
+- `vps-tidy.timer` runs `scripts/host-tidy --apply` daily at 03:00, with up to ten
+  minutes of jitter. It removes only current-user `/tmp` entries older than three
+  days, including their contents. Git repositories, worktrees, open files,
+  symlinks, sockets and runtime directories stay. Docker cleanup is opt-in via
+  `host-tidy --apply --docker`, never enabled by the timer.
+
+Both commands are linked into `~/.local/bin` and default to dry-run. Preview with
+`board-reconcile --boards 13556,2060` or `host-tidy --max-age-days 3`. Add `--apply`
+to act. Scratch installs write units without enabling them. Unit files respect
+`XDG_CONFIG_HOME`; `--write-units --dir <checkout> --no-enable` only writes files.
+
+The reconciler uses agent tokens, never the personal CLI login. Boards 13556 and
+2060 default to `~/.config/hypertask-agents/credentials/sessions/vstack-maintainer-agent-token`;
+board 15 defaults to `ht-product-lead-agent-token` in that folder. Override with
+`--token-file`, `HT_BOARD_<id>_TOKEN_FILE`, or `HT_TOKEN`, in that order. Missing or
+non-agent tokens skip the board. The existing board-15 membership guard remains.
+
+Wakeups go through `mp-send` only for new Todo, answered-wait or idle-red PR
+edges. Each chat may hold five Doing/Checks/AI Review cards across the boards
+read in the pass before non-urgent Todo wakes stop; urgent Todo, answers and
+idle-red PRs bypass that cap. Targets come from Multibot's `chat-names.json` and
+`agent-host/*.config.json`. Supported
+providers are claude, codex, pi, hax and cursor. Missing targets and delivery
+failures are logged without blocking other chats. State is atomically saved in
+`~/.local/state/board-reconcile/state.json` before delivery, so unchanged edges
+are not retried, even after failed delivery. Dry runs never consume wake edges.
+
 ## Checks
 
 ```sh
@@ -52,6 +88,7 @@ timeout 60 python3 scripts/skill-validate.py
 for h in hooks/*.py; do echo "== $h"; timeout 60 python3 "$h" --self-test; done
 timeout 300 python3 -m unittest discover -s tests
 timeout 180 bash tests/install.sh
+python3 .claude/skills/verify-reconcile-formal/check_model.py
 ```
 
 CI runs these checks on GitHub-hosted runners. Independent verification uses

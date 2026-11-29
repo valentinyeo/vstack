@@ -153,6 +153,8 @@ done
 link_one vps-state "$ROOT/skills/vps-state/vps-state" "$HOME/.local/bin"
 link_one excalidraw-share "$ROOT/skills/excalidraw/excalidraw-share" "$HOME/.local/bin"
 link_one ci-key-set "$ROOT/tools/ci-key-set" "$HOME/.local/bin"
+link_one board-reconcile "$ROOT/scripts/board-reconcile" "$HOME/.local/bin"
+link_one host-tidy "$ROOT/scripts/host-tidy" "$HOME/.local/bin"
 
 # pstack's watch-pr runs on bun (VSTA-229); a throwaway HOME skips the download,
 # so tests and verify runs stay off the network.
@@ -303,13 +305,16 @@ done
 # by two merges (VSTA-314). Every install arms a user timer that fetches and
 # installs origin/main every 15 minutes. A test checkout writes the units but
 # never talks to systemd, and keeps them inside its throwaway HOME.
+units=(--dir "$ROOT")
+if [ "${VSTACK_INSTALL_ANYWHERE:-0}" = 1 ]; then
+  export XDG_CONFIG_HOME="$HOME/.config"
+  units+=(--no-enable)
+fi
 if [ -f "$ROOT/scripts/vstack-self-update" ]; then
-  units=(--dir "$ROOT")
-  if [ "${VSTACK_INSTALL_ANYWHERE:-0}" = 1 ]; then
-    export XDG_CONFIG_HOME="$HOME/.config"
-    units+=(--no-enable)
-  fi
   python3 "$ROOT/scripts/vstack-self-update" --write-units "${units[@]}" || {
     echo "vstack install: could not write the vstack-update timer" >&2
   }
 fi
+# Board sync and nightly /tmp cleanup run once per host, never once per chat.
+python3 "$ROOT/scripts/board-reconcile" --write-units "${units[@]}"
+python3 "$ROOT/scripts/host-tidy" --write-units "${units[@]}"

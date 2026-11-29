@@ -95,3 +95,30 @@ On the way out the lease prints one line with the worker's own exit code: `lease
 A worker is live when the lease is fresh and its PID exists, or when a live agent CLI process (`hax`, `pi`, `codex`, `cursor-agent`, `claude`, `opencode`, `gemini`) names the ticket in its arguments and is not under another worker's lease. A dead PID, a lease older than 15 minutes, a search, a grep or any other command that only reads the ticket is not a live worker.
 
 The lease syncs the card when the worker starts and ends, and takes the ticket as this chat's agent when nobody is assigned to it. A ticket a person or another agent already holds is left alone. Use `reconcile --ticket <KEY>` for a read-only plan and add `--apply` to sync that card.
+
+## One host reconciler
+
+`board-reconcile.timer` runs `scripts/board-reconcile --apply` every three minutes.
+No chat starts a board timer or daemon. The host holds one non-blocking lock in
+`~/.local/state/board-reconcile/run.lock` and runs one pass per configured board
+from `hypertask-work/reconcile`'s `BOARDS`, or the `--boards <csv>` override.
+Apply requests `--limit 10` per board; board 15 keeps its existing five-move cap.
+Worker lease start/end syncs remain immediate, scoped to their own ticket.
+
+Run `board-reconcile` without `--apply` for plans and `WOULD WAKE` output only.
+It makes no board writes, sends no messages and does not advance wake state.
+New Todo, answered waits and red/missing PR checks idle over an hour without a
+live worker wake their labelled chat. A label holding five active cards receives
+no new non-urgent Todo wake. Urgent Todo, answered waits and idle-red PRs bypass
+that cap. Atomic state in `~/.local/state/board-reconcile/state.json` prevents
+unchanged edges waking twice. Delivery failures are logged, not retried each tick.
+
+Use agent tokens only. Boards 13556/2060 default to the Vstack Maintainer session
+token; board 15 uses HT Product Lead. `--token-file`, `HT_BOARD_<id>_TOKEN_FILE`
+and `HT_TOKEN` can override them. A missing or non-agent token skips the board;
+the reconciler never falls back to Valentin's personal CLI login.
+
+`install` also enables `vps-tidy.timer` for nightly `host-tidy --apply` at 03:00.
+The host cleaner removes only stale current-user `/tmp` entries, never git
+worktrees, active files or runtime directories. It replaces the retired
+`vps-tidy` skill. Docker pruning requires an explicit `--docker` flag.
