@@ -20,7 +20,7 @@ Prior art: pstack `poteto-mode` owns the work loop, shipping and verification. T
 - **Audience:** He is a product owner, not a developer. Short, plain words. Never ask him to merge, review code or run QA.
 - **Links:** Format every link as Markdown using the ticket, pull request, or page title as the link text (`[Title](https://...)`), never a bare URL, a server path, or a bare ticket id.
 - **PR links:** every titled pull request link comes with its titled Hypertask ticket link, never a pull request link alone.
-- **Screenshots:** One public https URL, never a file path or a second image host.
+- **Screenshots:** One public https URL as a titled Markdown link or Markdown image (`![Caption](https://...)`), never a file path or a second image host.
 - **Question first:** A question goes in your first line, with your pick. Ask once.
 - **Thumbs up:** "👍 to: <quoted text>" on a question is his yes to your pick: act. On a status line it only means seen.
 - **Ticket, not chat:** each new ask becomes a Hypertask ticket. Status, questions and evidence go on it as short plain comments. Read ../hypertask/SKILL.md before board work and use your own agent login.

@@ -29,10 +29,20 @@ import sys
 from pathlib import Path
 
 KEY = re.compile(r"(?<![A-Za-z0-9_/-])([A-Z]{2,6}-\d{2,6})(?![A-Za-z0-9_])")
-FENCE = re.compile(r"```.*?(?:```|\Z)", re.S)
-INLINE = re.compile(r"`[^`\n]*`")
+FENCE = re.compile(r"^[ ]{0,3}(?:(?P<backticks>`{3,})(?!`)[^`\n]*|(?P<tildes>~{3,})(?!~)[^\n]*)"
+                   r"(?:\n|\Z).*?(?:^[ ]{0,3}(?:(?P=backticks)`*|(?P=tildes)~*)[ \t]*(?:\n|\Z)|\Z)",
+                   re.M | re.S)
+INLINE = re.compile(r"(?<!`)(?P<ticks>`+)(?!`)(?P<code>[^\n]*?)(?<!`)(?P=ticks)(?!`)")
 URL = re.compile(r"https?://\S+")
-MARKDOWN_LINK = re.compile(r"(!?)\[([^\]]*)\]\((https?://[^)\s]+)\)")
+LABEL = r"(?:[^\[\]\n]|\[[^\[\]\n]*\])*"
+LINK_TOKENS = re.compile(
+    INLINE.pattern
+    + r"|^[ \t]{0,3}\[(?P<def_label>[^\]\n]+)\]:[ \t]*<?(?P<def_url>https?://[^>\s]+)>?"
+      r"(?:[ \t]+(?:\"[^\"\n]*\"|'[^'\n]*'))?[ \t]*$"
+    + r"|(?P<image>!?)\[(?P<label>" + LABEL + r")\]\((?P<url>https?://(?:[^\s()<>]|\([^()\s<>]*\))+)"
+      r"(?:[ \t]+(?:\"[^\"\n]*\"|'[^'\n]*'))?[ \t]*\)"
+    + r"|(?P<ref_image>!?)\[(?P<ref_label>" + LABEL + r")\]\[(?P<ref>[^\]\n]+)\]"
+    + r"|(?P<raw_url>https?://\S+)", re.M)
 PR_LINK = re.compile(r"https?://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/\d+")
 TICKET_LINK = re.compile(r"https?://app\.hypertask\.ai/detail/")
 # Names of encodings and standards that look like a ticket key and are not one.
@@ -56,14 +66,15 @@ URL_MESSAGE = (
 )
 
 
-def visible(reply):
-    """The reply with code blocks, inline code and his own quoted words taken out."""
-    text = FENCE.sub("", reply or "")
+def visible(reply, strip_inline=True):
+    """Remove code blocks and quoted lines, optionally retaining inline code for link labels."""
+    text = FENCE.sub("\n", reply or "")
     kept = []
     for line in text.splitlines():
-        if line.lstrip().startswith(">"):
+        if line.startswith("    ") or line.lstrip().startswith(">"):
+            kept.append("")
             continue
-        kept.append(INLINE.sub("", line))
+        kept.append(INLINE.sub("", line) if strip_inline else line)
     return "\n".join(kept)
 
 
@@ -83,21 +94,35 @@ def bare_ids(reply):
 
 def bare_urls(reply):
     """Every bare or untitled URL, in appearance order, without repeats."""
-    text = visible(reply)
+    tokens = list(LINK_TOKENS.finditer(visible(reply, strip_inline=False)))
+    references = {match["def_label"].strip().casefold(): match["def_url"]
+                  for match in tokens if match["def_label"] is not None}
+    used = {match["ref"].strip().casefold() for match in tokens if match["ref"] is not None}
     found = []
-    for match in MARKDOWN_LINK.finditer(text):
-        image, label, url = match.groups()
-        label = label.strip()
-        if not image and (not label or label.startswith(("http://", "https://"))
-                          or re.fullmatch(r"(?:(?:pr|ticket|issue)\s+)?#?\d+", label, re.I)
-                          or KEY.fullmatch(label)
-                          or label.lower() in {"link", "here", "url", "pr", "ticket"}):
-            found.append((match.start(), url))
-    # Keep offsets so raw URLs and untitled links stay in appearance order.
-    remaining = MARKDOWN_LINK.sub(lambda match: " " * len(match.group()), text)
-    for match in URL.finditer(remaining):
-        found.append((match.start(), match.group().rstrip(".,;:!?)>")))
-    return list(dict.fromkeys(url for _, url in sorted(found)))
+    for match in tokens:
+        if match["ticks"] or match["image"] or match["ref_image"]:
+            continue
+        if match["raw_url"]:
+            found.append(match["raw_url"].rstrip(".,;:!?)>"))
+            continue
+        if match["def_label"] is not None:
+            label, url = match["def_label"], match["def_url"]
+            if label.strip().casefold() in used:
+                continue
+        elif match["ref"] is not None:
+            label = match["ref_label"]
+            url = references.get(match["ref"].strip().casefold())
+            if url is None:
+                continue
+        else:
+            label, url = match["label"], match["url"]
+        label = INLINE.sub(lambda code: code["code"], label).strip()
+        if (not label or label.startswith(("http://", "https://"))
+                or re.fullmatch(r"(?:(?:pr|ticket|issue)\s+)?#?\d+", label, re.I)
+                or KEY.fullmatch(label)
+                or label.lower() in {"link", "here", "url", "pr", "ticket"}):
+            found.append(url)
+    return list(dict.fromkeys(found))
 
 
 def lone_pr_links(reply):
@@ -209,7 +234,38 @@ def self_test():
         (f"Read `{web}`.", [], "an inline code URL passes"),
         (f"> {web}", [], "a quoted URL passes"),
         (f"![caption]({web})", [], "an image passes"),
+        ("[`plan-pick`](https://example.com)", [], "a code-formatted title passes"),
+        (f"[`plan-pick` PR #378]({pr}) for [Idle-stop removal]({ticket})", [],
+         "a PR title containing inline code passes"),
+        ("[``plan-pick``](https://example.com)", [], "a double-backtick title passes"),
+        ("[Fix [beta] feature](https://example.com)", [], "a nested label passes"),
+        ('[Example](https://example.com "Hover title")', [], "a hover title passes"),
+        ("[Example](https://example.com 'Hover title')", [], "a single-quoted hover title passes"),
+        ("[Foo article](https://en.wikipedia.org/wiki/Foo_(bar))", [], "balanced URL parentheses pass"),
+        (f"[Idle-stop removal][t1]\n\n[t1]: {ticket}", [], "a titled reference link passes"),
+        (f'[Idle-stop removal][link]\n\n[link]: <{ticket}> "Hover title"', [],
+         "a generic reference identifier with a titled use passes"),
+        (f"[Idle-stop removal]: {ticket}", [], "a titled definition passes"),
+        (f"[link][ref]\n\n[ref]: {ticket}", [ticket], "an untitled reference link is caught"),
+        (f"[link]: {ticket}", [ticket], "an untitled unused definition is caught"),
     ]
+    for label, url in (("https://example.com", "https://example.com"), ("#378", pr),
+                       ("VSTA-213", "https://app.hypertask.ai/detail/project-13556/213"),
+                       ("link", "https://example.com")):
+        for ticks in ("`", "``"):
+            url_cases.append((f"[{ticks}{label}{ticks}]({url})", [url],
+                              "inline code does not disguise an untitled label"))
+    content = f"VSTA-213 {pr} https://example.com"
+    for text in (f"~~~text\n{content}\n~~~", f"~~~~text\n~~~\n{content}\n~~~~",
+                 f"````text\n```\n{content}\n````", f"    {content}",
+                 f"Read ``{content}``.", f"Read ``a `backtick` {content}``.", f"Read ```{content}```.",
+                 f"```{content}```", f"~~~text\n{content}\n~~~~~", f"```text\n{content}\n`````"):
+        if reason({"last_assistant_message": text}):
+            bad.append(f"extended code exemptions failed: {text!r}")
+        url_cases.append((f"{text}\n\n{web}", [web], "code does not hide a following bare URL"))
+        cases.append((f"{text}\n\nVSTA-213", ["VSTA-213"], "code does not hide a following key"))
+        link_cases.append((f"{text}\n\n[Remove idle-stop hook]({pr})", [pr],
+                           "code does not hide a following lone PR"))
     for label in ("", "  ", web, "http://example.com", "#75", "222", "PR #75", "ticket #75",
                   "issue #75", "link", "HERE", "Url", "pr", "Ticket", "SOFT-3072"):
         url_cases.append((f"[{label}]({ticket})", [ticket], f"an untitled label {label!r} is caught"))

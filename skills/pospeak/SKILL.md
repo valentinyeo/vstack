@@ -44,7 +44,7 @@ Three passes, in this order, every time. Do not skip one because the text "alrea
 
 Keep exact commands, error text, and URLs unchanged. Those are things he pastes or clicks, not things he reads.
 
-7. **Every PR and ticket is a clickable URL, never a bare id.** "HTPR-3895" or "PR #412" on its own is dead text to him. Write the full `https://` link every time: `HTPR-3895 https://app.hypertask.ai/detail/project-15/3895`, `PR #412 https://github.com/<org>/<repo>/pull/412`. Same for branches, deploys, dashboards, screenshots, docs: if it can be a link, post the link. Plain-text URL, not a markdown `[title] (url)` link (his terminal renders those unreadable). Look the URL up if you do not have it; do not post the id alone.
+7. **Every ticket, PR, deploy, dashboard, screenshot, or doc link uses a titled Markdown link**, `[Title](https://...)`, with the ticket, PR, or page title as link text, never a bare URL or bare id. For example: `[Title](https://app.hypertask.ai/detail/project-15/3895)` and `[PR title (#412)](https://github.com/<org>/<repo>/pull/412)`. Same for branches: if it can be a link, post the titled link. Look the URL up if you do not have it; do not post the id alone.
 
 ### Pass 2: unslop
 
@@ -77,7 +77,7 @@ For a proposal: verdict first, then 2 to 4 ranked options with a one-line trade-
 2. Is there any file path, function name, or library name he does not have to click or paste? Delete it.
 3. Is the first line the outcome or the next action? If it is context, move it.
 4. Is it under half the length of the original? If not, cut.
-5. Any PR number, ticket id, or thing he might click without a full `https://` URL next to it? Add the URL.
+5. Is every link a titled Markdown link `[Title](https://...)`, rather than a bare URL, PR number, or ticket id? Use the ticket, PR, or page title as link text.
 
 ## Examples
 
@@ -86,7 +86,7 @@ Bad (what Fable tends to write):
 
 Good:
 > **Magic-link login is fixed and live.** Users who clicked a login email were sent back to the login page because the app read the link's expiry time wrong and thought every link had expired. Nothing to decide. Risk: none, only the expiry check changed.
-> Next: open https://app.hypertask.ai/login and try a magic link.
+> Next: open [Hypertask login](https://app.hypertask.ai/login) and try a magic link.
 
 Bad:
 > Consider adopting an optimistic-concurrency strategy via a version column with a compare-and-swap on update, falling back to last-writer-wins with a conflict toast.
@@ -99,4 +99,4 @@ Good:
 
 ## Pospeak in caveman (Valentin, 2026-10-24)
 
-"combine the pospeak rule with the caveman rule so that we get pospeak in cavemen". Chat replies and ticket comments use caveman length and shape with pospeak words: answer first, short sentences, no fluff, plain product words, no code names, paths, flag keys or PR numbers unless he asked. Keep the bold verdict, full https URLs, no em dashes and one Next line. Questions to him stay short and carry "My recommendation:" and "Why:".
+"combine the pospeak rule with the caveman rule so that we get pospeak in cavemen". Chat replies and ticket comments use caveman length and shape with pospeak words: answer first, short sentences, no fluff, plain product words, no code names, paths, flag keys or PR numbers unless he asked. Keep the bold verdict, titled markdown links, no em dashes and one Next line. Questions to him stay short and carry "My recommendation:" and "Why:".

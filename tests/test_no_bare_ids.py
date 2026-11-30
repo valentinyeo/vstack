@@ -108,6 +108,62 @@ class NoBareIds(unittest.TestCase):
             with self.subTest(reply=reply):
                 self.assert_passes(reply)
 
+    def test_inline_code_in_titled_labels_passes(self):
+        for reply in ('[`plan-pick`](https://example.com)',
+                      f'[`plan-pick` PR #378]({PR}) for [Idle-stop removal]({TICKET})',
+                      '[``plan-pick``](https://example.com)'):
+            with self.subTest(reply=reply):
+                self.assert_passes(reply)
+
+    def test_inline_code_does_not_make_untitled_labels_valid(self):
+        for label, url in (('https://example.com', 'https://example.com'), ('#378', PR),
+                           ('VSTA-213', TICKET), ('link', 'https://example.com')):
+            for ticks in ('`', '``'):
+                with self.subTest(label=label, ticks=ticks):
+                    reason = self.assert_blocked(f'[{ticks}{label}{ticks}]({url})', URL_MESSAGE)
+                    self.assertIn(url, reason)
+
+    def test_nested_labels_hover_titles_and_balanced_url_parentheses_pass(self):
+        for reply in ('[Fix [beta] feature](https://example.com)',
+                      '[Example](https://example.com "Hover title")',
+                      "[Example](https://example.com 'Hover title')",
+                      '[Foo article](https://en.wikipedia.org/wiki/Foo_(bar))',
+                      '![Preview [beta]](https://example.com/shot_(beta).png "Preview")'):
+            with self.subTest(reply=reply):
+                self.assert_passes(reply)
+
+    def test_reference_links_pass_with_titled_labels(self):
+        for reply in (
+                '[Idle-stop removal][t1]\n\n[t1]: https://app.hypertask.ai/detail/project-2060/3072',
+                f'[Idle-stop removal][link]\n\n[link]: <{TICKET}> "Hover title"',
+                f"[Idle-stop removal][LINK]\n\n[link]: {TICKET} 'Hover title'",
+                f'[Idle-stop removal]: {TICKET}',
+                f'[`plan-pick` PR #378][pr] for [Idle-stop removal][ticket]\n\n'
+                f'[pr]: {PR}\n[ticket]: {TICKET}'):
+            with self.subTest(reply=reply):
+                self.assert_passes(reply)
+
+    def test_reference_links_still_require_real_titles(self):
+        for label in ('', '#378', 'link', '`link`', 'https://example.com', '`VSTA-213`'):
+            with self.subTest(label=label):
+                self.assert_blocked(f'[{label}][ref]\n\n[ref]: {TICKET}', URL_MESSAGE)
+        self.assert_blocked(f'[link]: {TICKET}', URL_MESSAGE)
+
+    def test_extended_code_exemptions_apply_to_all_checks(self):
+        content = f'VSTA-213 {PR} https://example.com'
+        for reply in (f'~~~text\n{content}\n~~~',
+                      f'~~~~text\n~~~\n{content}\n~~~~',
+                      f'````text\n```\n{content}\n````',
+                      f'    {content}', f'Check ``{content}``.',
+                      f'Check ``a `backtick` {content}``.', f'Check ```{content}```.',
+                      f'```{content}```', f'~~~text\n{content}\n~~~~~',
+                      f'```text\n{content}\n`````'):
+            with self.subTest(reply=reply):
+                self.assert_passes(reply)
+                self.assert_blocked(f'{reply}\n\nhttps://example.com/raw', URL_MESSAGE)
+                self.assert_blocked(f'{reply}\n\nVSTA-213')
+                self.assert_blocked(f'{reply}\n\n[Remove idle-stop hook]({PR})', PR_MESSAGE)
+
     def test_flagged_urls_are_unique_in_appearance_order(self):
         first = 'https://example.com/first'
         second = 'https://example.com/second'
@@ -222,6 +278,22 @@ class Wiring(unittest.TestCase):
         self.assertIn('Format every link as Markdown using the ticket, pull request, or page title', text)
         self.assertIn('`[Title](https://...)`', text)
         self.assertIn('never a bare URL, a server path, or a bare ticket id', text)
+
+    def test_pospeak_requires_titled_markdown_links_too(self):
+        text = (ROOT / 'skills/pospeak/SKILL.md').read_text()
+        self.assertIn('[Title](https://...)', text)
+        self.assertIn('[Title](https://app.hypertask.ai/detail/project-15/3895)', text)
+        self.assertIn('[PR title (#412)](https://github.com/<org>/<repo>/pull/412)', text)
+        self.assertIn('open [Hypertask login](https://app.hypertask.ai/login)', text)
+        self.assertIn('titled markdown links', text)
+        self.assertNotIn('Plain-text URL, not a markdown', text)
+        self.assertNotIn('full https URLs', text)
+        self.assertNotIn('HTPR-3895', text)
+
+    def test_screenshots_use_titled_links_or_markdown_images(self):
+        text = SKILL.read_text()
+        self.assertIn('titled Markdown link or Markdown image', text)
+        self.assertIn('![Caption](https://...)', text)
 
     def test_the_hook_sits_beside_the_skill_as_a_link_to_the_shared_copy(self):
         self.assertTrue(BESIDE_SKILL.is_symlink(), 'no-bare-ids.py must be a symlink to the shared hook')

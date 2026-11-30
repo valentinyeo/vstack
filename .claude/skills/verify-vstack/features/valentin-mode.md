@@ -5,7 +5,7 @@ Personal voice and routing rules supplement pstack without a second work loop.
 ## Sub-features
 
 - One-file owner edits are allowed; multi-file work uses `plan-pick --run`.
-- The Stop hook rejects bare ticket ids and PR links without ticket links.
+- The Stop hook rejects bare ticket ids, bare or untitled URLs, and PR links without ticket links. Links use the ticket, PR, or page title; screenshots use a titled Markdown link or Markdown image. Code blocks, inline code outside links, and quoted lines are exempt.
 - Startup context names the version and asks Antigravity to read the skill.
 - Codex gets only the heavy-build guard from `config/codex-hooks.json`, not a startup hook.
 - Pi reads the version through its own startup extension.
