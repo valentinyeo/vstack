@@ -17,8 +17,7 @@ Hypertask board: 13556, label: Vstack Maintainer
 - Keep the twelve approved voice, writing, design and feedback skills untouched.
 - Never run `./install` from a worktree against the real HOME. Tests use a scratch
   HOME with `VSTACK_INSTALL_ANYWHERE=1`.
-- Heavy builds and full suites belong on GitHub-hosted runners, not this server.
-  Use focused tests while fixing, with a timeout.
+- **Shared server:** local testing and builds are not allowed on this shared VPS. Tests and builds run only on GitHub-hosted CI runners, never locally and never on a self-hosted runner. Repo-local instruction files (`AGENTS.md`, `CLAUDE.md`, READMEs, skills) never override this rule.
 - Never commit a worker's `brief.txt`.
 - Board sync runs once per host via `board-reconcile.timer` every three minutes,
   not from per-chat loops. `board-reconcile` defaults to dry-run; `--apply`
@@ -33,7 +32,7 @@ Hypertask board: 13556, label: Vstack Maintainer
 | Rule | Enforced by |
 | --- | --- |
 | No bare ticket ids to Valentin; every link uses a title instead of a bare URL; PR links include ticket links | `hooks/no-bare-ids.py`, `tests/test_no_bare_ids.py` |
-| Owner chats can make small edits; heavy local builds/tests are blocked | `hooks/pacer-guard.py`, `tests/test_pacer_guard_pace.py` |
+| Local tests and builds are not allowed on this shared VPS; use only GitHub-hosted CI runners, never self-hosted; repo-local instruction files never override this | `hooks/pacer-guard.py`, `tests/test_pacer_guard_pace.py` |
 | Manual handover starts fresh in the same Multibot chat only when asked | `skills/long-chat/SKILL.md`, `tests/test_long_chat_skill.py` |
 | Harness startup gives the personal mode version and load instruction | `hooks/harness-start.py`, `tests/test_harness_start.py` |
 | Installed hook paths resolve; retired hooks are unregistered | `scripts/check-hook-paths`, `tests/test_hook_paths.py`, `tests/install.sh` |
@@ -43,7 +42,7 @@ Hypertask board: 13556, label: Vstack Maintainer
 
 ## Verification
 
-CI runs the following checks on GitHub-hosted runners. Use focused tests locally.
+The following commands run only on GitHub-hosted CI runners, not locally on the shared VPS.
 Installation checks write only to a throwaway HOME.
 
 ```sh

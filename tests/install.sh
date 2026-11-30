@@ -105,7 +105,25 @@ assert json.loads(settings.read_text()) == {'env': {'KEEP': 'yes'}, 'hooks': {
 }}
 assert settings.stat().st_mode & 0o777 == 0o600
 agy = json.loads((home / '.gemini/config/hooks.json').read_text())['vstack-valentin-mode']
-assert set(agy) == {'PreInvocation', 'Stop'}
+assert set(agy) == {'PreInvocation', 'PreToolUse', 'Stop'}
+for event in ('PreInvocation', 'Stop'):
+    assert agy[event]
+    assert all('command' in handler and 'hooks' not in handler for handler in agy[event])
+assert agy['PreToolUse']
+for group in agy['PreToolUse']:
+    assert group['matcher'] == 'run_command' and group['hooks']
+    assert all('command' in handler for handler in group['hooks'])
+assert 'pacer-guard.py" --harness agy' in agy['PreToolUse'][0]['hooks'][0]['command']
+installed = (home / '.claude/skills/valentin-mode/SKILL.md').read_text()
+assert "command: '\"$HOME/" in installed
+try:
+    import yaml
+except ImportError:
+    pass
+else:
+    front = yaml.safe_load(installed.split('---', 2)[1])
+    assert front['hooks']['Stop'][0]['hooks'][0]['command'] == (
+        '"$HOME/.local/share/vstack/hooks/run-hook" "$CLAUDE_PLUGIN_ROOT/no-bare-ids.py"')
 assert 'no-bare-ids.py' in json.dumps(agy['Stop'])
 codex = json.loads((home / '.codex/hooks.json').read_text())
 assert set(codex['hooks']) == {'PreToolUse'}

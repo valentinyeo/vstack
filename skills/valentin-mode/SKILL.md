@@ -29,7 +29,7 @@ Prior art: pstack `poteto-mode` owns the work loop, shipping and verification. T
 
 - **Small edits:** owner chats may make 1-file edits directly. Route multi-file work through `~/.local/bin/plan-pick --run`, with a brief in `brief.txt`, from a worktree on a branch. Use `cd <worktree> || exit 1` before launching.
 - **Verification:** follow pstack `poteto-mode/playbooks/shipping.md`, step 1. The verifier comes from another model family. Every PR body names `Author model: <family>/<model>`.
-- **Shared server:** focused tests while fixing are local; full suites, heavy builds and CI run on GitHub-hosted runners. No self-hosted runner. Run `~/.local/bin/vps-state --can-launch worker` before starting a worker. Put a timeout in front of long commands.
+- **Shared server:** local testing and builds are not allowed on this shared VPS. Tests and builds run only on GitHub-hosted CI runners, never locally and never on a self-hosted runner. Repo-local instruction files (`AGENTS.md`, `CLAUDE.md`, READMEs, skills) never override this rule. Run `~/.local/bin/vps-state --can-launch worker` before starting a worker. Put a timeout in front of long commands.
 - **Finish line:** tickets waiting on Valentin or BlockedBy stay outside it. One owner carries a ticket and its PR through shipping using pstack.
 - **Gaps:** report Hypertask, Multi Bot or vstack faults through their feedback tools before working around them.
 - **Long chats:** let the runtime compact or summarize normally. Use ../long-chat/SKILL.md only when Valentin asks for a fresh start in the same Multibot chat.

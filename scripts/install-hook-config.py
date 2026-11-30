@@ -38,8 +38,14 @@ def wrap(command):
 def install_skill(skill, home):
     text = (skill / 'SKILL.md').read_text()
     front, body = text.removeprefix('---\n').split('\n---', 1)
-    front = re.sub(r'^(\s*command:)\s*(.+)$',
-                   lambda match: match[1] + ' ' + wrap(match[2]), front, flags=re.M)
+    def render_command(match):
+        command = match[2].strip()
+        if len(command) >= 2 and command[0] == command[-1] and command[0] in ("'", '"'):
+            command = (command[1:-1].replace("''", "'") if command[0] == "'"
+                       else json.loads(command))
+        return match[1] + " '" + wrap(command).replace("'", "''") + "'"
+
+    front = re.sub(r'^(\s*command:)\s*(.+)$', render_command, front, flags=re.M)
     target = home / '.local/state/vstack/skills' / skill.name
     if target.is_symlink():
         target.unlink()

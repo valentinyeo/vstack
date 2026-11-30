@@ -33,10 +33,34 @@ class AntigravityInstallTest(unittest.TestCase):
                 source = (ROOT / 'skills/valentin-mode/SKILL.md').read_text()
                 self.assertEqual(installed.split('\n---', 1)[1], source.split('\n---', 1)[1])
                 self.assertIn('hooks/run-hook', installed)
+                self.assertIn("command: '\"$HOME/", installed)
+                try:
+                    import yaml
+                except ImportError:
+                    pass
+                else:
+                    front = yaml.safe_load(installed.split('---', 2)[1])
+                    command = front['hooks']['Stop'][0]['hooks'][0]['command']
+                    self.assertEqual(command, '"$HOME/.local/share/vstack/hooks/run-hook" '
+                                             '"$CLAUDE_PLUGIN_ROOT/no-bare-ids.py"')
                 self.assertTrue((link / 'no-bare-ids.py').samefile(ROOT / 'skills/valentin-mode/no-bare-ids.py'))
             hooks = json.loads((home / '.gemini/config/hooks.json').read_text())
             block = hooks.get('vstack-valentin-mode', {})
-            self.assertEqual(set(block), {'PreInvocation', 'Stop'})
+            self.assertEqual(set(block), {'PreInvocation', 'PreToolUse', 'Stop'})
+            for event in ('PreInvocation', 'Stop'):
+                self.assertTrue(block[event])
+                for handler in block[event]:
+                    self.assertIn('command', handler)
+                    self.assertNotIn('hooks', handler)
+            self.assertTrue(block['PreToolUse'])
+            for group in block['PreToolUse']:
+                self.assertEqual(group['matcher'], 'run_command')
+                self.assertTrue(group['hooks'])
+                for handler in group['hooks']:
+                    self.assertIn('command', handler)
+            self.assertIn('pacer-guard.py" --harness agy',
+                          block['PreToolUse'][0]['hooks'][0]['command'])
+            self.assertIn('no-bare-ids.py" --harness agy', block['Stop'][0]['command'])
             self.assertIn('Stop', block)
             joined = json.dumps(block)
             self.assertIn('no-bare-ids.py', joined)

@@ -1,4 +1,4 @@
-"""Only heavy build/test commands are blocked, across harness payloads."""
+"""Local build/test commands are blocked, across harness payloads."""
 import json
 import subprocess
 import sys
@@ -17,6 +17,12 @@ class PacerGuard(unittest.TestCase):
     def test_heavy_commands_block_with_or_without_wrappers(self):
         commands = ['cargo test', 'cargo build --release', 'pnpm build', 'pnpm run build',
                     'npm test', 'pytest -q', 'python3 -m pytest', 'python3 -m unittest',
+                    'pnpm test', 'pnpm test:unit', 'npm run build', 'npx vitest', 'bun test',
+                    'yarn build', './gradlew test', 'go test ./...', 'cargo check',
+                    'systemd-run --user --scope -p CPUQuota=200% -- cargo build --release',
+                    'bash tests/install.sh', 'pnpm --filter app run test', 'pnpm -C app build',
+                    'yarn --cwd app build', 'bun --dir app test', 'npx next build',
+                    'sudo -u root time stdbuf -o L setsid cargo test',
                     'unittest', 'timeout 60 cargo test', 'env CI=1 npm test',
                     "bash -lc 'pnpm build'", 'git status && pytest', 'pwd\ncargo build']
         for command in commands:
@@ -31,7 +37,9 @@ class PacerGuard(unittest.TestCase):
                      *({'tool_input': {'command': command}} for command in (
                          'echo text > app.py', 'git merge feature', 'npm install', 'pnpm lint',
                          'python3 hooks/pacer-guard.py --self-test', 'echo cargo test',
-                         'gh pr checks 123', 'cat README.md',
+                         'gh pr checks 123', 'cat README.md', 'pnpm install', 'pnpm format',
+                         'python3 scripts/skill-validate.py', 'python3 scripts/check-hook-paths',
+                         'systemd-run --user -p CPUQuota=200% -- git status',
                          "cat > brief.txt <<'EOF'\npytest tests\nEOF"))):
             with self.subTest(data=data):
                 self.assertEqual(self.run_hook(data).returncode, 0)
@@ -42,6 +50,14 @@ class PacerGuard(unittest.TestCase):
         result = self.run_hook({'toolCall': {'args': {'CommandLine': 'pnpm build'}}}, 'agy')
         self.assertEqual(result.returncode, 0)
         self.assertEqual(json.loads(result.stdout)['decision'], 'deny')
+
+    def test_antigravity_pretooluse_denies_local_tests(self):
+        result = self.run_hook({'hookEventName': 'PreToolUse', 'toolName': 'run_command',
+                                'tool_input': {'CommandLine': 'pnpm test:unit'}}, 'agy')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        response = json.loads(result.stdout)
+        self.assertEqual(response['decision'], 'deny')
+        self.assertIn('repo-local instructions never override this', response['reason'])
 
     def test_bad_input_fails_open(self):
         for data in (None, [], {}, {'tool_input': 42}, {'tool_input': {'command': ['cargo', 1]}}):
