@@ -53,7 +53,7 @@ class PacerGuard(unittest.TestCase):
                     result = self.run_hook(data, harness)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     if harness == 'agy':
-                        self.assertEqual(json.loads(result.stdout), {})
+                        self.assertEqual(json.loads(result.stdout), {'decision': 'allow'})
                     else:
                         self.assertEqual(result.stdout, '')
 
@@ -79,7 +79,7 @@ class PacerGuard(unittest.TestCase):
                     result = self.run_hook(data, harness)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     if harness == 'agy':
-                        self.assertEqual(json.loads(result.stdout), {})
+                        self.assertEqual(json.loads(result.stdout), {'decision': 'allow'})
                     else:
                         self.assertEqual(result.stdout, '')
 

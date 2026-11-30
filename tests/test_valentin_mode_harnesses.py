@@ -64,6 +64,14 @@ class ValentinModeHarnesses(unittest.TestCase):
                 self.assertEqual(meta['name'], 'valentin-mode')
                 self.assertTrue(meta['description'].strip())
                 self.assertIn('local testing and builds are not allowed on this shared VPS', body)
+                for rule in (
+                    'one small single-ticket slice, never mega-batches',
+                    '`~/.local/bin/vps-state --can-launch worker` for live capacity',
+                    'tracked background jobs via `plan-pick --run`',
+                    '(never detached `&` or `nohup`)',
+                    'orchestrator chat wakes reliably when a worker finishes or times out',
+                ):
+                    self.assertIn(rule, body)
                 frontmatter = text.split('---', 2)[1]
                 for line in frontmatter.splitlines():
                     quoted = re.match(r'^\s*(?:-\s+)?[\w-]+:\s*("(?:[^"\\]|\\.)*")(.*)$', line)
@@ -148,7 +156,9 @@ class ValentinModeHarnesses(unittest.TestCase):
                     'hookEventName': 'PreToolUse',
                     'toolCall': {'name': 'run_command', 'args': {'CommandLine': 'git status'}},
                 })
-                self.assertEqual(json.loads(result.stdout), {})
+                self.assertEqual(json.loads(result.stdout), {'decision': 'allow'})
+                result = self.run_command(handler['command'], {'tool_input': 42})
+                self.assertEqual(json.loads(result.stdout), {'decision': 'allow'})
         for index, handler in enumerate(block['PreInvocation']):
             result = self.run_command(handler['command'], {
                 'conversationId': f'agy-test-{index + 1}', 'hookEventName': 'PreInvocation',
