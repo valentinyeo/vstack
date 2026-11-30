@@ -62,6 +62,8 @@ def heavy(command, depth=0):
                     break
                 if option in wrappers[wrapper] and args:
                     args.pop(0)
+            if wrapper == 'nice' and args and re.fullmatch(r'[+-]?\d+', args[0]):
+                args.pop(0)
             if wrapper == 'timeout' and args:
                 args.pop(0)  # duration
         if not args:
@@ -125,6 +127,8 @@ def main():
                 'yarn build', './gradlew test', 'go test ./...', 'cargo check',
                 'systemd-run --user --scope -p CPUQuota=200% -- cargo build --release',
                 'systemd-run --property=CPUQuota=200% cargo test', 'bash tests/install.sh',
+                'nice 19 pytest', 'nice 19 cargo build', "bash -c 'nice 19 cargo build'",
+                'env CI=1 nice 19 pytest tests', 'nice -n 10 cargo test',
                 'env CI=1 timeout -s TERM 60 nice -n 10 sudo -u root cargo clippy',
                 'time -f %E stdbuf -o L setsid cargo bench', 'nohup exec command cargo doc',
                 'pnpm --filter app run test:unit', 'pnpm -C app exec vite build',

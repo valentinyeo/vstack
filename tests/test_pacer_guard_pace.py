@@ -27,6 +27,8 @@ class PacerGuard(unittest.TestCase):
                     'pnpm -F app test', 'pnpm -F web build', 'npm -w app test',
                     'pnpm --filter app run test', 'pnpm -C app build',
                     'yarn --cwd app build', 'bun --dir app test', 'npx next build',
+                    'nice 19 pytest', 'nice 19 cargo build', "bash -c 'nice 19 cargo build'",
+                    'env CI=1 nice 19 pytest tests', 'nice -n 10 cargo test',
                     'sudo -u root time stdbuf -o L setsid cargo test',
                     'unittest', 'timeout 60 cargo test', 'env CI=1 npm test',
                     "bash -lc 'pnpm build'", 'git status && pytest', 'pwd\ncargo build']

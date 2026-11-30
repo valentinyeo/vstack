@@ -41,8 +41,13 @@ def install_skill(skill, home):
     def render_command(match):
         command = match[2].strip()
         if len(command) >= 2 and command[0] == command[-1] and command[0] in ("'", '"'):
-            command = (command[1:-1].replace("''", "'") if command[0] == "'"
-                       else json.loads(command))
+            if command[0] == "'":
+                command = command[1:-1].replace("''", "'")
+            else:
+                try:
+                    command = json.loads(command)
+                except json.JSONDecodeError:
+                    command = command[1:-1]
         return match[1] + " '" + wrap(command).replace("'", "''") + "'"
 
     front = re.sub(r'^(\s*command:)\s*(.+)$', render_command, front, flags=re.M)

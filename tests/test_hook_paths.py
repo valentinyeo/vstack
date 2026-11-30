@@ -203,6 +203,7 @@ class HookPaths(unittest.TestCase):
         for command in ('python3 "$CLAUDE_PLUGIN_ROOT/hook.py"',
                         "'python3 \"$CLAUDE_PLUGIN_ROOT/hook.py\"'",
                         json.dumps('python3 "$CLAUDE_PLUGIN_ROOT/hook.py"'),
+                        r'"python3 \x41nope.py"',
                         "'python3 \"$CLAUDE_PLUGIN_ROOT/it''s.py\"'"):
             with self.subTest(command=command):
                 (skill / 'SKILL.md').write_text(
