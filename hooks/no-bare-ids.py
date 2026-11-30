@@ -296,6 +296,9 @@ def self_test():
                 (['--harness', 'agy'], {'last_assistant_message': 'SOFT-3072'}, 'continue'),
                 ([], {'hookEventName': 'Stop', 'transcriptPath': str(transcript)}, 'continue'),
                 ([], {'stop_hook_active': True, 'last_assistant_message': 'SOFT-3072'}, None),
+                (['--harness', 'agy'], {'last_assistant_message': 'The cleanup is ready.'}, None),
+                ([], {'hookEventName': 'Stop', 'last_assistant_message': 'Ready.'}, None),
+                ([], {'transcriptPath': '/nonexistent/transcript.jsonl'}, None),
                 (['--harness', 'agy'], {'continuationActive': True,
                                        'transcriptPath': str(transcript)}, None)):
             output = io.StringIO()
@@ -303,6 +306,9 @@ def self_test():
                     patch.object(sys, 'stdin', io.StringIO(json.dumps(payload))), \
                     contextlib.redirect_stdout(output):
                 main()
+            agy = bool(harness) or payload.get('hookEventName') == 'Stop' or 'transcriptPath' in payload
+            if agy and decision is None and output.getvalue().strip() != '{}':
+                bad.append(f'Stop allow contract failed: {payload}')
             response = json.loads(output.getvalue()) if output.getvalue() else {}
             if response.get('decision') != decision:
                 bad.append(f'Stop contract failed: {payload}')
@@ -316,17 +322,23 @@ def main():
     try:
         payload = json.load(sys.stdin)
     except Exception:
-        return 0
-    if not isinstance(payload, dict) or payload.get("stop_hook_active") or payload.get("continuationActive"):
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    agy = (any(sys.argv[i:i + 2] == ['--harness', 'agy'] for i in range(1, len(sys.argv)))
+           or payload.get("hookEventName") == "Stop" or "transcriptPath" in payload)
+    if payload.get("stop_hook_active") or payload.get("continuationActive"):
+        if agy:
+            print('{}')
         return 0
     try:
         why = reason(payload)
     except Exception:
-        return 0
+        why = ""
     if why:
-        agy = (any(sys.argv[i:i + 2] == ['--harness', 'agy'] for i in range(1, len(sys.argv)))
-               or payload.get("hookEventName") == "Stop" or "transcriptPath" in payload)
         print(json.dumps({"decision": "continue" if agy else "block", "reason": why}))
+    elif agy:
+        print('{}')
     return 0
 
 

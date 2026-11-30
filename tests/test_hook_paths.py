@@ -237,6 +237,23 @@ class HookPaths(unittest.TestCase):
                 self.assertIn(str(path), result.stderr)
                 self.assertIn('gone.py' if 'gone.py' in contents else 'skill-update.py', result.stderr)
 
+    def test_yaml_quoted_commands_with_trailing_whitespace(self):
+        for quote in ("'", '"'):
+            for suffix in ('   ', '\t '):
+                with self.subTest(quote=quote, suffix=suffix):
+                    skill = self.project / 'skills/example'
+                    skill.mkdir(parents=True, exist_ok=True)
+                    (skill / 'SKILL.md').write_text(
+                        f'  command: {quote}python3 hook.py{quote}{suffix}\n')
+                    target = self.project / 'hook.py'
+                    target.write_text('')
+                    result = self.check('--repo', self.project)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    target.unlink()
+                    result = self.check('--repo', self.project)
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertIn(f'missing {target};', result.stderr)
+
     def test_repository_wiring_passes(self):
         result = self.check('--repo', ROOT)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

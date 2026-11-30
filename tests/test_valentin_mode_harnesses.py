@@ -144,6 +144,11 @@ class ValentinModeHarnesses(unittest.TestCase):
                 output = json.loads(result.stdout)
                 self.assertEqual(output['decision'], 'deny')
                 self.assertIn('GitHub-hosted runners', output['reason'])
+                result = self.run_command(handler['command'], {
+                    'hookEventName': 'PreToolUse',
+                    'toolCall': {'name': 'run_command', 'args': {'CommandLine': 'git status'}},
+                })
+                self.assertEqual(json.loads(result.stdout), {})
         for index, handler in enumerate(block['PreInvocation']):
             result = self.run_command(handler['command'], {
                 'conversationId': f'agy-test-{index + 1}', 'hookEventName': 'PreInvocation',
@@ -163,7 +168,11 @@ class ValentinModeHarnesses(unittest.TestCase):
             self.assertTrue(output['reason'])
             payload['continuationActive'] = True
             result = self.run_command(handler['command'], payload)
-            self.assertEqual(result.stdout, '')
+            self.assertEqual(json.loads(result.stdout), {})
+            result = self.run_command(handler['command'], {
+                'hookEventName': 'Stop', 'last_assistant_message': 'The cleanup is ready.',
+            })
+            self.assertEqual(json.loads(result.stdout), {})
 
 
 if __name__ == '__main__':

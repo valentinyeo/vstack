@@ -69,9 +69,9 @@ def heavy(command, depth=0):
         name, rest = Path(args[0]).name, args[1:]
         if name in ('sh', 'bash', 'zsh'):
             for i, arg in enumerate(rest[:-1]):
-                if arg.startswith('-') and 'c' in arg and heavy(rest[i + 1], depth + 1):
+                if arg.startswith('-') and not arg.startswith('--') and 'c' in arg and heavy(rest[i + 1], depth + 1):
                     return True
-            if not any(arg.startswith('-') and 'c' in arg for arg in rest):
+            if not any(arg.startswith('-') and not arg.startswith('--') and 'c' in arg for arg in rest):
                 script = next((arg for arg in rest if not arg.startswith('-')), '')
                 if re.search(r'(?:^|/)tests/', script):
                     return True
@@ -96,7 +96,8 @@ def heavy(command, depth=0):
             index = 0
             while index < len(rest):
                 arg = rest[index]
-                if arg in ('--filter', '-C', '--dir', '--cwd', '--prefix', '--workspace', '-w'):
+                if (arg in ('--filter', '-C', '--dir', '--cwd', '--prefix', '--workspace')
+                        or (name == 'npm' and arg == '-w') or (name == 'pnpm' and arg == '-F')):
                     index += 2
                 elif arg.startswith('-') or arg in ('run', 'exec', 'dlx'):
                     index += 1
@@ -117,6 +118,9 @@ def main():
         for command in (
                 'cargo test', 'timeout 60 cargo build', 'pnpm build', 'npm test',
                 'pytest tests', 'python3 -m unittest', "bash -lc 'pnpm build'",
+                'pnpm -w test', 'pnpm -w build', 'pnpm -w typecheck', 'pnpm -w vitest',
+                'pnpm -w test:unit', 'pnpm --workspace-root test', 'pnpm -F app test',
+                'pnpm -F web build', 'npm -w app test', 'bash --norc tests/install.sh',
                 'pnpm test', 'pnpm test:unit', 'npm run build', 'npx vitest', 'bun test',
                 'yarn build', './gradlew test', 'go test ./...', 'cargo check',
                 'systemd-run --user --scope -p CPUQuota=200% -- cargo build --release',
@@ -159,6 +163,8 @@ def main():
             return 0
         print(MESSAGE, file=sys.stderr)
         return 2
+    if '--harness' in sys.argv and 'agy' in sys.argv:
+        print('{}')
     return 0
 
 

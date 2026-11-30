@@ -20,7 +20,12 @@ class PacerGuard(unittest.TestCase):
                     'pnpm test', 'pnpm test:unit', 'npm run build', 'npx vitest', 'bun test',
                     'yarn build', './gradlew test', 'go test ./...', 'cargo check',
                     'systemd-run --user --scope -p CPUQuota=200% -- cargo build --release',
-                    'bash tests/install.sh', 'pnpm --filter app run test', 'pnpm -C app build',
+                    'bash tests/install.sh', 'bash --norc tests/install.sh',
+                    'sh --norc tests/install.sh', 'zsh --no-rcs tests/install.sh',
+                    'pnpm -w test', 'pnpm -w build', 'pnpm -w typecheck',
+                    'pnpm -w vitest', 'pnpm -w test:unit', 'pnpm --workspace-root test',
+                    'pnpm -F app test', 'pnpm -F web build', 'npm -w app test',
+                    'pnpm --filter app run test', 'pnpm -C app build',
                     'yarn --cwd app build', 'bun --dir app test', 'npx next build',
                     'sudo -u root time stdbuf -o L setsid cargo test',
                     'unittest', 'timeout 60 cargo test', 'env CI=1 npm test',
@@ -42,7 +47,13 @@ class PacerGuard(unittest.TestCase):
                          'systemd-run --user -p CPUQuota=200% -- git status',
                          "cat > brief.txt <<'EOF'\npytest tests\nEOF"))):
             with self.subTest(data=data):
-                self.assertEqual(self.run_hook(data).returncode, 0)
+                for harness in ('codex', 'claude', 'agy'):
+                    result = self.run_hook(data, harness)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    if harness == 'agy':
+                        self.assertEqual(json.loads(result.stdout), {})
+                    else:
+                        self.assertEqual(result.stdout, '')
 
     def test_codex_argv_and_agy_commandline_are_understood(self):
         result = self.run_hook({'arguments': json.dumps({'argv': ['cargo', 'test']})})
@@ -62,8 +73,13 @@ class PacerGuard(unittest.TestCase):
     def test_bad_input_fails_open(self):
         for data in (None, [], {}, {'tool_input': 42}, {'tool_input': {'command': ['cargo', 1]}}):
             with self.subTest(data=data):
-                result = self.run_hook(data)
-                self.assertEqual(result.returncode, 0, result.stderr)
+                for harness in ('codex', 'agy'):
+                    result = self.run_hook(data, harness)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    if harness == 'agy':
+                        self.assertEqual(json.loads(result.stdout), {})
+                    else:
+                        self.assertEqual(result.stdout, '')
 
 
 if __name__ == '__main__':

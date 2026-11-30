@@ -223,13 +223,33 @@ class NoBareIds(unittest.TestCase):
                 self.assertEqual(json.loads(result.stdout)['decision'], 'continue')
                 payload['continuationActive'] = True
                 result = self.hook(payload=json.dumps(payload), harness=harness)
-                self.assertEqual(result.stdout, '')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout), {})
 
     def test_antigravity_cli_and_event_detection(self):
         for payload, harness in (({'last_assistant_message': 'SOFT-3072'}, 'agy'),
                                  ({'hookEventName': 'Stop', 'last_assistant_message': 'SOFT-3072'}, None)):
             result = self.hook(payload=json.dumps(payload), harness=harness)
             self.assertEqual(json.loads(result.stdout)['decision'], 'continue')
+
+    def test_antigravity_allow_returns_json_for_each_detection_path(self):
+        for detection, harness in (({}, 'agy'), ({'hookEventName': 'Stop'}, None),
+                                   ({'transcriptPath': '/nonexistent/x.jsonl'}, None)):
+            for reply, active in (('The cleanup is ready.', {}),
+                                  ('SOFT-3072', {'continuationActive': True}),
+                                  ('SOFT-3072', {'stop_hook_active': True})):
+                with self.subTest(detection=detection, harness=harness, active=active):
+                    payload = {**detection, **active, 'last_assistant_message': reply}
+                    result = self.hook(payload=json.dumps(payload), harness=harness)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(json.loads(result.stdout), {})
+
+    def test_antigravity_bad_input_fails_open_with_json(self):
+        for payload in ('not json', '', 'null', '[]'):
+            with self.subTest(payload=payload):
+                result = self.hook(payload=payload, harness='agy')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout), {})
 
     def test_a_pull_request_link_alone_blocks_the_reply(self):
         reason = self.assert_blocked(f'The PR is up: {PR}', PR_MESSAGE)
