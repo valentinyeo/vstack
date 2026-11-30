@@ -126,7 +126,7 @@ stamp_version
 
 # Retired skills that now live inside another skill. Move a real folder to the
 # dupes store; never delete it. A link is the old install, so drop the link.
-for name in ticket hypertask-checkup board-drain vps-tidy responsive-mode pstack-diff fleet-report pr-housekeeping test-timeout deep-work deeper solo-dev shipping-update; do
+for name in ticket hypertask-checkup board-drain vps-tidy responsive-mode pstack-diff fleet-report pr-housekeeping test-timeout deep-work deeper; do
   for dest in "${dests[@]}" "$HOME/.local/state/vstack/skills"; do
     t="$dest/$name"
     if [ -L "$t" ]; then

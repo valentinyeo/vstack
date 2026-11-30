@@ -27,16 +27,6 @@ class ValentinModeHarnesses(unittest.TestCase):
             'VSTACK_DIR': str(cls.home / '.local/share/vstack'),
             'CLAUDE_PLUGIN_ROOT': str(cls.home / '.claude/skills/valentin-mode'),
         }
-        cls.skill_dirs = (
-            '.claude/skills', '.codex/skills', '.cursor/skills', '.pi/agent/skills',
-            '.agents/skills', '.gemini/antigravity-cli/skills', '.gemini/config/skills',
-            '.local/state/vstack/skills',
-        )
-        for tail in cls.skill_dirs:
-            dest = cls.home / tail
-            dest.mkdir(parents=True, exist_ok=True)
-            for name in ('solo-dev', 'shipping-update'):
-                (dest / name).symlink_to(ROOT / 'skills' / name)
         result = subprocess.run([str(ROOT / 'install')], env=cls.env, cwd=ROOT,
                                 capture_output=True, text=True, timeout=60)
         if result.returncode:
@@ -59,14 +49,6 @@ class ValentinModeHarnesses(unittest.TestCase):
         scalar = commands[0]
         self.assertTrue(scalar.startswith("'") and scalar.endswith("'"), scalar)
         return scalar[1:-1].replace("''", "'")
-
-    def test_retired_worker_skills_removed_from_every_directory(self):
-        for tail in self.skill_dirs:
-            for name in ('solo-dev', 'shipping-update'):
-                with self.subTest(directory=tail, skill=name):
-                    path = self.home / tail / name
-                    self.assertFalse(path.is_symlink())
-                    self.assertFalse(path.exists())
 
     def test_installed_frontmatter_for_every_harness(self):
         for tail in (
