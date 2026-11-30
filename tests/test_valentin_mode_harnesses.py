@@ -66,11 +66,15 @@ class ValentinModeHarnesses(unittest.TestCase):
                 self.assertIn('Reply in /pospeak style by default', body)
                 self.assertIn('local testing and builds are not allowed on this shared VPS', body)
                 for rule in (
-                    'one small single-ticket slice, never mega-batches',
+                    'one small single-ticket slice (`<=10m` edit scope), never mega-batches',
                     '`~/.local/bin/vps-state --can-launch worker` for live capacity',
-                    'tracked background jobs via `plan-pick --run`',
-                    '(never detached `&` or `nohup`)',
-                    'orchestrator chat wakes reliably when a worker finishes or times out',
+                    'up to about 10 lightweight parallel workers',
+                    'no fleet roster cap',
+                    'Claude (`plan-pick --rung hard --not-vendor openai`)',
+                    'Codex (`plan-pick --rung hard`)',
+                    'On Antigravity chats',
+                    'detached via `setsid` plus a wake-up ping back to the chat',
+                    'Never leave built-in background tasks or timers open across turns',
                     'Only the owner chat has a Hypertask board identity',
                     'subworkers have no board identity',
                 ):

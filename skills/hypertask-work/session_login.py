@@ -35,10 +35,6 @@ def home(env=None):
     return Path((env if env is not None else os.environ).get('HOME') or str(Path.home()))
 
 
-def roster_path(home):
-    return Path(home) / '.local/share/house-rules/fleet/roster.json'
-
-
 def chat_names_path(home):
     return Path(home) / '.local/state/multiprompt/chat-names.json'
 
@@ -122,16 +118,7 @@ def published(entry):
 
 
 def session_name(home, tab):
-    """The roster Multibot name for this tmux session, else the chat-name file."""
-    try:
-        rows = json.loads(roster_path(home).read_text()).get('rows') or []
-    except (OSError, ValueError, AttributeError):
-        rows = []
-    for row in rows:
-        if isinstance(row, dict) and row.get('tmux') == tab:
-            name = str(row.get('multibot') or '').strip()
-            if name:
-                return name
+    """The Multibot name for this tab from the chat-name file only."""
     entry = chat_names(home).get(tab)
     return str(entry.get('name') or '').strip() if isinstance(entry, dict) else ''
 
