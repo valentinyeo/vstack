@@ -70,6 +70,8 @@ class ValentinModeHarnesses(unittest.TestCase):
                     'tracked background jobs via `plan-pick --run`',
                     '(never detached `&` or `nohup`)',
                     'orchestrator chat wakes reliably when a worker finishes or times out',
+                    'Only the owner chat has a Hypertask board identity',
+                    'subworkers have no board identity',
                 ):
                     self.assertIn(rule, body)
                 frontmatter = text.split('---', 2)[1]

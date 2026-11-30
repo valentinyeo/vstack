@@ -22,6 +22,8 @@ Hypertask board: 13556, label: Vstack Maintainer
   `~/.local/bin/vps-state --can-launch worker` for live capacity, not stale rosters.
   Use tracked background jobs via `plan-pick --run`, never detached `&` or `nohup`,
   so the orchestrator chat wakes when a worker finishes or times out.
+  Only the owner chat holds a Hypertask board identity, owns tickets, and writes
+  to them, even when running parallel subworkers.
 - Never commit a worker's `brief.txt`.
 - Board sync runs once per host via `board-reconcile.timer` every three minutes,
   not from per-chat loops. `board-reconcile` defaults to dry-run; `--apply`

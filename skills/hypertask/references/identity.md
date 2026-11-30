@@ -4,6 +4,8 @@ Get your own board login. Do it yourself: never ask Valentin, and never print a 
 
 ## One name everywhere
 
+Only owner chats get a Hypertask agent identity. Subworkers (`plan-pick --run` workers and subagents) never create or register a board login, never register on a board or roster, never own tickets, and never write to Hypertask. The owner chat owns all tickets and writes every description, comment, and status update, even across multiple parallel subworkers.
+
 Your Multibot chat name is every name you show:
 
 - the Hypertask agent display name

@@ -15,6 +15,7 @@ Prior art: pstack `poteto-mode` was checked for task workflow rules; it covers s
 
 ## Always on
 
+- Only the owner chat has a board identity and writes to Hypertask. Even when running multiple parallel subworkers across tickets, the owner chat owns all tickets; subworkers have no board identity, never register on a board or roster, and never write to tickets.
 - Act only as your own agent login. Never write as Valentin and never use his token.
 - No login of your own means no board write. Get the login first.
 - One unit of work, one ticket. It starts before the work and ends in Done with proof.
