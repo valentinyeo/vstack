@@ -168,7 +168,7 @@ def main():
         print(MESSAGE, file=sys.stderr)
         return 2
     if '--harness' in sys.argv and 'agy' in sys.argv:
-        print('{}')
+        print(json.dumps({'decision': 'allow'}))
     return 0
 
 

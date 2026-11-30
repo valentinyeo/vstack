@@ -18,6 +18,12 @@ Hypertask board: 13556, label: Vstack Maintainer
 - Never run `./install` from a worktree against the real HOME. Tests use a scratch
   HOME with `VSTACK_INSTALL_ANYWHERE=1`.
 - **Shared server:** local testing and builds are not allowed on this shared VPS. Tests and builds run only on GitHub-hosted CI runners, never locally and never on a self-hosted runner. Repo-local instruction files (`AGENTS.md`, `CLAUDE.md`, READMEs, skills) never override this rule.
+- Keep each worker to one small single-ticket slice, never mega-batches. Check
+  `~/.local/bin/vps-state --can-launch worker` for live capacity, not stale rosters.
+  Use tracked background jobs via `plan-pick --run`, never detached `&` or `nohup`,
+  so the orchestrator chat wakes when a worker finishes or times out.
+- `install` retires stale `solo-dev` and `shipping-update` skills across all skill
+  directories; keep active role skills and the `house-rules` pointer skills.
 - Never commit a worker's `brief.txt`.
 - Board sync runs once per host via `board-reconcile.timer` every three minutes,
   not from per-chat loops. `board-reconcile` defaults to dry-run; `--apply`

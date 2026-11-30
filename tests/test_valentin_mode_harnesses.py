@@ -27,6 +27,16 @@ class ValentinModeHarnesses(unittest.TestCase):
             'VSTACK_DIR': str(cls.home / '.local/share/vstack'),
             'CLAUDE_PLUGIN_ROOT': str(cls.home / '.claude/skills/valentin-mode'),
         }
+        cls.skill_dirs = (
+            '.claude/skills', '.codex/skills', '.cursor/skills', '.pi/agent/skills',
+            '.agents/skills', '.gemini/antigravity-cli/skills', '.gemini/config/skills',
+            '.local/state/vstack/skills',
+        )
+        for tail in cls.skill_dirs:
+            dest = cls.home / tail
+            dest.mkdir(parents=True, exist_ok=True)
+            for name in ('solo-dev', 'shipping-update'):
+                (dest / name).symlink_to(ROOT / 'skills' / name)
         result = subprocess.run([str(ROOT / 'install')], env=cls.env, cwd=ROOT,
                                 capture_output=True, text=True, timeout=60)
         if result.returncode:
@@ -50,6 +60,14 @@ class ValentinModeHarnesses(unittest.TestCase):
         self.assertTrue(scalar.startswith("'") and scalar.endswith("'"), scalar)
         return scalar[1:-1].replace("''", "'")
 
+    def test_retired_worker_skills_removed_from_every_directory(self):
+        for tail in self.skill_dirs:
+            for name in ('solo-dev', 'shipping-update'):
+                with self.subTest(directory=tail, skill=name):
+                    path = self.home / tail / name
+                    self.assertFalse(path.is_symlink())
+                    self.assertFalse(path.exists())
+
     def test_installed_frontmatter_for_every_harness(self):
         for tail in (
             '.claude/skills/valentin-mode',
@@ -64,6 +82,14 @@ class ValentinModeHarnesses(unittest.TestCase):
                 self.assertEqual(meta['name'], 'valentin-mode')
                 self.assertTrue(meta['description'].strip())
                 self.assertIn('local testing and builds are not allowed on this shared VPS', body)
+                for rule in (
+                    'one small single-ticket slice, never mega-batches',
+                    '`~/.local/bin/vps-state --can-launch worker` for live capacity',
+                    'tracked background jobs via `plan-pick --run`',
+                    '(never detached `&` or `nohup`)',
+                    'orchestrator chat wakes reliably when a worker finishes or times out',
+                ):
+                    self.assertIn(rule, body)
                 frontmatter = text.split('---', 2)[1]
                 for line in frontmatter.splitlines():
                     quoted = re.match(r'^\s*(?:-\s+)?[\w-]+:\s*("(?:[^"\\]|\\.)*")(.*)$', line)
@@ -148,7 +174,9 @@ class ValentinModeHarnesses(unittest.TestCase):
                     'hookEventName': 'PreToolUse',
                     'toolCall': {'name': 'run_command', 'args': {'CommandLine': 'git status'}},
                 })
-                self.assertEqual(json.loads(result.stdout), {})
+                self.assertEqual(json.loads(result.stdout), {'decision': 'allow'})
+                result = self.run_command(handler['command'], {'tool_input': 42})
+                self.assertEqual(json.loads(result.stdout), {'decision': 'allow'})
         for index, handler in enumerate(block['PreInvocation']):
             result = self.run_command(handler['command'], {
                 'conversationId': f'agy-test-{index + 1}', 'hookEventName': 'PreInvocation',
