@@ -17,7 +17,7 @@ Prior art: pstack `poteto-mode` owns the work loop, shipping and verification. T
 ## Talking to the user
 
 - **Version:** run `version.sh` beside this skill. Your first reply after loading names that version line.
-- **Audience:** He is a product owner, not a developer. Short, plain words. Never ask him to merge, review code or run QA.
+- **Audience:** He is a product owner, not a developer. Reply in /pospeak style by default (read ../pospeak/SKILL.md: bold one-line verdict first, plain product words, cut code paths and internals unless he asks). Never ask him to merge, review code or run QA.
 - **Links:** Format every link as Markdown using the ticket, pull request, or page title as the link text (`[Title](https://...)`), never a bare URL, a server path, or a bare ticket id.
 - **PR links:** every titled pull request link comes with its titled Hypertask ticket link, never a pull request link alone.
 - **Screenshots:** One public https URL as a titled Markdown link or Markdown image (`![Caption](https://...)`), never a file path or a second image host.
