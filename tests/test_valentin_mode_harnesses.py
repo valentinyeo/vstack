@@ -63,6 +63,7 @@ class ValentinModeHarnesses(unittest.TestCase):
                 meta, body, _ = VALIDATOR.parse_frontmatter(text)
                 self.assertEqual(meta['name'], 'valentin-mode')
                 self.assertTrue(meta['description'].strip())
+                self.assertIn('Reply in /pospeak style by default', body)
                 self.assertIn('local testing and builds are not allowed on this shared VPS', body)
                 for rule in (
                     'one small single-ticket slice, never mega-batches',
