@@ -79,7 +79,12 @@ def references(path):
     else:
         for pattern in (JSON_COMMAND, YAML_COMMAND):
             for match in pattern.finditer(text):
-                command = json.loads(match[1]) if pattern is JSON_COMMAND else match[1]
+                command = json.loads(match[1]) if pattern is JSON_COMMAND else match[1].strip()
+                if pattern is YAML_COMMAND and len(command) >= 2:
+                    if command[0] == command[-1] == "'":
+                        command = command[1:-1].replace("''", "'")
+                    elif command[0] == command[-1] == '"':
+                        command = json.loads(command)
                 yield f'line {text.count(chr(10), 0, match.start()) + 1}', command
 
 

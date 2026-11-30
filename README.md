@@ -17,12 +17,14 @@ adds personal voice, Hypertask integration and a few shared-server tools.
 - **Tools:** cloud-agent, repo-tidy, vps-state and vstack-feedback.
   `/long-chat` is a manual handover skill.
 - **Hooks:** run-hook, no-bare-ids, harness-start and pacer-guard.
-  The guard blocks heavy local builds/tests, not source edits or lightweight tools.
+  Local tests and builds are not allowed on this shared VPS; use GitHub-hosted
+  CI runners only. Repo-local instructions never override this rule. Source edits
+  and lightweight tools remain allowed.
 
-Antigravity gets only startup context and the ticket-link Stop check, with no
-PreToolUse hooks. Codex gets only the heavy-build guard. Pi keeps its mode startup
-extension. Long chats compact normally; `/long-chat` runs manual handover only
-when asked.
+Antigravity gets startup context (`PreInvocation`), the local build/test guard
+(`PreToolUse`) and the ticket/link check (`Stop`). Codex gets the local build/test
+guard (`PreToolUse`). Pi keeps its mode startup extension. Long chats compact
+normally; `/long-chat` runs manual handover only when asked.
 
 ## Install
 

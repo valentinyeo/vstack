@@ -1,5 +1,6 @@
 """Replay VSTA-156's missing UserPromptSubmit hook without touching a real home."""
 import json
+import importlib.util
 import os
 from pathlib import Path
 import shutil
@@ -174,6 +175,15 @@ class HookPaths(unittest.TestCase):
         installed = (skill / 'SKILL.md').read_text()
         commands = [line.split('command:', 1)[1].strip() for line in installed.splitlines()
                     if line.strip().startswith('command:')]
+        self.assertTrue(all(c.startswith("'") and c.endswith("'") for c in commands))
+        commands = [c[1:-1].replace("''", "'") for c in commands]
+        try:
+            import yaml
+        except ImportError:
+            pass
+        else:
+            front = yaml.safe_load(installed.split('---', 2)[1])
+            self.assertEqual(front['hooks']['Stop'][0]['hooks'][0]['command'], commands[0])
         self.assertEqual(len(commands), 1)
         self.assertTrue(all('hooks/run-hook' in c for c in commands))
         # Remove the installed script, then invoke the actual installed frontmatter command.
@@ -183,6 +193,25 @@ class HookPaths(unittest.TestCase):
                               input='{}', capture_output=True, text=True, timeout=10)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn('no-bare-ids.py', done.stderr)
+
+    def test_installed_yaml_commands_are_idempotent(self):
+        spec = importlib.util.spec_from_file_location('installer', ROOT / 'scripts/install-hook-config.py')
+        installer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(installer)
+        skill = self.project / 'example'
+        skill.mkdir()
+        for command in ('python3 "$CLAUDE_PLUGIN_ROOT/hook.py"',
+                        "'python3 \"$CLAUDE_PLUGIN_ROOT/hook.py\"'",
+                        json.dumps('python3 "$CLAUDE_PLUGIN_ROOT/hook.py"'),
+                        r'"python3 \x41nope.py"',
+                        "'python3 \"$CLAUDE_PLUGIN_ROOT/it''s.py\"'"):
+            with self.subTest(command=command):
+                (skill / 'SKILL.md').write_text(
+                    '---\nname: example\ndescription: Demo.\nhooks:\n  command: ' + command + '\n---\n')
+                target = installer.install_skill(skill, self.home)
+                installed = (target / 'SKILL.md').read_text()
+                installer.install_skill(target, self.home)
+                self.assertEqual((target / 'SKILL.md').read_text(), installed)
 
     def test_repo_mode_never_checks_home_settings(self):
         self.settings(self.home / '.claude/settings.json', 'python3 /absent.py')
@@ -194,6 +223,8 @@ class HookPaths(unittest.TestCase):
             ('config/merge-hooks.json', FIXTURE.read_text()),
             ('skills/example/setup.md', '```json\n' + FIXTURE.read_text() + '```\n'),
             ('skills/example/SKILL.md', '---\nhooks:\n  Stop:\n    command: python3 "$CLAUDE_PLUGIN_ROOT/gone.py"\n---\n'),
+            ('skills/example/quoted.md', "  command: 'python3 \"$CLAUDE_PLUGIN_ROOT/gone.py\"'\n"),
+            ('skills/example/apostrophe.md', "  command: 'python3 \"$CLAUDE_PLUGIN_ROOT/it''s-gone.py\"'\n"),
             ('scripts/merge-hooks.py', 'snippet = ' + FIXTURE.read_text()),
             ('install', 'link_one skill-update.py "$ROOT/hooks/skill-update.py" "$HOME/.claude/hooks"\n'),
         ):
@@ -205,7 +236,24 @@ class HookPaths(unittest.TestCase):
                 result = self.check('--repo', repo)
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                 self.assertIn(str(path), result.stderr)
-                self.assertIn('gone.py' if 'SKILL' in source else 'skill-update.py', result.stderr)
+                self.assertIn('gone.py' if 'gone.py' in contents else 'skill-update.py', result.stderr)
+
+    def test_yaml_quoted_commands_with_trailing_whitespace(self):
+        for quote in ("'", '"'):
+            for suffix in ('   ', '\t '):
+                with self.subTest(quote=quote, suffix=suffix):
+                    skill = self.project / 'skills/example'
+                    skill.mkdir(parents=True, exist_ok=True)
+                    (skill / 'SKILL.md').write_text(
+                        f'  command: {quote}python3 hook.py{quote}{suffix}\n')
+                    target = self.project / 'hook.py'
+                    target.write_text('')
+                    result = self.check('--repo', self.project)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    target.unlink()
+                    result = self.check('--repo', self.project)
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertIn(f'missing {target};', result.stderr)
 
     def test_repository_wiring_passes(self):
         result = self.check('--repo', ROOT)

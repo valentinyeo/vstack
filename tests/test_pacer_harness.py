@@ -1,4 +1,4 @@
-"""Install keeps one Codex guard and no Antigravity PreToolUse hooks."""
+"""Install keeps one Codex guard and wires Antigravity event-specific handlers."""
 import json
 import os
 from pathlib import Path
@@ -39,7 +39,22 @@ class PacerHarness(unittest.TestCase):
             self.assertEqual(target.stat().st_mode & 0o777, 0o600)
             data = json.loads(agy.read_text())
             self.assertEqual(data['other'], {'Stop': []})
-            self.assertEqual(set(data['vstack-valentin-mode']), {'PreInvocation', 'Stop'})
+            self.assertEqual(set(data['vstack-valentin-mode']), {'PreInvocation', 'PreToolUse', 'Stop'})
+            block = data['vstack-valentin-mode']
+            for event in ('PreInvocation', 'Stop'):
+                self.assertTrue(block[event])
+                for handler in block[event]:
+                    self.assertIn('command', handler)
+                    self.assertNotIn('hooks', handler)
+            self.assertTrue(block['PreToolUse'])
+            for group in block['PreToolUse']:
+                self.assertEqual(group['matcher'], 'run_command')
+                self.assertTrue(group['hooks'])
+                for handler in group['hooks']:
+                    self.assertIn('command', handler)
+            self.assertIn('pacer-guard.py" --harness agy',
+                          block['PreToolUse'][0]['hooks'][0]['command'])
+            self.assertIn('no-bare-ids.py" --harness agy', block['Stop'][0]['command'])
 
 
 if __name__ == '__main__':

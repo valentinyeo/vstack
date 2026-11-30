@@ -75,6 +75,28 @@ class SkillValidateTests(unittest.TestCase):
         self.assertIn("unresolved reference /no-such-skill", result.stdout)
         self.assertIn("unresolved reference /pstack:no-such", result.stdout)
 
+    def test_indented_broken_double_quoted_command_fails(self):
+        repo, pstack = self.make_tree({
+            "skills/bad/SKILL.md": (
+                '---\nname: bad\ndescription: Invalid command.\nhooks:\n'
+                '  Stop:\n    - hooks:\n        - command: "foo" "bar"\n---\n'
+            ),
+        })
+        result = run_validator(repo, pstack)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("unexpected text after double-quoted YAML scalar", result.stdout)
+
+    def test_valid_quoted_commands_pass(self):
+        repo, pstack = self.make_tree({
+            "skills/demo/SKILL.md": (
+                '---\nname: demo\ndescription: Valid command.\nhooks:\n'
+                '  Stop:\n    - command: \'"foo" "bar"\'\n'
+                '    - command: "foo\\"bar" # comment\n---\n'
+            ),
+        })
+        result = run_validator(repo, pstack)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_repo_skills_pass_validation(self):
         result = run_validator(ROOT)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

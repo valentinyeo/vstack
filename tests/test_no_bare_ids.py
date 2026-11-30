@@ -42,7 +42,7 @@ def say(text):
 
 
 class NoBareIds(unittest.TestCase):
-    def hook(self, reply=None, entries=None, payload=None):
+    def hook(self, reply=None, entries=None, payload=None, harness=None):
         folder = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
         if payload is None:
@@ -50,7 +50,8 @@ class NoBareIds(unittest.TestCase):
             lines = entries if entries is not None else [human('what is left?'), say(reply)]
             transcript.write_text(''.join(json.dumps(entry) + '\n' for entry in lines))
             payload = json.dumps({'hook_event_name': 'Stop', 'transcript_path': str(transcript)})
-        return subprocess.run([sys.executable, str(HOOK)], input=payload, text=True,
+        args = [sys.executable, str(HOOK)] + (["--harness", harness] if harness else [])
+        return subprocess.run(args, input=payload, text=True,
                               capture_output=True, check=False)
 
     def reason(self, result):
@@ -209,6 +210,46 @@ class NoBareIds(unittest.TestCase):
                                                   'transcript_path': str(transcript)}))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), '')
+
+    def test_antigravity_stop_contract(self):
+        with tempfile.TemporaryDirectory() as raw:
+            transcript = Path(raw) / 'transcript.jsonl'
+            transcript.write_text(json.dumps({'type': 'PLANNER_RESPONSE', 'source': 'MODEL',
+                                              'content': 'SOFT-3072 is first'}) + '\n')
+            for harness in (None, 'agy'):
+                payload = {'hookEventName': 'Stop', 'transcriptPath': str(transcript)}
+                result = self.hook(payload=json.dumps(payload), harness=harness)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout)['decision'], 'continue')
+                payload['continuationActive'] = True
+                result = self.hook(payload=json.dumps(payload), harness=harness)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout), {})
+
+    def test_antigravity_cli_and_event_detection(self):
+        for payload, harness in (({'last_assistant_message': 'SOFT-3072'}, 'agy'),
+                                 ({'hookEventName': 'Stop', 'last_assistant_message': 'SOFT-3072'}, None)):
+            result = self.hook(payload=json.dumps(payload), harness=harness)
+            self.assertEqual(json.loads(result.stdout)['decision'], 'continue')
+
+    def test_antigravity_allow_returns_json_for_each_detection_path(self):
+        for detection, harness in (({}, 'agy'), ({'hookEventName': 'Stop'}, None),
+                                   ({'transcriptPath': '/nonexistent/x.jsonl'}, None)):
+            for reply, active in (('The cleanup is ready.', {}),
+                                  ('SOFT-3072', {'continuationActive': True}),
+                                  ('SOFT-3072', {'stop_hook_active': True})):
+                with self.subTest(detection=detection, harness=harness, active=active):
+                    payload = {**detection, **active, 'last_assistant_message': reply}
+                    result = self.hook(payload=json.dumps(payload), harness=harness)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(json.loads(result.stdout), {})
+
+    def test_antigravity_bad_input_fails_open_with_json(self):
+        for payload in ('not json', '', 'null', '[]'):
+            with self.subTest(payload=payload):
+                result = self.hook(payload=payload, harness='agy')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout), {})
 
     def test_a_pull_request_link_alone_blocks_the_reply(self):
         reason = self.assert_blocked(f'The PR is up: {PR}', PR_MESSAGE)

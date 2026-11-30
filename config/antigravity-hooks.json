@@ -9,11 +9,19 @@
     ],
     "Stop": [
       {
+        "type": "command",
+        "command": "\"$HOME/.local/share/vstack/hooks/run-hook\" \"$HOME/.claude/hooks/no-bare-ids.py\" --harness agy",
+        "timeout": 15
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
         "hooks": [
           {
             "type": "command",
-            "command": "\"$HOME/.local/share/vstack/hooks/run-hook\" \"$HOME/.claude/hooks/no-bare-ids.py\"",
-            "timeout": 15
+            "command": "\"$HOME/.local/share/vstack/hooks/run-hook\" \"$HOME/.claude/hooks/pacer-guard.py\" --harness agy",
+            "timeout": 10
           }
         ]
       }

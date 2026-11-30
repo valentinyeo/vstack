@@ -48,10 +48,18 @@ def self_test():
     else:
         fragment = json.loads(FRAGMENT.read_text())
         block = fragment.get('vstack-valentin-mode', {})
-        if set(block) != {'PreInvocation', 'Stop'}:
+        if set(block) != {'PreInvocation', 'PreToolUse', 'Stop'}:
             bad.append('fragment missing valentin-mode events')
+        for event in ('PreInvocation', 'Stop'):
+            if not block.get(event) or any('command' not in handler or 'hooks' in handler
+                                           for handler in block[event]):
+                bad.append(f'{event} must contain flat handlers')
+        for group in block.get('PreToolUse', []):
+            if ('matcher' not in group or not group.get('hooks')
+                    or any('command' not in handler for handler in group['hooks'])):
+                bad.append('PreToolUse must contain grouped handlers')
         commands = json.dumps(block)
-        if 'harness-start.py' not in commands or 'no-bare-ids.py' not in commands:
+        if any(hook not in commands for hook in ('harness-start.py', 'pacer-guard.py', 'no-bare-ids.py')):
             bad.append('fragment missing hook commands')
     with tempfile.TemporaryDirectory() as raw:
         home = Path(raw)

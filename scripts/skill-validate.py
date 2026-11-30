@@ -48,6 +48,9 @@ def parse_frontmatter(text: str) -> tuple[dict[str, str], str, int]:
     while i < len(block_lines):
         line = block_lines[i]
         i += 1
+        quoted = re.match(r'^\s*(?:-\s+)?[\w-]+:\s*("(?:[^"\\]|\\.)*")(.*)$', line)
+        if quoted and quoted[2].strip() and not quoted[2].lstrip().startswith("#"):
+            raise ValueError("unexpected text after double-quoted YAML scalar")
         if not line.strip() or line[:1].isspace():
             continue
         key, sep, rest = line.partition(":")
