@@ -6,6 +6,8 @@ a rule in markdown was broken all day. The Stop hook reads the chat's last assis
 a key like ABCD-123 sits outside a full https:// link. Code blocks and his own quoted words are ignored.
 Valentin, 2026-11-24: "agents must reply with hypertask tickets and pr urls, never JUST pr urls", so the same
 hook blocks a reply that shows a pull request link with no ticket link beside it.
+Every visible URL must be a titled Markdown link, not a bare URL or an unhelpful label.
+Images, code blocks, inline code, and quoted lines are exempt from the URL check.
 
 The hook is declared in skills/valentin-mode/SKILL.md's frontmatter and also used by Antigravity.
 It reads transcripts inline without importing another skill.
@@ -23,8 +25,9 @@ HOOK = ROOT / 'hooks/no-bare-ids.py'
 SKILL = ROOT / 'skills/valentin-mode/SKILL.md'
 BESIDE_SKILL = ROOT / 'skills/valentin-mode/no-bare-ids.py'
 RULES = ROOT / 'CLAUDE.md'
-MESSAGE = 'Name the work in plain words. If he needs the ticket, give its full https:// link.'
+MESSAGE = 'Name the work in plain words. If he needs the ticket, give a titled Markdown link.'
 PR_MESSAGE = 'Every pull request link comes with the Hypertask ticket link for that work, never alone.'
+URL_MESSAGE = 'BLOCKED by no-bare-ids: your reply shows bare or untitled URLs to Valentin:'
 TICKET = 'https://app.hypertask.ai/detail/project-13556/213'
 PR = 'https://github.com/valentinyeo/vstack/pull/378'
 
@@ -52,6 +55,7 @@ class NoBareIds(unittest.TestCase):
 
     def reason(self, result):
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(result.stdout.strip(), 'expected a blocking decision, but the reply passed')
         answer = json.loads(result.stdout)
         self.assertEqual(answer.get('decision'), 'block')
         return answer.get('reason', '')
@@ -70,8 +74,54 @@ class NoBareIds(unittest.TestCase):
         reason = self.assert_blocked('SOFT-3072 is first')
         self.assertIn('SOFT-3072', reason)
 
-    def test_a_full_link_passes(self):
-        self.assert_passes('the idle-stop removal: https://app.hypertask.ai/detail/project-2060/3072')
+    def test_a_titled_ticket_link_passes(self):
+        self.assert_passes('[Idle-stop removal](https://app.hypertask.ai/detail/project-2060/3072)')
+
+    def test_bare_ticket_and_general_urls_block_the_reply(self):
+        for url in (TICKET, 'http://example.com', 'https://example.com/docs'):
+            with self.subTest(url=url):
+                reason = self.assert_blocked(f'Read {url}', URL_MESSAGE)
+                self.assertIn(url, reason)
+
+    def test_untitled_links_block_the_reply(self):
+        for label in ('', '  ', 'https://example.com', 'http://example.com', '#378', '213',
+                      'PR #378', 'ticket #378', 'issue #378', 'link', 'Here', 'URL', 'pr',
+                      'TICKET', 'VSTA-213'):
+            with self.subTest(label=label):
+                reason = self.assert_blocked(f'[{label}]({TICKET})', URL_MESSAGE)
+                self.assertIn(TICKET, reason)
+
+    def test_an_untitled_pr_link_blocks_even_with_a_titled_ticket(self):
+        reason = self.assert_blocked(f'[PR #378]({PR}) for [Idle-stop removal]({TICKET})', URL_MESSAGE)
+        self.assertNotIn(PR_MESSAGE, reason)
+
+    def test_titled_web_links_and_images_pass(self):
+        for reply in ('[Example documentation](https://example.com/docs)',
+                      '[Example documentation](http://example.com/docs)',
+                      '![Preview](https://hypertask.app/shot.png)'):
+            with self.subTest(reply=reply):
+                self.assert_passes(reply)
+
+    def test_bare_urls_in_code_and_quotes_pass(self):
+        for reply in (f'```text\n{TICKET}\n```', f'Check `{TICKET}`.', f'> {TICKET}',
+                      f'  > {TICKET}'):
+            with self.subTest(reply=reply):
+                self.assert_passes(reply)
+
+    def test_flagged_urls_are_unique_in_appearance_order(self):
+        first = 'https://example.com/first'
+        second = 'https://example.com/second'
+        reply = f'{first}.,;:!?)> [link]({second}) {first} [here]({second})'
+        reason = self.assert_blocked(reply, URL_MESSAGE)
+        self.assertIn(f'{URL_MESSAGE} {first}, {second}.\n', reason)
+
+    def test_titled_links_and_images_do_not_hide_bare_urls(self):
+        reason = self.assert_blocked(
+            f'![Preview](https://hypertask.app/shot.png) [Idle-stop removal]({TICKET}) '
+            'https://example.com/raw', URL_MESSAGE)
+        self.assertIn('https://example.com/raw', reason)
+        self.assertNotIn('https://hypertask.app/shot.png', reason)
+        self.assertNotIn(TICKET, reason)
 
     def test_a_key_only_inside_a_code_block_passes(self):
         self.assert_passes('The fix sits here:\n\n```\ngit log --grep SOFT-3072\n```\n\nIt stops the idle kill.')
@@ -107,9 +157,14 @@ class NoBareIds(unittest.TestCase):
     def test_a_pull_request_link_alone_blocks_the_reply(self):
         reason = self.assert_blocked(f'The PR is up: {PR}', PR_MESSAGE)
         self.assertIn(PR, reason)
+        self.assertIn(URL_MESSAGE, reason)
+
+    def test_a_titled_pull_request_link_alone_still_blocks_the_reply(self):
+        reason = self.assert_blocked(f'[Remove idle-stop hook (#378)]({PR})', PR_MESSAGE)
+        self.assertNotIn(URL_MESSAGE, reason)
 
     def test_a_pull_request_link_with_its_ticket_link_passes(self):
-        self.assert_passes(f'The PR is up: {PR}\nThe ticket: {TICKET}')
+        self.assert_passes(f'[Remove idle-stop hook (#378)]({PR}) for [Idle-stop removal]({TICKET})')
 
     def test_a_pull_request_link_only_inside_a_code_block_passes(self):
         self.assert_passes(f'Pushed this:\n\n```\n{PR}\n```\n\nCI is running.')
@@ -119,7 +174,8 @@ class NoBareIds(unittest.TestCase):
 
     def test_several_pull_requests_with_one_ticket_link_pass(self):
         other = 'https://github.com/valentinyeo/vstack/pull/379'
-        self.assert_passes(f'{PR} and {other} both serve {TICKET}')
+        self.assert_passes(f'[Remove idle-stop hook]({PR}) and [Update idle-stop tests]({other}) '
+                           f'both serve [Idle-stop removal]({TICKET})')
 
     def test_a_bare_key_and_a_lone_pull_request_link_are_both_named(self):
         reason = self.assert_blocked(f'SOFT-3072 is {PR}')
@@ -160,6 +216,12 @@ class Wiring(unittest.TestCase):
     def test_the_skill_registers_the_stop_hook(self):
         text = SKILL.read_text()
         self.assertIn('command: python3 "$CLAUDE_PLUGIN_ROOT/no-bare-ids.py"', text)
+
+    def test_the_skill_requires_titled_markdown_links(self):
+        text = SKILL.read_text()
+        self.assertIn('Format every link as Markdown using the ticket, pull request, or page title', text)
+        self.assertIn('`[Title](https://...)`', text)
+        self.assertIn('never a bare URL, a server path, or a bare ticket id', text)
 
     def test_the_hook_sits_beside_the_skill_as_a_link_to_the_shared_copy(self):
         self.assertTrue(BESIDE_SKILL.is_symlink(), 'no-bare-ids.py must be a symlink to the shared hook')

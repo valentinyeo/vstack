@@ -8,6 +8,8 @@ comes with a check: the reply must not show a key like ABCD-123 unless it sits i
 
 Valentin, 2026-11-24: "agents must reply with hypertask tickets and pr urls, never JUST pr urls". So a
 reply that shows a github.com/<owner>/<repo>/pull/<n> link must also show an app.hypertask.ai/detail/ link.
+Every visible URL must now be a Markdown link labelled with the ticket, pull request, or page title.
+Bare URLs and links labelled only with a URL, number, ticket key, or generic word are blocked.
 
 What is ignored, because it is not a ticket named at him:
   - code blocks and inline code, where a key is part of a command
@@ -30,19 +32,28 @@ KEY = re.compile(r"(?<![A-Za-z0-9_/-])([A-Z]{2,6}-\d{2,6})(?![A-Za-z0-9_])")
 FENCE = re.compile(r"```.*?(?:```|\Z)", re.S)
 INLINE = re.compile(r"`[^`\n]*`")
 URL = re.compile(r"https?://\S+")
+MARKDOWN_LINK = re.compile(r"(!?)\[([^\]]*)\]\((https?://[^)\s]+)\)")
 PR_LINK = re.compile(r"https?://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/\d+")
 TICKET_LINK = re.compile(r"https?://app\.hypertask\.ai/detail/")
 # Names of encodings and standards that look like a ticket key and are not one.
 NOT_A_TICKET = frozenset({"UTF-8", "UTF-16", "SHA-1", "SHA-256", "SHA-512", "ISO-8601", "AES-256",
                           "RSA-2048", "BASE-64", "HTTP-2", "IPV-6"})
 MESSAGE = ("BLOCKED by no-bare-ids: your reply names ticket numbers to Valentin: {ids}.\n"
-           "Name the work in plain words. If he needs the ticket, give its full https:// link.\n"
-           "For example: \"the idle-stop removal: https://app.hypertask.ai/detail/project-2060/3072\"\n"
-           "Drop the key from the sentence, or replace it with that full link, then send the reply again.")
+           "Name the work in plain words. If he needs the ticket, give a titled Markdown link.\n"
+           "For example: \"[Idle-stop removal](https://app.hypertask.ai/detail/project-2060/3072)\"\n"
+           "Drop the key from the sentence, or replace it with that titled link, then send the reply again.")
 PR_MESSAGE = ("BLOCKED by no-bare-ids: your reply links a pull request with no ticket link: {links}.\n"
               "Every pull request link comes with the Hypertask ticket link for that work, never alone.\n"
-              "For example: \"https://app.hypertask.ai/detail/project-13556/213\"\n"
-              "Add the ticket link, https://app.hypertask.ai/detail/project-<board>/<n>, then send the reply again.")
+              "For example: \"[Remove idle-stop hook (#378)](https://github.com/valentinyeo/vstack/pull/378)\" "
+              "for \"[Idle-stop removal](https://app.hypertask.ai/detail/project-13556/213)\".\n"
+              "Add the titled Markdown ticket link, then send the reply again.")
+URL_MESSAGE = (
+    "BLOCKED by no-bare-ids: your reply shows bare or untitled URLs to Valentin: {urls}.\n"
+    "Format every link as Markdown with the ticket, pull request, or page title as the link text, never a bare URL or number.\n"
+    "For example: \"[Idle-stop removal](https://app.hypertask.ai/detail/project-2060/3072)\" or "
+    "\"[Remove idle-stop hook (#378)](https://github.com/valentinyeo/vstack/pull/378)\".\n"
+    "Replace each bare or untitled URL with a titled Markdown link, then send the reply again."
+)
 
 
 def visible(reply):
@@ -68,6 +79,25 @@ def bare_ids(reply):
         if key not in NOT_A_TICKET and key not in found:
             found.append(key)
     return found
+
+
+def bare_urls(reply):
+    """Every bare or untitled URL, in appearance order, without repeats."""
+    text = visible(reply)
+    found = []
+    for match in MARKDOWN_LINK.finditer(text):
+        image, label, url = match.groups()
+        label = label.strip()
+        if not image and (not label or label.startswith(("http://", "https://"))
+                          or re.fullmatch(r"(?:(?:pr|ticket|issue)\s+)?#?\d+", label, re.I)
+                          or KEY.fullmatch(label)
+                          or label.lower() in {"link", "here", "url", "pr", "ticket"}):
+            found.append((match.start(), url))
+    # Keep offsets so raw URLs and untitled links stay in appearance order.
+    remaining = MARKDOWN_LINK.sub(lambda match: " " * len(match.group()), text)
+    for match in URL.finditer(remaining):
+        found.append((match.start(), match.group().rstrip(".,;:!?)>")))
+    return list(dict.fromkeys(url for _, url in sorted(found)))
 
 
 def lone_pr_links(reply):
@@ -130,6 +160,9 @@ def reason(payload):
     lone = lone_pr_links(text)
     if lone:
         why.append(PR_MESSAGE.format(links=", ".join(lone)))
+    urls = bare_urls(text)
+    if urls:
+        why.append(URL_MESSAGE.format(urls=", ".join(urls)))
     return "\n".join(why)
 
 
@@ -149,10 +182,11 @@ def self_test():
          "a linked key still leaves a bare copy caught"),
     ]
     link_cases = [
-        ("Shipped: https://github.com/valentinyeo/vstack/pull/376",
-         ["https://github.com/valentinyeo/vstack/pull/376"], "a pull request link alone is caught"),
-        ("Shipped: https://github.com/valentinyeo/vstack/pull/376 for "
-         "https://app.hypertask.ai/detail/project-13556/141", [], "a pull request link with its ticket passes"),
+        ("Shipped: [Remove idle-stop hook](https://github.com/valentinyeo/vstack/pull/376)",
+         ["https://github.com/valentinyeo/vstack/pull/376"], "a titled pull request link alone is caught"),
+        ("Shipped: [Remove idle-stop hook](https://github.com/valentinyeo/vstack/pull/376) for "
+         "[Idle-stop removal](https://app.hypertask.ai/detail/project-13556/141)", [],
+         "a titled pull request link with its titled ticket passes"),
         ("Pushed:\n\n```\nhttps://github.com/valentinyeo/vstack/pull/376\n```\n\nIt waits on CI.", [],
          "a pull request link in a code block passes"),
         ("> https://github.com/valentinyeo/vstack/pull/376\n\nThat one landed.", [],
@@ -160,6 +194,28 @@ def self_test():
         ("https://github.com/valentinyeo/vstack/pull/376 and https://github.com/valentinyeo/vstack/pull/377 "
          "for https://app.hypertask.ai/detail/project-13556/213", [], "one ticket link covers several pull requests"),
     ]
+    ticket = "https://app.hypertask.ai/detail/project-2060/3072"
+    pr = "https://github.com/valentinyeo/vstack/pull/378"
+    web = "https://example.com/docs"
+    url_cases = [
+        (f"[Idle-stop removal]({ticket})", [], "a titled ticket passes"),
+        (f"[Remove idle-stop hook (#378)]({pr}) for [Idle-stop removal]({ticket})", [],
+         "titled pull request and ticket links pass"),
+        (f"[Example documentation]({web})", [], "a titled web link passes"),
+        (f"{ticket} {pr} {web}", [ticket, pr, web], "bare URLs are caught"),
+        (f"{web}.,;:!?)> [link]({ticket}) {web}", [web, ticket],
+         "punctuation is trimmed and URLs stay unique in appearance order"),
+        (f"```text\n{web}\n```", [], "a fenced URL passes"),
+        (f"Read `{web}`.", [], "an inline code URL passes"),
+        (f"> {web}", [], "a quoted URL passes"),
+        (f"![caption]({web})", [], "an image passes"),
+    ]
+    for label in ("", "  ", web, "http://example.com", "#75", "222", "PR #75", "ticket #75",
+                  "issue #75", "link", "HERE", "Url", "pr", "Ticket", "SOFT-3072"):
+        url_cases.append((f"[{label}]({ticket})", [ticket], f"an untitled label {label!r} is caught"))
+    for text, want, why in url_cases:
+        if bare_urls(text) != want:
+            bad.append(f"{why}: {text!r} -> {bare_urls(text)}")
     for text, want, why in cases:
         if bare_ids(text) != want:
             bad.append(f"{why}: {text!r} -> {bare_ids(text)}")
