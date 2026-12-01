@@ -97,7 +97,7 @@ class ShipGate(unittest.TestCase):
         self.assert_blocked('git push', cwd=repo)
         self.assert_blocked('gh pr create --fill', cwd=repo)
         self.assert_blocked(f'git -C {repo} push origin main')
-        self.assert_blocked('env CI=1 timeout 60 git push')
+        self.assert_blocked('env CI=1 timeout 60 git push', cwd=repo)
 
     def test_setup_only_commits_may_ship_while_red(self):
         self.assert_allowed('git push', cwd=self.repo({'.ship-lane': 'fast\n'}))
