@@ -150,6 +150,7 @@ for hook in "$ROOT"/hooks/*; do
   [ -f "$hook" ] || continue
   link_one "$(basename "$hook")" "$hook" "$HOME/.claude/hooks"
 done
+link_one ship-ready-check "$ROOT/skills/ship-ready/ship-ready-check" "$HOME/.local/bin"
 link_one vps-state "$ROOT/skills/vps-state/vps-state" "$HOME/.local/bin"
 link_one excalidraw-share "$ROOT/skills/excalidraw/excalidraw-share" "$HOME/.local/bin"
 link_one ci-key-set "$ROOT/tools/ci-key-set" "$HOME/.local/bin"

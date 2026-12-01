@@ -52,6 +52,7 @@ Hypertask board: 13556, label: Vstack Maintainer
 | Installed hook paths resolve; retired hooks are unregistered | `scripts/check-hook-paths`, `tests/test_hook_paths.py`, `tests/install.sh` |
 | Installation never rewires chats from a worktree | `install`, `tests/test_install_guard.py` |
 | Skills have frontmatter and working references | `scripts/skill-validate.py`, `tests/test_skill_validate.py` |
+| Shipping lane and five local readiness prerequisites | `skills/ship-ready/ship-ready-check`, `tests/test_ship_ready.py` |
 | Independent verification uses another model family | `scripts/pick-verifier-model`, `.github/workflows/pstack-sources.yml` |
 
 ## Verification

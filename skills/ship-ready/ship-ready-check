@@ -1,0 +1,300 @@
+#!/usr/bin/env python3
+"""Five local shipping prerequisites. No network, builds, or third-party modules."""
+import argparse
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def read(path):
+    try:
+        return path.read_text()
+    except (OSError, UnicodeError):
+        return ''
+
+
+def yaml_rows(text):
+    """Scan YAML keys, ignoring comments and treating block scripts as values.
+
+    This is a conservative workflow scanner, not a general YAML parser. Unknown
+    runner/timeout expressions cannot prove a hosted, bounded release.
+    """
+    rows = []
+    block = None
+    for raw in text.splitlines():
+        indent = len(raw) - len(raw.lstrip())
+        if block is not None and (not raw.strip() or indent > block[0]):
+            rows[-1][2] += '\n' + raw.strip()
+            continue
+        block = None
+        # A # inside quotes is data, not a YAML comment.
+        quote = None
+        clean = ''
+        for i, char in enumerate(raw):
+            if char in "\"'" and (i == 0 or raw[i - 1] != '\\'):
+                quote = None if quote == char else char if quote is None else quote
+            if char == '#' and quote is None and (i == 0 or raw[i - 1].isspace()):
+                break
+            clean += char
+        match = re.match(r'''\s*(?:-\s+)?["']?([\w-]+)["']?\s*:\s*(.*)$''', clean)
+        if (not match and rows and re.match(r'^\s*-\s+[^:]+$', clean)
+                and indent >= rows[-1][0] and rows[-1][1] in ('branches', 'runs-on', 'needs', 'on')):
+            rows[-1][2] += ' ' + clean.strip()[1:].strip()
+        if match:
+            if clean.lstrip().startswith('- '):
+                indent += 2
+            value = match[2].strip()
+            rows.append([indent, match[1], value])
+            if re.fullmatch(r'[|>][+-]?\d?', value):
+                block = (indent,)
+    return rows
+
+
+def workflows(repo):
+    folder = repo / '.github/workflows'
+    return [(path, yaml_rows(read(path))) for path in sorted(folder.glob('*'))
+            if path.suffix in ('.yml', '.yaml') and path.is_file()]
+
+
+def step_values(rows):
+    depth = None
+    for indent, key, value in rows:
+        if depth is not None and indent <= depth:
+            depth = None
+        if key == 'steps':
+            depth = indent
+        elif depth is not None and key in ('run', 'uses', 'name'):
+            yield value
+
+
+def trigger(rows):
+    for index, (indent, key, value) in enumerate(rows):
+        if indent != 0 or key != 'on':
+            continue
+        if value:
+            if value.startswith('{'):
+                # Flow mappings may restrict push to a non-shipping branch.
+                if re.search(r'(?:^|[,\{])\s*(release|publish)\s*:', value):
+                    return True
+                push = re.search(r'(?:^|[,\{])\s*push\s*:\s*\{([^{}]*)\}', value)
+                if not push:
+                    return False
+                config = push[1].strip()
+                if not config:
+                    return True
+                branches = re.fullmatch(r'branches\s*:\s*\[([^\]]*)\]', config)
+                return bool(branches and any(item.strip().strip("\"'") in ('main', 'master')
+                                             for item in branches[1].split(',')))
+            return any(event.strip().strip("\"'") in ('push', 'release', 'publish')
+                       for event in value.strip('[]').split(','))
+        events = []
+        for row in rows[index + 1:]:
+            if row[0] <= indent:
+                break
+            events.append(row)
+        if not events:
+            return False
+        event_indent = min(row[0] for row in events)
+        for pos, (depth, event, val) in enumerate(events):
+            if depth != event_indent:
+                continue
+            if event in ('release', 'publish'):
+                return True
+            if event != 'push':
+                continue
+            branch_rows = []
+            for child in events[pos + 1:]:
+                if child[0] <= depth:
+                    break
+                branch_rows.append(child)
+            if any(child[1] == 'branches-ignore' for child in branch_rows):
+                continue
+            branches = next((child[2] for child in branch_rows if child[1] == 'branches'), None)
+            if branches is None and val in ('', '{}') and not any(
+                    child[1] in ('tags', 'tags-ignore') for child in branch_rows):
+                return True
+            if val:
+                inline = re.fullmatch(r'\{\s*branches\s*:\s*\[([^\]]*)\]\s*\}', val)
+                branches = inline[1] if inline else None
+            if branches is not None and re.search(r"(?:^|[\s\[,'\"])(?:main|master)(?:$|[\s\],'\"])", branches):
+                return True
+    return False
+
+
+def hosted_fast(rows):
+    jobs_index = next((i for i, row in enumerate(rows) if row[:2] == [0, 'jobs']), None)
+    if jobs_index is None:
+        return False
+    rest = []
+    for row in rows[jobs_index + 1:]:
+        if row[0] == 0:
+            break
+        rest.append(row)
+    if not rest:
+        return False
+    depth = min(row[0] for row in rest)
+    jobs = {}
+    for indent, key, value in rest:
+        if indent == depth:
+            current = key
+            jobs[current] = []
+        elif jobs:
+            jobs[current].append((indent, key, value))
+    fast = set()
+    dependencies = {}
+    release = set()
+    for name, job in jobs.items():
+        if not job:
+            continue
+        job_depth = min(row[0] for row in job)
+        settings = {key: value for indent, key, value in job if indent == job_depth}
+        runner = settings.get('runs-on', '').strip().strip('[]').strip().strip("\"'")
+        hosted = bool(re.fullmatch(r'(ubuntu|windows|macos)-[\w.-]+', runner))
+        timeout = settings.get('timeout-minutes', '20').strip("\"'")
+        if hosted and timeout.isdigit() and 0 < int(timeout) <= 20 and any(step_values(job)):
+            fast.add(name)
+        dependencies[name] = re.findall(r'[\w-]+', settings.get('needs', ''))
+        if any(re.search(r'\b(release|publish|checks?)\b', value, re.I)
+               for value in step_values(job)):
+            release.add(name)
+    # A short release job behind a long test job is not a fast release path.
+    bounded = set()
+    while True:
+        ready = {name for name in fast - bounded
+                 if all(dep in bounded for dep in dependencies[name])}
+        if not ready:
+            break
+        bounded.update(ready)
+    return bool(bounded) and (len(bounded) == len(jobs) or bool(bounded & release))
+
+
+def board_login(home, env):
+    if env.get('HYPERTASKS_JWT_TOKEN', '').strip():
+        return True
+    spec = importlib.util.spec_from_file_location('ship_ready_login', ROOT / 'skills/hypertask-work/session_login.py')
+    if spec is None or spec.loader is None:
+        return False
+    try:
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        found = module.login({**env, 'HOME': str(home)})
+        return bool(found and not module.is_person(found[0]) and read(found[1]).strip())
+    except (OSError, ImportError, ValueError):
+        return False
+
+
+def check(repo, home, env):
+    checks = []
+
+    def add(id, ok, detail, fix):
+        checks.append(dict(id=id, ok=bool(ok), detail=detail, fix=fix))
+
+    lane_file = repo / '.ship-lane'
+    lane = next((line.strip() for line in read(lane_file).splitlines() if line.strip()), '')
+    if not lane_file.exists():
+        for name in ('CLAUDE.md', 'AGENTS.md'):
+            match = re.search(r'^\s*Ship lane:\s*(fast|protected)\s*$', read(repo / name), re.I | re.M)
+            if match:
+                lane = match[1].lower()
+                break
+    lane = lane if lane in ('fast', 'protected') else None
+    add('lane', lane is not None, lane or 'Shipping lane missing or invalid',
+        'Set .ship-lane: fast for single-user tools with CI-gated release artifacts; protected for customer-facing apps with live data, auth, or billing.')
+    flows = workflows(repo)
+    self_hosted = any(key == 'runs-on' and re.search(r'\bself-hosted\b', value, re.I)
+                      for _, rows in flows for _, key, value in rows)
+    ci_ok = not self_hosted and any(trigger(rows) and hosted_fast(rows) for _, rows in flows)
+    add('ci-release', ci_ok, 'Hosted, bounded release/checks workflow found' if ci_ok else 'No proven fast GitHub-hosted push/release workflow',
+        'Add GitHub-hosted CI on push to main/master or release/publish; keep release/checks and their dependencies under 20 minutes, heavy suites nightly. Never self-hosted.')
+    paths = [*repo.glob('.claude/skills/verify*/SKILL.md'), *repo.glob('.agents/skills/verify*/SKILL.md')]
+    paths += [path for folder in ('scripts', 'tools') for pattern in ('*verify*', '*smoke*')
+              for path in (repo / folder).glob(pattern)]
+    verify = any(path.is_file() for path in paths) or any(
+        re.search(r'\b(verify|smoke|launch|tests?|pytest|unittest)\b', value, re.I)
+        for _, rows in flows for value in step_values(rows))
+    add('verify', verify, 'Verification check found' if verify else 'No verification check found',
+        'Add a verify skill or a real launch/smoke/test check in GitHub-hosted CI.')
+    login = board_login(home, env)
+    add('board-login', login, 'Own board login found' if login else 'Own board login missing or empty',
+        'Get your own agent login via /hypertask references/identity.md, never Valentin\'s login.')
+    version = read(home / '.local/state/vstack/skills/valentin-mode/VERSION')
+    count = re.search(r'^count=(\d+)\s*$', version, re.M)
+    latest = re.search(r'^latest=(\d+)\s*$', version, re.M)
+    current = bool(count and latest and int(count[1]) > 0 and int(count[1]) >= int(latest[1]))
+    missing = [name for name in ('plan-pick', 'vps-state')
+               if not ((home / '.local/bin' / name).is_file() and os.access(home / '.local/bin' / name, os.X_OK))
+               and not shutil.which(name, path=env.get('PATH', ''))]
+    add('valentin-mode-workers', current and not missing,
+        ('valentin-mode version current' if current else 'valentin-mode VERSION missing or stale')
+        + ('; missing executable ' + ', '.join(missing) if missing else '; worker tools executable'),
+        'Run ~/.local/share/vstack/install and confirm plan-pick and vps-state are executable.')
+    return dict(ok=all(row['ok'] for row in checks), lane=lane, checks=checks)
+
+
+def self_test():
+    with tempfile.TemporaryDirectory(prefix='ship-ready-') as temp:
+        base = Path(temp)
+        repo, home = base / 'repo', base / 'home'
+        repo.mkdir()
+        home.mkdir()
+        env = {'HOME': str(home), 'PATH': ''}
+        assert not any(row['ok'] for row in check(repo, home, env)['checks'])
+        fixtures = {
+            repo / '.ship-lane': 'fast\n',
+            repo / '.github/workflows/release.yml': 'on: push\njobs:\n  release:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - run: smoke && release\n',
+            home / '.local/state/vstack/skills/valentin-mode/VERSION': 'count=1\nlatest=1\n',
+        }
+        for path, content in fixtures.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content)
+        for name in ('plan-pick', 'vps-state'):
+            path = home / '.local/bin' / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('#!/bin/sh\nexit 0\n')
+            path.chmod(0o755)
+        env['HYPERTASKS_JWT_TOKEN'] = 'isolated-agent-token'
+        assert check(repo, home, env)['ok']
+    print('ship-ready-check self-test: all 5 fail empty; all 5 pass configured')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--repo', type=Path, default=Path.cwd())
+    parser.add_argument('--home', type=Path, default=Path.home())
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument('--quiet-ok', action='store_true')
+    output.add_argument('--json', action='store_true')
+    parser.add_argument('--self-test', action='store_true')
+    args = parser.parse_args()
+    if args.self_test:
+        self_test()
+        return 0
+    repo = args.repo.expanduser().resolve()
+    try:
+        top = subprocess.run(['git', '-C', str(repo), 'rev-parse', '--show-toplevel'],
+                             capture_output=True, text=True, timeout=0.5)
+        if top.returncode == 0:
+            repo = Path(top.stdout.strip())
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    result = check(repo, args.home.expanduser().resolve(), dict(os.environ))
+    if args.json:
+        print(json.dumps(result))
+    elif args.quiet_ok:
+        if not result['ok']:
+            print('Ship readiness: ' + ', '.join(row['id'] for row in result['checks'] if not row['ok']) + '; run /ship-ready')
+    else:
+        for row in result['checks']:
+            print(f"{'OK' if row['ok'] else 'FAIL'} {row['id']}: {row['detail']}" + ('' if row['ok'] else f". {row['fix']}"))
+    return 0 if result['ok'] else 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

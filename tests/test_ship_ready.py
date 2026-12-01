@@ -1,0 +1,262 @@
+"""Local readiness contracts; the complete suite runs on GitHub-hosted CI."""
+import importlib.machinery
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+COMMAND = ROOT / 'skills/ship-ready/ship-ready-check'
+LOADER = importlib.machinery.SourceFileLoader('ship_ready', str(COMMAND))
+SPEC = importlib.util.spec_from_loader(LOADER.name, LOADER)
+READY = importlib.util.module_from_spec(SPEC)
+LOADER.exec_module(READY)
+
+WORKFLOW = '''on:
+  push:
+    branches: [main]
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Smoke test and release
+        run: ./scripts/smoke && ./scripts/release
+'''
+
+
+class ShipReady(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.base = Path(temporary.name)
+        self.repo = self.base / 'repo'
+        self.home = self.base / 'home'
+        self.repo.mkdir()
+        self.home.mkdir()
+        # Do not inherit a developer's real board identity or worker tools.
+        self.env = {key: value for key, value in os.environ.items()
+                    if key not in ('HYPERTASKS_JWT_TOKEN', 'HYPERTASK_AGENT_TOKEN_FILE',
+                                   'SHIP_SESSION_NAME', 'MULTIPROMPT_TAB', 'GIT_DIR', 'GIT_WORK_TREE')}
+        self.env.update(HOME=str(self.home), PATH='')
+
+    def put(self, relative, text, home=False):
+        path = (self.home if home else self.repo) / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        return path
+
+    def result(self, id):
+        return next(row for row in READY.check(self.repo, self.home, self.env)['checks'] if row['id'] == id)
+
+    def configured(self):
+        self.put('.ship-lane', 'fast\n')
+        self.put('.github/workflows/release.yml', WORKFLOW)
+        self.put('.local/state/vstack/skills/valentin-mode/VERSION', 'count=2\nlatest=2\n', home=True)
+        for name in ('plan-pick', 'vps-state'):
+            self.put('.local/bin/' + name, '#!/bin/sh\nexit 0\n', home=True).chmod(0o755)
+        self.env['HYPERTASKS_JWT_TOKEN'] = 'agent-token'
+
+    def cli(self, *args, cwd=None):
+        return subprocess.run([os.sys.executable, str(COMMAND), '--repo', str(self.repo),
+                               '--home', str(self.home), *args], env=self.env,
+                              cwd=cwd, text=True, capture_output=True, timeout=2)
+
+    def test_empty_fails_all_five(self):
+        result = READY.check(self.repo, self.home, self.env)
+        self.assertFalse(result['ok'])
+        self.assertIsNone(result['lane'])
+        self.assertEqual([row['id'] for row in result['checks']],
+                         ['lane', 'ci-release', 'verify', 'board-login', 'valentin-mode-workers'])
+        self.assertTrue(all(not row['ok'] and row['fix'] for row in result['checks']))
+
+    def test_lane_first_nonempty_line_and_precedence(self):
+        self.put('CLAUDE.md', 'Ship lane: protected\n')
+        self.put('.ship-lane', '\n  fast  \nignored\n')
+        self.assertEqual(READY.check(self.repo, self.home, self.env)['lane'], 'fast')
+        self.put('.ship-lane', 'invalid\nfast\n')
+        self.assertFalse(self.result('lane')['ok'])
+        self.put('.ship-lane', '')
+        self.assertFalse(self.result('lane')['ok'])
+
+    def test_lane_fallbacks(self):
+        self.put('AGENTS.md', 'SHIP LANE: Protected\n')
+        self.assertEqual(READY.check(self.repo, self.home, self.env)['lane'], 'protected')
+        self.put('CLAUDE.md', 'Ship lane: FAST\n')
+        self.assertEqual(READY.check(self.repo, self.home, self.env)['lane'], 'fast')
+
+    def test_workflow_push_variants(self):
+        for trigger in ('on: push', 'on: [push, workflow_dispatch]',
+                        '"on":\n  push:', "on:\n  push:\n    branches:\n      - master",
+                        'on: release', 'on:\n  release:\n    types: [published]',
+                        'on: {push: {branches: [main]}}', 'on:\n  push: {}',
+                        'on:\n  push:\n    branches:\n    - main'):
+            with self.subTest(trigger=trigger):
+                self.put('.github/workflows/release.yaml', trigger + '\n' + WORKFLOW[WORKFLOW.index('jobs:'):])
+                self.assertTrue(self.result('ci-release')['ok'])
+
+    def test_workflow_non_release_triggers_fail(self):
+        for trigger in ('on: pull_request', 'on:\n  push:\n    branches: [develop]',
+                        'on:\n  push:\n    branches: [feature/main]',
+                        'on:\n  push:\n    branches-ignore: [main]',
+                        'on: {push: {branches: [develop]}}',
+                        'on:\n  push: {branches: [feature/main]}',
+                        'on:\n  push:\n    tags: [v*]'):
+            with self.subTest(trigger=trigger):
+                self.put('.github/workflows/release.yml', trigger + '\n' + WORKFLOW[WORKFLOW.index('jobs:'):])
+                self.assertFalse(self.result('ci-release')['ok'])
+
+    def test_hosted_runner_sequences(self):
+        for runner in ('[ubuntu-latest]', '\n      - ubuntu-latest'):
+            self.put('.github/workflows/release.yml', WORKFLOW.replace('ubuntu-latest', runner))
+            self.assertTrue(self.result('ci-release')['ok'])
+
+    def test_self_hosted_rejected(self):
+        for runner in ('self-hosted', '[self-hosted, linux]', '\n      - self-hosted\n      - linux'):
+            self.put('.github/workflows/release.yml', WORKFLOW.replace('ubuntu-latest', runner))
+            self.assertFalse(self.result('ci-release')['ok'])
+        self.put('.github/workflows/other.yml', WORKFLOW)
+        self.assertFalse(self.result('ci-release')['ok'])
+
+    def test_comments_scripts_and_env_do_not_fake_ci(self):
+        self.put('.github/workflows/release.yml', '''# on: push
+on: pull_request
+env:
+  name: push release test
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - run: |
+          on: push
+          runs-on: self-hosted
+''')
+        self.assertFalse(self.result('ci-release')['ok'])
+        self.assertFalse(self.result('verify')['ok'])
+        self.put('.github/workflows/release.yml', WORKFLOW + '\n# runs-on: self-hosted\n')
+        self.assertTrue(self.result('ci-release')['ok'])
+
+    def test_long_release_needs_separate_fast_path(self):
+        self.put('.github/workflows/release.yml', WORKFLOW.replace('10', '30'))
+        self.assertFalse(self.result('ci-release')['ok'])
+        slow = '''  nightly:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - run: expensive-suite
+'''
+        self.put('.github/workflows/release.yml', WORKFLOW + slow)
+        self.assertTrue(self.result('ci-release')['ok'])
+        self.put('.github/workflows/release.yml', WORKFLOW.replace('  release:\n', '  release:\n    needs: nightly\n') + slow)
+        self.assertFalse(self.result('ci-release')['ok'])
+        self.put('.github/workflows/release.yml', WORKFLOW.replace('    timeout-minutes: 10\n', ''))
+        self.assertTrue(self.result('ci-release')['ok'])
+
+    def test_verify_file_variants(self):
+        for relative in ('.claude/skills/verify-app/SKILL.md', '.agents/skills/verify/SKILL.md',
+                         'scripts/app-verify', 'scripts/smoke.sh', 'tools/verify.py', 'tools/smoke'):
+            with self.subTest(relative=relative):
+                path = self.put(relative, 'real verification')
+                self.assertTrue(self.result('verify')['ok'])
+                path.unlink()
+        (self.repo / 'scripts/verify-directory').mkdir()
+        self.assertFalse(self.result('verify')['ok'])
+
+    def test_verify_workflow_steps(self):
+        self.put('.github/workflows/release.yml', WORKFLOW)
+        self.assertTrue(self.result('verify')['ok'])
+        self.put('.github/workflows/release.yml', WORKFLOW.replace('Smoke test', 'Publish').replace('smoke', 'build'))
+        self.assertFalse(self.result('verify')['ok'])
+
+    def test_board_environment_token_and_file(self):
+        self.env['HYPERTASKS_JWT_TOKEN'] = ' '
+        self.assertFalse(self.result('board-login')['ok'])
+        self.env['HYPERTASKS_JWT_TOKEN'] = 'agent-token'
+        self.assertTrue(self.result('board-login')['ok'])
+        del self.env['HYPERTASKS_JWT_TOKEN']
+        path = self.put('worker-agent-token', '', home=True)
+        self.env['HYPERTASK_AGENT_TOKEN_FILE'] = str(path)
+        self.assertFalse(self.result('board-login')['ok'])
+        path.write_text('agent-token')
+        self.assertTrue(self.result('board-login')['ok'])
+        path.unlink()
+        self.assertFalse(self.result('board-login')['ok'])
+
+    def test_board_tab_lookup_uses_selected_home(self):
+        self.env['MULTIPROMPT_TAB'] = 'tab-123'
+        names = self.put('.local/state/multiprompt/chat-names.json',
+                         json.dumps({'tab-123': {'name': 'Readiness Agent'}}), home=True)
+        token = self.put('.config/hypertask-agents/credentials/sessions/readiness-agent-agent-token', '', home=True)
+        self.assertFalse(self.result('board-login')['ok'])
+        token.write_text('agent-token')
+        self.assertTrue(self.result('board-login')['ok'])
+        names.write_text(json.dumps({'tab-123': {'name': 'Valentin Yeo'}}))
+        self.put('.config/hypertask-agents/credentials/sessions/valentin-yeo-agent-token', 'owner-token', home=True)
+        self.assertFalse(self.result('board-login')['ok'])
+
+    def test_workers_version_and_permissions(self):
+        self.configured()
+        self.assertTrue(self.result('valentin-mode-workers')['ok'])
+        for version in ('', 'count=0\nlatest=0\n', 'count=1\nlatest=2\n', 'count=oops\nlatest=2\n'):
+            self.put('.local/state/vstack/skills/valentin-mode/VERSION', version, home=True)
+            self.assertFalse(self.result('valentin-mode-workers')['ok'])
+        self.put('.local/state/vstack/skills/valentin-mode/VERSION', 'count=3\nlatest=2\n', home=True)
+        self.assertTrue(self.result('valentin-mode-workers')['ok'])
+        (self.home / '.local/bin/plan-pick').chmod(0o644)
+        self.assertFalse(self.result('valentin-mode-workers')['ok'])
+        tool = self.put('alternate/plan-pick', '#!/bin/sh\n', home=True)
+        tool.chmod(0o755)
+        self.env['PATH'] = str(tool.parent)
+        self.assertTrue(self.result('valentin-mode-workers')['ok'])
+
+    def test_quiet_ok_success_and_failure(self):
+        result = self.cli('--quiet-ok')
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(len(result.stdout.splitlines()), 1)
+        self.assertIn('/ship-ready', result.stdout)
+        self.assertIn('board-login', result.stdout)
+        self.configured()
+        result = self.cli('--quiet-ok')
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, '', ''))
+
+    def test_json_shape_and_status(self):
+        for configured in (False, True):
+            if configured:
+                self.configured()
+            result = self.cli('--json')
+            data = json.loads(result.stdout)
+            self.assertEqual(result.returncode, 0 if configured else 1)
+            self.assertEqual(set(data), {'ok', 'lane', 'checks'})
+            self.assertEqual(data['ok'], configured)
+            self.assertEqual(data['lane'], 'fast' if configured else None)
+            self.assertEqual(len(data['checks']), 5)
+            for row in data['checks']:
+                self.assertEqual(set(row), {'id', 'ok', 'detail', 'fix'})
+                self.assertIsInstance(row['ok'], bool)
+                for key in ('id', 'detail', 'fix'):
+                    self.assertIsInstance(row[key], str)
+
+    def test_default_repo_resolves_git_toplevel(self):
+        self.configured()
+        env = dict(self.env, PATH=os.defpath)
+        subprocess.run(['git', 'init', '-q', str(self.repo)], env=env, check=True)
+        nested = self.repo / 'nested'
+        nested.mkdir()
+        result = subprocess.run([os.sys.executable, str(COMMAND), '--json', '--home', str(self.home)],
+                                env=env, cwd=nested, capture_output=True, text=True, timeout=2)
+        self.assertTrue(json.loads(result.stdout)['ok'], result.stdout + result.stderr)
+
+    def test_self_test_is_isolated(self):
+        result = self.cli('--self-test')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('all 5 fail empty; all 5 pass configured', result.stdout)
+        self.assertEqual(list(self.repo.iterdir()), [])
+        self.assertEqual(list(self.home.iterdir()), [])
+
+
+if __name__ == '__main__':
+    unittest.main()

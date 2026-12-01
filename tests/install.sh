@@ -77,7 +77,7 @@ for run in 1 2; do
     [ ! -L "$TEST_HOME/.local/bin/$name" ]
   done
   [ "$(cat "$TEST_HOME/.claude/hooks/user-hook.py")" = 'user hook' ]
-  for name in ci-key-set repo-tidy vps-state vstack-feedback excalidraw-share board-reconcile host-tidy; do
+  for name in ci-key-set repo-tidy vps-state ship-ready-check vstack-feedback excalidraw-share board-reconcile host-tidy; do
     [ -x "$TEST_HOME/.local/bin/$name" ]
   done
   [ -x "$TEST_HOME/.claude/skills/hypertask-work/reconcile" ]

@@ -66,6 +66,9 @@ class ValentinModeHarnesses(unittest.TestCase):
                 self.assertIn('Reply in /pospeak style by default', body)
                 self.assertIn('local testing and builds are not allowed on this shared VPS', body)
                 for rule in (
+                    '.ship-lane',
+                    'ship-ready-check --quiet-ok',
+                    '/ship-ready',
                     'one small single-ticket slice (`<=10m` edit scope), never mega-batches',
                     '`~/.local/bin/vps-state --can-launch worker` for live capacity',
                     'up to about 10 lightweight parallel workers',
