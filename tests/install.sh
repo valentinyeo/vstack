@@ -53,6 +53,21 @@ path.write_text(json.dumps({'env': {'KEEP': 'yes'}, 'hooks': {
 path.chmod(0o600)
 PY
 
+# An older install wrote a pacer-rule block into harness instruction files. Seed one
+# here with lines around it, so a run proves the block goes and the rest stays (VSTA-378).
+for file in .gemini/GEMINI.md .claude/CLAUDE.md .codex/AGENTS.md; do
+  mkdir -p "$(dirname "$TEST_HOME/$file")"
+  cat > "$TEST_HOME/$file" <<'MD'
+line kept above
+<!-- vstack:pacer-rule:begin (written by vstack install from skills/valentin-mode/references/pacer-rule.md; never edit here) -->
+# The pacer rule
+
+Retired text that must not survive an install.
+<!-- vstack:pacer-rule:end -->
+line kept below
+MD
+done
+
 for run in 1 2; do
   env HOME="$TEST_HOME" VSTACK_INSTALL_ANYWHERE=1 VSTACK_DIR="$TEST_HOME/.local/share/vstack" "$ROOT/install"
   for dest in "${dests[@]}"; do
@@ -129,6 +144,13 @@ assert 'no-bare-ids.py' in json.dumps(agy['Stop'])
 codex = json.loads((home / '.codex/hooks.json').read_text())
 assert set(codex['hooks']) == {'PreToolUse'}
 assert json.dumps(codex).count('pacer-guard.py') == 1
+# The retired pacer-rule block is gone from every instruction file, and the lines
+# that surrounded it are untouched (VSTA-378).
+for name in ('.gemini/GEMINI.md', '.claude/CLAUDE.md', '.codex/AGENTS.md'):
+    text = (home / name).read_text()
+    assert 'pacer-rule' not in text, name
+    assert 'must not survive an install' not in text, name
+    assert text == 'line kept above\nline kept below\n', (name, text)
 PY
   printf 'PASS install run %s: links, retirement, settings and timer\n' "$run"
 done

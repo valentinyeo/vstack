@@ -22,8 +22,9 @@ export default function (pi: PiApi) {
       [join(homedir(), ".pi", "agent", "skills", "valentin-mode", "version.sh")],
       { timeout: 5000, env: process.env },
       (_error: Error | null, stdout: string) => {
-        const text = (stdout || "").trim() +
-          "\nRead ~/.pi/agent/skills/valentin-mode/SKILL.md in full before your first reply.";
+        const text = `${(stdout || "").trim()}
+This session runs /valentin-mode, which is built on pstack poteto-mode. Follow poteto-mode first: read its SKILL.md, playbooks, principles, unslop and verification steps before doing the work.
+Read ~/.pi/agent/skills/valentin-mode/SKILL.md in full before your first reply.`;
         pi.sendMessage(
           { customType: "vstack-valentin-mode", content: text, display: false },
           { deliverAs: "nextTurn" },

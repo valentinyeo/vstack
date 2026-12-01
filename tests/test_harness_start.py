@@ -32,6 +32,8 @@ class HarnessStart(unittest.TestCase):
         self.assertEqual(output['hookEventName'], 'SessionStart')
         self.assertIn('valentin-mode v999 (latest)', output['additionalContext'])
         self.assertIn('valentin-mode/SKILL.md', output['additionalContext'])
+        self.assertIn('poteto-mode', output['additionalContext'])
+        self.assertIn('before your first reply', output['additionalContext'])
         self.assertNotIn('loop', output['additionalContext'])
         self.assertEqual(json.loads(self.run_hook({'session_id': 'one'}).stdout), {})
         self.assertIn('hookSpecificOutput', json.loads(self.run_hook({'session_id': 'two'}).stdout))
@@ -41,6 +43,7 @@ class HarnessStart(unittest.TestCase):
         result = self.run_hook(payload, 'agy')
         text = json.loads(result.stdout)['injectSteps'][0]['systemMessage']['systemMessage']
         self.assertIn('valentin-mode v999 (latest)', text)
+        self.assertIn('poteto-mode', text)
         self.assertEqual(json.loads(self.run_hook(payload, 'agy').stdout), {})
 
     def test_missing_session_does_not_suppress_future_chats(self):
@@ -57,6 +60,7 @@ class HarnessStart(unittest.TestCase):
         text = (ROOT / 'skills/valentin-mode/pi-start.ts').read_text()
         self.assertIn('"version.sh"', text)
         self.assertIn('valentin-mode/SKILL.md', text)
+        self.assertIn('poteto-mode', text)
         self.assertNotIn('harness-start.py', text)
 
 

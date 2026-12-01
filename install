@@ -56,6 +56,29 @@ if [ -f "$ROOT/scripts/prune-zombies" ]; then
   python3 "$ROOT/scripts/prune-zombies" "$ROOT" || echo "vstack install: prune-zombies failed; retired folders may remain" >&2
 fi
 
+# An older install wrote a pacer rule into each harness's instruction file and a
+# later one retired it, so the block outlived its own rule (VSTA-378). Strip the
+# marked block and leave every other line of those files byte for byte alone.
+python3 - "$HOME" <<'PY'
+import re
+from pathlib import Path
+import sys
+
+home = Path(sys.argv[1])
+block = re.compile(
+    r'^[ \t]*<!-- vstack:pacer-rule:begin[^\n]*\n.*?^[ \t]*<!-- vstack:pacer-rule:end -->[ \t]*\n?',
+    re.MULTILINE | re.DOTALL)
+for name in ('.gemini/GEMINI.md', '.claude/CLAUDE.md', '.codex/AGENTS.md'):
+    path = home / name
+    if not path.is_file():
+        continue
+    text = path.read_text()
+    stripped = block.sub('', text)
+    if stripped == text:
+        continue
+    path.write_text(stripped)
+PY
+
 # One copy of the repo. The stable path points at this checkout.
 # pwd -P so a second run cannot replace that path with a link to itself.
 if [ "$ROOT" = "$SHARE" ]; then

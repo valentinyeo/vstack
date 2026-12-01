@@ -29,6 +29,8 @@ Hypertask board: 13556, label: Vstack Maintainer
   board identity and never register on a board or roster.
 - Keep the owner chat free to answer Valentin quickly. On Antigravity chats,
   launch long workers detached via `systemd-run --user --no-block` plus a wake-up ping back to the chat.
+  Pass `--setenv="MULTIBOT_SESSION_ID=$MULTIBOT_SESSION_ID"` so Multibot tracks the worker in
+  the sidebar, and unset it on the ping with `env -u MULTIBOT_SESSION_ID`.
   Never leave built-in background tasks or timers open across turns; they lock
   Antigravity input.
 - Never commit a worker's `brief.txt`.
@@ -60,6 +62,9 @@ Hypertask board: 13556, label: Vstack Maintainer
 | pstack owns loops and workflows; vstack ships thin primitives (`agent-loop`), never centralized watch registries | `tests/test_pstack_first.py`, `tests/test_agent_loop.py`, `tests/test_valentin_mode_harnesses.py` |
 | Shipping lane and five local readiness prerequisites | `skills/ship-ready/ship-ready-check`, `tests/test_ship_ready.py` |
 | Protected-lane verification uses another model family | `scripts/pick-verifier-model`, `scripts/run-verifier` |
+| `/valentin-mode` mandates pstack `poteto-mode` first and forwards `MULTIBOT_SESSION_ID` to detached workers | `skills/valentin-mode/SKILL.md`, `hooks/harness-start.py`, `tests/test_line_ceiling.py` |
+| Every tracked source file stays at or under 1,000 lines, with only dated ticket-tagged exceptions | `tests/test_line_ceiling.py` |
+| A retired pacer-rule block is stripped from harness instruction files on install | `install`, `tests/install.sh` |
 
 ## Verification
 

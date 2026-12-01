@@ -30,7 +30,10 @@ def start_text(home, harness):
             break
     path = '~/' + str(skill.relative_to(home))
     return (version + '\n\n' if version else '') + (
-        f'Read {path} in full before your first reply. '
+        'This session runs /valentin-mode, which is built on pstack poteto-mode. '
+        'Follow poteto-mode first: read its SKILL.md, playbooks, principles, '
+        'unslop and verification steps before doing the work. '
+        f'Then read {path} in full before your first reply. '
         'Name the valentin-mode version in that reply.')
 
 
@@ -61,8 +64,11 @@ def self_test():
         for harness in ('codex', 'agy'):
             payload = {'session_id': harness}
             result = answer(payload, home, harness)
-            assert 'valentin-mode v999 (latest)' in json.dumps(result)
-            assert 'valentin-mode/SKILL.md' in json.dumps(result)
+            text = json.dumps(result)
+            assert 'valentin-mode v999 (latest)' in text
+            assert 'valentin-mode/SKILL.md' in text
+            assert 'poteto-mode' in text, 'startup text must mandate poteto-mode first'
+            assert 'before your first reply' in text
             assert answer(payload, home, harness) == {}
     print('harness-start self-test ok')
     return 0
