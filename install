@@ -156,6 +156,7 @@ link_one excalidraw-share "$ROOT/skills/excalidraw/excalidraw-share" "$HOME/.loc
 link_one ci-key-set "$ROOT/tools/ci-key-set" "$HOME/.local/bin"
 link_one board-reconcile "$ROOT/scripts/board-reconcile" "$HOME/.local/bin"
 link_one host-tidy "$ROOT/scripts/host-tidy" "$HOME/.local/bin"
+link_one agent-loop "$ROOT/scripts/agent-loop" "$HOME/.local/bin"
 
 # pstack's watch-pr runs on bun (VSTA-229); a throwaway HOME skips the download,
 # so tests and verify runs stay off the network.

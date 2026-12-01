@@ -7,7 +7,6 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -19,10 +18,6 @@ from host_units import write_units
 
 PROVIDERS = {'claude', 'codex', 'pi', 'hax', 'cursor'}
 KINDS = ('todo', 'answered', 'idle_red')
-CLOSED = {'done', 'archive', 'not now'}
-DOING = {'doing', 'in progress'}
-TODO = {'todo', 'backlog'}
-MAX_WORKERS = 10
 
 
 def load_reconcile():
@@ -211,8 +206,7 @@ def reconcile_boards(args, state_dir):
     boards = list(dict.fromkeys(args.boards or reconcile.BOARDS))
     state_path = state_dir / 'state.json'
     state = read_json(state_path, {'boards': {}})
-    sessions = multibot_sessions()
-    chats = targets(Path.home(), sessions)
+    chats = targets(Path.home())
     snapshots, wakes = {}, {}
     for board in boards:
         try:
@@ -259,7 +253,6 @@ def reconcile_boards(args, state_dir):
             print(f'SKIP wake {label}: unsupported or missing chat target')
             continue
         outbox.append((label, target, 'Board update. ' + ' | '.join(parts)))
-    outbox += watch_wakes(state_dir, state, sessions, reconcile, time.time())
     # Persist before delivery: a failed chat must not receive the same edge every tick.
     if args.apply:
         save_state(state_path, state)
@@ -273,196 +266,6 @@ def reconcile_boards(args, state_dir):
     return 0
 
 
-def load_watches(state_dir):
-    try:
-        watches = read_json(state_dir / 'watches.json', [])
-    except (OSError, ValueError) as error:
-        print(f'SKIP watches: {error}')
-        return []
-    if not isinstance(watches, list):
-        print('SKIP watches: watches.json must be a list')
-        return []
-    return [watch for watch in watches if isinstance(watch, dict)]
-
-
-def watch_key(watch):
-    return f"{watch['session']}:{watch['board']}"
-
-
-def ticket_tags(task):
-    names = [label.get('name') for label in task.get('labels') or [] if isinstance(label, dict)]
-    names += [person.get('displayName') for person in task.get('assignees') or []
-              if isinstance(person, dict)]
-    return {str(name).strip().casefold() for name in names if name}
-
-
-def watch_tickets(tasks, watch):
-    """Open tickets this watch owns: not done, not waiting on Valentin, not blocked."""
-    labels = {name.casefold() for name in watch.get('labels') or []}
-    excluded = {name.casefold() for name in watch.get('exclude_labels') or []}
-    kept = []
-    for task in tasks:
-        section = str(task.get('section') or '').strip().casefold()
-        if section in CLOSED or task.get('waitingOnUserId') or task.get('blockerCommentId'):
-            continue
-        tags = ticket_tags(task)
-        if (labels and not tags & labels) or tags & excluded:
-            continue
-        kept.append(task)
-    return kept
-
-
-def watch_reasons(tasks, live_workers, can_launch):
-    """Why an idle owner should wake: Doing with nobody on it, or Todo with room to start."""
-    def keys(columns):
-        return sorted(str(task['ticketNumber']) for task in tasks
-                      if str(task.get('section') or '').strip().casefold() in columns)
-    reasons = {}
-    doing, todo = keys(DOING), keys(TODO)
-    if doing and live_workers == 0:
-        reasons['doing_no_workers'] = doing
-    if todo and live_workers < MAX_WORKERS and can_launch():
-        reasons['todo_idle'] = todo
-    return reasons
-
-
-def wake_due(entry, reasons, now, cooldown_minutes):
-    signature = json.dumps(reasons, sort_keys=True)
-    return (signature != entry.get('last_reason_sig')
-            or now - entry.get('last_wake_at', 0) >= cooldown_minutes * 60)
-
-
-def worker_units():
-    try:
-        result = subprocess.run(['systemctl', '--user', 'list-units', '--type=service', '--state=active',
-                                 '--plain', '--no-legend', 'vstack-worker-*'],
-                                capture_output=True, text=True, timeout=15, check=False)
-    except (OSError, subprocess.SubprocessError):
-        return []
-    return [line.split()[0] for line in result.stdout.splitlines() if line.split()]
-
-
-def count_workers(pattern, prefixes, units):
-    """Live workers: matching processes plus `vstack-worker-<PREFIX>-...` units for this board."""
-    count = sum(1 for unit in units for prefix in prefixes
-                if unit.startswith(f'vstack-worker-{prefix}-'))
-    if pattern:
-        try:
-            result = subprocess.run(['pgrep', '-fc', '--', pattern], capture_output=True, text=True,
-                                    timeout=15, check=False)
-            count += int(result.stdout.strip() or 0)
-        except (OSError, ValueError, subprocess.SubprocessError):
-            pass
-    return count
-
-
-def can_launch_worker():
-    try:
-        return subprocess.run(['vps-state', '--can-launch', 'worker'], capture_output=True,
-                              timeout=30, check=False).returncode == 0
-    except (OSError, subprocess.SubprocessError):
-        return False
-
-
-def watch_token(watch, reconcile):
-    token = Path(watch['token_file']).read_text().strip()
-    if not token:
-        raise ValueError('token file is empty')
-    if not reconcile.session.token_agent_id(token):
-        raise ValueError('token has no agent identity; refusing personal login')
-    return token
-
-
-def board_tasks(board, token):
-    env = {**os.environ, 'HYPERTASKS_JWT_TOKEN': token, 'HT_TOKEN': token}
-    result = subprocess.run(['hypertask', '--json', 'task', 'list', '--project', str(board),
-                             '--status', 'Normal', '--limit', '100'],
-                            capture_output=True, text=True, env=env, timeout=60, check=False)
-    data = json.loads(result.stdout or '{}') if result.returncode == 0 else {}
-    if not isinstance(data.get('tasks'), list) or data.get('success') is False:
-        raise ValueError('ticket list failed')
-    return data['tasks']
-
-
-def watch_wakes(state_dir, state, sessions, reconcile, now):
-    """Registered board watches due a wake. Updates their dedupe state; never raises."""
-    watches = load_watches(state_dir)
-    seen = state.setdefault('watches', {})
-    for key in set(seen) - {watch_key(watch) for watch in watches if 'session' in watch and 'board' in watch}:
-        del seen[key]
-    launch, units, outbox = [], None, []
-
-    def can_launch():
-        if not launch:
-            launch.append(can_launch_worker())
-        return launch[0]
-
-    for watch in watches:
-        try:
-            key, label = watch_key(watch), watch.get('name') or f"board {watch['board']}"
-            session = sessions.get(watch['session'])
-            if session is None or session['status'] != 'idle':
-                print(f"SKIP watch {label}: session {'missing' if session is None else 'is working'}")
-                continue
-            tasks = board_tasks(watch['board'], watch_token(watch, reconcile))
-            if units is None:
-                units = worker_units()
-            prefixes = {str(task['ticketNumber']).rsplit('-', 1)[0] for task in tasks
-                        if task.get('ticketNumber')}
-            live = count_workers(watch.get('worker_pattern'), prefixes, units)
-            reasons = watch_reasons(watch_tickets(tasks, watch), live, can_launch)
-            if not reasons:
-                seen.pop(key, None)
-                continue
-            if not wake_due(seen.get(key, {}), reasons, now, watch.get('cooldown_minutes', 15)):
-                continue
-            seen[key] = {'last_reason_sig': json.dumps(reasons, sort_keys=True), 'last_wake_at': now}
-            parts = [f'{reason}: {", ".join(keys[:5])}' + (f' (+{len(keys) - 5} more)' if len(keys) > 5 else '')
-                     for reason, keys in reasons.items()]
-            outbox.append((f'watch {label}', ('multibot', watch['session'], 'idle'),
-                           f"Board update. board {watch['board']} " + '; '.join(parts)
-                           + f'. {live} live workers. Drain the board.'))
-        except (OSError, ValueError, KeyError, TypeError, AttributeError,
-                subprocess.SubprocessError) as error:
-            print(f"SKIP watch {watch.get('name') or watch.get('board')}: {error}")
-    return outbox
-
-
-def edit_watches(args, state_dir):
-    """--watch, --unwatch and --list-watches on the shared watch file."""
-    path = state_dir / 'watches.json'
-    with (state_dir / 'watches.lock').open('a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        watches = load_watches(state_dir)
-        if args.list_watches:
-            for watch in watches:
-                print(json.dumps(watch, sort_keys=True))
-            return 0
-        if args.unwatch:
-            kept = [watch for watch in watches if watch.get('session') != args.session
-                    or (args.board is not None and watch.get('board') != args.board)]
-            save_state(path, kept)
-            print(f'Removed {len(watches) - len(kept)} watch(es)')
-            return 0
-        token_file = Path(args.token_file).expanduser().absolute()
-        try:
-            watch_token({'token_file': token_file}, load_reconcile())
-        except (OSError, ValueError) as error:
-            print(f'board-reconcile: --token-file {token_file}: {error}', file=sys.stderr)
-            return 2
-        watch = {'board': args.board, 'session': args.session, 'token_file': str(token_file),
-                 'labels': args.label or [], 'exclude_labels': args.exclude_label or [],
-                 'cooldown_minutes': args.cooldown_minutes}
-        if args.name:
-            watch['name'] = args.name
-        if args.worker_pattern:
-            watch['worker_pattern'] = args.worker_pattern
-        watches = [old for old in watches if watch_key(old) != watch_key(watch)] + [watch]
-        save_state(path, watches)
-        print('Watching ' + json.dumps(watch, sort_keys=True))
-        return 0
-
-
 def board_csv(value):
     try:
         boards = [int(part) for part in value.split(',')]
@@ -473,13 +276,6 @@ def board_csv(value):
         raise argparse.ArgumentTypeError('--boards takes positive board IDs separated by commas')
 
 
-def positive(value):
-    number = int(value)
-    if number < 1:
-        raise argparse.ArgumentTypeError('must be a positive number')
-    return number
-
-
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--apply', action='store_true')
@@ -488,30 +284,13 @@ def main(argv=None):
     parser.add_argument('--write-units', action='store_true')
     parser.add_argument('--dir', type=Path, default=ROOT)
     parser.add_argument('--no-enable', action='store_true')
-    watching = parser.add_mutually_exclusive_group()
-    watching.add_argument('--watch', action='store_true', help='register this session as a board owner')
-    watching.add_argument('--unwatch', action='store_true')
-    watching.add_argument('--list-watches', action='store_true')
-    parser.add_argument('--board', type=positive)
-    parser.add_argument('--session', help='Multibot session id')
-    parser.add_argument('--label', action='append')
-    parser.add_argument('--exclude-label', action='append')
-    parser.add_argument('--name')
-    parser.add_argument('--worker-pattern')
-    parser.add_argument('--cooldown-minutes', type=positive, default=15)
     args = parser.parse_args(argv)
-    if args.watch and not (args.board and args.session and args.token_file):
-        parser.error('--watch needs --board, --session and --token-file')
-    if args.unwatch and not args.session:
-        parser.error('--unwatch needs --session')
     if args.write_units:
         return write_units(args.dir, 'board-reconcile', 'board-reconcile',
                            'OnBootSec=1min\nOnUnitActiveSec=3min\nRandomizedDelaySec=15s\nPersistent=false',
                            120, not args.no_enable)
     directory = Path.home() / '.local/state/board-reconcile'
     directory.mkdir(parents=True, exist_ok=True)
-    if args.watch or args.unwatch or args.list_watches:
-        return edit_watches(args, directory)
     with (directory / 'run.lock').open('a') as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

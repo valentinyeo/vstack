@@ -56,7 +56,7 @@ class ShipReady(unittest.TestCase):
         self.put('.ship-lane', 'fast\n')
         self.put('.github/workflows/release.yml', WORKFLOW)
         self.put('.local/state/vstack/skills/valentin-mode/VERSION', 'count=2\nlatest=2\n', home=True)
-        for name in ('plan-pick', 'vps-state'):
+        for name in ('plan-pick', 'vps-state', 'agent-loop'):
             self.put('.local/bin/' + name, '#!/bin/sh\nexit 0\n', home=True).chmod(0o755)
         self.env['HYPERTASKS_JWT_TOKEN'] = 'agent-token'
 
@@ -212,6 +212,21 @@ jobs:
         tool.chmod(0o755)
         self.env['PATH'] = str(tool.parent)
         self.assertTrue(self.result('valentin-mode-workers')['ok'])
+        (self.home / '.local/bin/agent-loop').unlink()
+        result = self.result('valentin-mode-workers')
+        self.assertFalse(result['ok'])
+        self.assertIn('missing executable agent-loop', result['detail'])
+
+    def test_workers_flag_pstack_session_hook_off_on_antigravity(self):
+        self.configured()
+        self.assertTrue(self.result('valentin-mode-workers')['ok'])
+        sheet = self.put('.gemini/config/pstack-models.md', '# models\nsession hook: on\n', home=True)
+        self.assertTrue(self.result('valentin-mode-workers')['ok'])
+        sheet.write_text('# `session hook: off` disables routing\n  Session Hook: OFF  \n')
+        result = self.result('valentin-mode-workers')
+        self.assertFalse(result['ok'])
+        self.assertIn('session hook: off', result['detail'])
+        self.assertIn('session hook: on', result['fix'])
 
     def test_quiet_ok_success_and_failure(self):
         result = self.cli('--quiet-ok')

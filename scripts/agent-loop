@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+"""One session's own self-wake loop: a systemd user timer runs a cheap check and
+wakes the idle Multibot chat only when the check passes. Each loop owns its own
+state file and unit pair; nothing is shared between loops."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from host_units import quoted
+
+SLUG = re.compile(r'[a-z0-9][a-z0-9-]{0,40}')
+SPAN = re.compile(r'[1-9][0-9]*(s|m|min|h)')
+
+
+def state_dir():
+    return Path.home() / '.local/state/agent-loop'
+
+
+def unit_dir():
+    return Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'systemd/user'
+
+
+def unit_paths(name):
+    return [unit_dir() / f'agent-loop-{name}.{suffix}' for suffix in ('timer', 'service')]
+
+
+def write_atomic(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, delete=False) as out:
+        out.write(text)
+    os.replace(out.name, path)
+
+
+def systemctl(*args):
+    runtime = os.environ.get('XDG_RUNTIME_DIR') or f'/run/user/{os.getuid()}'
+    env = {**os.environ, 'XDG_RUNTIME_DIR': runtime,
+           'DBUS_SESSION_BUS_ADDRESS': os.environ.get('DBUS_SESSION_BUS_ADDRESS')
+           or f'unix:path={runtime}/bus'}
+    try:
+        result = subprocess.run(['systemctl', '--user', *args], env=env, capture_output=True,
+                                text=True, timeout=30, check=False)
+        if result.returncode:
+            print(f'agent-loop: systemctl {" ".join(args)} failed: {result.stderr.strip()}')
+    except (OSError, subprocess.SubprocessError) as error:
+        print(f'agent-loop: systemctl unavailable: {error}')
+
+
+def multibot_bin():
+    configured = os.environ.get('MULTIBOT_BIN')
+    if configured:
+        return configured
+    path = Path.home() / '.multibot/multibotd'
+    return str(path) if os.access(path, os.X_OK) else None
+
+
+def session_status(binary, session):
+    result = subprocess.run([binary, 'sessions', 'list'], capture_output=True, text=True,
+                            timeout=15, check=False)
+    if result.returncode:
+        return None
+    for line in result.stdout.splitlines():
+        parts = line.split('\t')
+        if len(parts) >= 5 and parts[1] == session:
+            return parts[4].strip()
+    return None
+
+
+def start(args):
+    script = quoted(str(Path(__file__).absolute()).replace('$', '$$'))
+    service = ('[Unit]\nDescription=agent-loop ' + args.name + '\n\n[Service]\nType=oneshot\n'
+               + 'Environment=' + quoted(f'PATH=/usr/local/bin:/usr/bin:/bin:{Path.home()}/.local/bin')
+               + f'\nExecStart={script} tick --name {args.name}\nTimeoutStartSec=120\n')
+    timer = (f'[Unit]\nDescription=agent-loop {args.name} timer\n\n[Timer]\nOnBootSec=1m\n'
+             f'OnUnitActiveSec={args.every}\nRandomizedDelaySec=10s\nPersistent=false\n\n'
+             '[Install]\nWantedBy=timers.target\n')
+    config = {'name': args.name, 'session': args.session, 'every': args.every, 'check': args.check,
+              'prompt': args.prompt, 'once': args.once, 'cooldown': args.cooldown,
+              'systemd': not args.no_enable, 'last_wake_at': 0}
+    write_atomic(state_dir() / f'{args.name}.json', json.dumps(config, sort_keys=True) + '\n')
+    timer_path, service_path = unit_paths(args.name)
+    write_atomic(service_path, service)
+    write_atomic(timer_path, timer)
+    if not args.no_enable:
+        systemctl('daemon-reload')
+        systemctl('enable', '--now', timer_path.name)
+    print(f'agent-loop {args.name}: armed every {args.every} for session {args.session}')
+    return 0
+
+
+def remove(name, use_systemctl):
+    """Delete state first, then stop only the timer: a --once tick runs inside the service."""
+    (state_dir() / f'{name}.json').unlink(missing_ok=True)
+    timer_path, service_path = unit_paths(name)
+    if use_systemctl:
+        systemctl('disable', '--now', timer_path.name)
+    timer_path.unlink(missing_ok=True)
+    service_path.unlink(missing_ok=True)
+    if use_systemctl:
+        systemctl('daemon-reload')
+
+
+def tick(args):
+    path = state_dir() / f'{args.name}.json'
+    try:
+        config = json.loads(path.read_text())
+        binary = multibot_bin()
+        if not binary or session_status(binary, config['session']) != 'idle':
+            return 0
+        check = subprocess.run(['/bin/bash', '-lc', config['check']], capture_output=True,
+                               text=True, timeout=60, check=False)
+        now = time.time()
+        if check.returncode or now - config.get('last_wake_at', 0) < config.get('cooldown', 0):
+            return 0
+        output = check.stdout.strip()[:600]
+        message = config['prompt'] + (f'\n\n{output}' if output else '')
+        if args.dry_run:
+            print(f'WOULD WAKE {config["session"]}: {message}')
+            return 0
+        config['last_wake_at'] = now
+        write_atomic(path, json.dumps(config, sort_keys=True) + '\n')
+        subprocess.run([binary, 'sessions', 'send', config['session'], message],
+                       timeout=15, check=True)
+        if config.get('once'):
+            remove(args.name, config.get('systemd', True))
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        print(f'agent-loop {args.name}: skipped: {error}')
+    return 0
+
+
+def stop(args):
+    remove(args.name, not args.no_systemctl)
+    print(f'agent-loop {args.name}: stopped')
+    return 0
+
+
+def show(_args):
+    for path in sorted(state_dir().glob('*.json')):
+        try:
+            print(json.dumps(json.loads(path.read_text()), sort_keys=True))
+        except (OSError, ValueError) as error:
+            print(f'agent-loop: unreadable {path.name}: {error}')
+    return 0
+
+
+def pattern(regex, label):
+    def parse(value):
+        if not regex.fullmatch(value):
+            raise argparse.ArgumentTypeError(f'invalid {label}: {value!r}')
+        return value
+    return parse
+
+
+def session_id(value):
+    if not value or value.startswith('-'):
+        raise argparse.ArgumentTypeError('session id must be non-empty and not start with -')
+    return value
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest='command', required=True)
+    slug = pattern(SLUG, 'name (lowercase letters, digits and -)')
+    arm = commands.add_parser('start', help='arm this session\'s own loop')
+    arm.add_argument('--name', required=True, type=slug)
+    arm.add_argument('--session', required=True, type=session_id)
+    arm.add_argument('--every', required=True, type=pattern(SPAN, 'interval (like 30s, 5m, 1h)'))
+    arm.add_argument('--check', required=True, help='shell command; exit 0 means wake')
+    arm.add_argument('--prompt', required=True, help='wake message')
+    arm.add_argument('--once', action='store_true', help='remove the loop after the first wake')
+    arm.add_argument('--cooldown', type=int, default=0, help='minimum seconds between wakes')
+    arm.add_argument('--no-enable', action='store_true', help='write files without systemctl')
+    beat = commands.add_parser('tick', help='one heartbeat (run by the timer)')
+    beat.add_argument('--name', required=True, type=slug)
+    beat.add_argument('--dry-run', action='store_true')
+    halt = commands.add_parser('stop', help='remove the loop; safe to repeat')
+    halt.add_argument('--name', required=True, type=slug)
+    halt.add_argument('--no-systemctl', action='store_true')
+    commands.add_parser('list', help='show every armed loop')
+    args = parser.parse_args(argv)
+    return {'start': start, 'tick': tick, 'stop': stop, 'list': show}[args.command](args)
+
+
+if __name__ == '__main__':
+    sys.exit(main())

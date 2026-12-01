@@ -1,0 +1,155 @@
+"""agent-loop: one session's own self-wake loop, driven through its CLI in a scratch HOME."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+COMMAND = ROOT / 'scripts/agent-loop'
+
+MULTIBOTD = '''#!/bin/sh
+if [ "$1 $2" = "sessions list" ]; then
+  printf 'BTOP\\tterm-1\\tShell\\t/home\\tworking\\n'
+  printf 'Owner\\tmb-1\\tAntigravity\\t/home/vstack\\t%s\\n' "$(cat "$HOME/status")"
+  exit 0
+fi
+if [ "$1 $2" = "sessions send" ]; then
+  printf '%s\\n%s\\n---\\n' "$3" "$4" >> "$HOME/sent.log"
+  exit 0
+fi
+exit 1
+'''
+
+
+class AgentLoop(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.home = Path(temporary.name)
+        bin_dir = self.home / 'bin'
+        bin_dir.mkdir()
+        multibotd = bin_dir / 'multibotd'
+        multibotd.write_text(MULTIBOTD)
+        multibotd.chmod(0o755)
+        # Any systemctl call would land in this log; --no-enable loops must never make one.
+        systemctl = bin_dir / 'systemctl'
+        systemctl.write_text('#!/bin/sh\necho "$@" >> "$HOME/systemctl.log"\n')
+        systemctl.chmod(0o755)
+        (self.home / 'status').write_text('idle')
+        self.env = {key: value for key, value in os.environ.items()
+                    if key not in ('XDG_CONFIG_HOME', 'MULTIBOT_BIN')}
+        self.env.update(HOME=str(self.home), MULTIBOT_BIN=str(multibotd),
+                        PATH=f'{bin_dir}:{os.defpath}')
+        self.state = self.home / '.local/state/agent-loop'
+        self.units = self.home / '.config/systemd/user'
+
+    def run_loop(self, *args):
+        return subprocess.run([sys.executable, str(COMMAND), *args], env=self.env,
+                              capture_output=True, text=True, timeout=30)
+
+    def start(self, name='pr-watch', check='echo PR 12 merged', *extra):
+        result = self.run_loop('start', '--name', name, '--session', 'mb-1', '--every', '5m',
+                               '--check', check, '--prompt', 'Wake: PR changed.', '--no-enable', *extra)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result
+
+    def sent(self):
+        path = self.home / 'sent.log'
+        return path.read_text().split('---\n')[:-1] if path.exists() else []
+
+    def files(self, name):
+        return [self.state / f'{name}.json', self.units / f'agent-loop-{name}.service',
+                self.units / f'agent-loop-{name}.timer']
+
+    def assert_no_systemctl(self):
+        self.assertFalse((self.home / 'systemctl.log').exists())
+
+    def test_start_writes_isolated_state_and_units(self):
+        self.start()
+        self.start(name='ci-heartbeat')
+        state, service, timer = self.files('pr-watch')
+        config = json.loads(state.read_text())
+        self.assertEqual((config['session'], config['every'], config['once'], config['systemd']),
+                         ('mb-1', '5m', False, False))
+        self.assertEqual(json.loads(self.files('ci-heartbeat')[0].read_text())['name'], 'ci-heartbeat')
+        self.assertIn(f'ExecStart="{COMMAND}" tick --name pr-watch', service.read_text())
+        for line in ('OnBootSec=1m', 'OnUnitActiveSec=5m', 'RandomizedDelaySec=10s', 'Persistent=false'):
+            self.assertIn(line, timer.read_text())
+        self.assertEqual(sorted(p.name for p in self.state.iterdir()), ['ci-heartbeat.json', 'pr-watch.json'])
+        self.assert_no_systemctl()
+
+    def test_start_rejects_bad_names_intervals_and_sessions(self):
+        base = ['start', '--check', 'true', '--prompt', 'p', '--no-enable']
+        for name, every, session in (('../etc', '5m', 'mb-1'), ('Upper', '5m', 'mb-1'),
+                                     ('a' * 42, '5m', 'mb-1'), ('ok', '5 minutes', 'mb-1'),
+                                     ('ok', '0m', 'mb-1'), ('ok', '5m;rm', 'mb-1'), ('ok', '5m', '')):
+            with self.subTest(name=name, every=every, session=session):
+                result = self.run_loop(*base, '--name', name, '--every', every, '--session=' + session)
+                self.assertEqual(result.returncode, 2)
+        self.assertFalse(self.state.exists())
+        self.assertFalse(self.units.exists())
+
+    def test_failing_check_never_wakes(self):
+        self.start(check='echo nothing yet; exit 1')
+        result = self.run_loop('tick', '--name', 'pr-watch')
+        self.assertEqual((result.returncode, result.stdout), (0, ''))
+        self.assertEqual(self.sent(), [])
+
+    def test_working_session_is_never_interrupted(self):
+        marker = self.home / 'checked'
+        self.start(check=f'touch {marker}')
+        (self.home / 'status').write_text('working')
+        self.assertEqual(self.run_loop('tick', '--name', 'pr-watch').returncode, 0)
+        self.assertEqual(self.sent(), [])
+        self.assertFalse(marker.exists(), 'check must not run while the chat is working')
+
+    def test_passing_check_wakes_idle_session_with_output(self):
+        self.start()
+        self.assertEqual(self.run_loop('tick', '--name', 'pr-watch', '--dry-run').returncode, 0)
+        self.assertEqual(self.sent(), [])
+        self.assertEqual(self.run_loop('tick', '--name', 'pr-watch').returncode, 0)
+        self.assertEqual(self.sent(), ['mb-1\nWake: PR changed.\n\nPR 12 merged\n'])
+        self.assertTrue(all(path.exists() for path in self.files('pr-watch')))
+
+    def test_cooldown_holds_repeat_wakes(self):
+        self.start('pr-watch', 'echo PR 12 merged', '--cooldown', '3600')
+        self.run_loop('tick', '--name', 'pr-watch')
+        self.run_loop('tick', '--name', 'pr-watch')
+        self.assertEqual(len(self.sent()), 1)
+
+    def test_once_removes_its_own_loop_after_waking(self):
+        self.start('pr-watch', 'echo done', '--once')
+        self.run_loop('tick', '--name', 'pr-watch', '--dry-run')
+        self.assertTrue(all(path.exists() for path in self.files('pr-watch')))
+        self.assertEqual(self.run_loop('tick', '--name', 'pr-watch').returncode, 0)
+        self.assertEqual(len(self.sent()), 1)
+        self.assertFalse(any(path.exists() for path in self.files('pr-watch')))
+        self.assert_no_systemctl()
+
+    def test_stop_is_idempotent_and_list_shows_loops(self):
+        self.start()
+        self.start(name='other')
+        listed = [json.loads(line)['name'] for line in self.run_loop('list').stdout.splitlines()]
+        self.assertEqual(listed, ['other', 'pr-watch'])
+        for _ in range(2):
+            self.assertEqual(self.run_loop('stop', '--name', 'pr-watch', '--no-systemctl').returncode, 0)
+        self.assertFalse(any(path.exists() for path in self.files('pr-watch')))
+        self.assertTrue(all(path.exists() for path in self.files('other')))
+        self.assert_no_systemctl()
+        self.assertEqual(self.run_loop('tick', '--name', 'pr-watch').returncode, 0)
+
+    def test_start_and_stop_drive_systemctl_when_enabled(self):
+        result = self.run_loop('start', '--name', 'live', '--session', 'mb-1', '--every', '1h',
+                               '--check', 'true', '--prompt', 'p')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.run_loop('stop', '--name', 'live')
+        self.assertEqual((self.home / 'systemctl.log').read_text().splitlines(), [
+            '--user daemon-reload', '--user enable --now agent-loop-live.timer',
+            '--user disable --now agent-loop-live.timer', '--user daemon-reload'])
+
+
+if __name__ == '__main__':
+    unittest.main()

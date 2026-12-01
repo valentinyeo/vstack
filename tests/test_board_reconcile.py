@@ -294,25 +294,14 @@ SESSIONS = (
     'Postbox\tmb-3\tCodex\t/home/postbox\tidle\n')
 
 
-def task(key, section='Todo', labels=(), assignees=(), **changes):
-    return {'ticketNumber': key, 'section': section, 'labels': [{'name': name} for name in labels],
-            'assignees': [{'displayName': name} for name in assignees], **changes}
-
-
-class MultibotWatchTest(Scratch):
+class MultibotTest(Scratch):
     def setUp(self):
         super().setUp()
         self.bin = str(self.home / 'multibotd')
         os.environ['MULTIBOT_BIN'] = self.bin
         self.sessions = SESSIONS
         self.rows = []
-        self.tasks = []
-        self.units = ''
-        self.pgrep = '0\n'
-        self.launch = 0
         self.calls = []
-        self.token = self.home / 'board-token'
-        self.token.write_text(agent_token())
 
     def run_command(self, command, **kwargs):
         """One dispatcher for every external command; anything unexpected fails the test."""
@@ -321,14 +310,6 @@ class MultibotWatchTest(Scratch):
             return subprocess.CompletedProcess(command, 0, self.sessions, '')
         if command[:3] == [self.bin, 'sessions', 'send']:
             return subprocess.CompletedProcess(command, 0, '', '')
-        if command[:4] == ['hypertask', '--json', 'task', 'list']:
-            return subprocess.CompletedProcess(command, 0, json.dumps({'success': True, 'tasks': self.tasks}), '')
-        if command[:2] == ['systemctl', '--user']:
-            return subprocess.CompletedProcess(command, 0, self.units, '')
-        if command[:2] == ['pgrep', '-fc']:
-            return subprocess.CompletedProcess(command, 0 if self.pgrep.strip() != '0' else 1, self.pgrep, '')
-        if command[:1] == ['vps-state']:
-            return subprocess.CompletedProcess(command, self.launch, '', '')
         if '--snapshot' in command:
             Path(command[command.index('--snapshot') + 1]).write_text(json.dumps(self.rows))
             return subprocess.CompletedProcess(command, 0)
@@ -342,10 +323,6 @@ class MultibotWatchTest(Scratch):
 
     def sent(self):
         return [command for command, _ in self.calls if command[:3] == [self.bin, 'sessions', 'send']]
-
-    def watch(self, *extra, board='14063', session='mb-3'):
-        return self.main('--watch', '--board', board, '--session', session,
-                         '--token-file', str(self.token), *extra)
 
     def test_multibot_sessions_parse_providers_and_skip_shell(self):
         with patch.object(b.subprocess, 'run', side_effect=self.run_command):
@@ -397,133 +374,6 @@ class MultibotWatchTest(Scratch):
         self.calls.clear()
         self.main('--apply', '--boards', '13556')
         self.assertEqual(self.sent(), [])
-
-    def test_watch_list_unwatch_round_trip(self):
-        self.assertEqual(self.watch('--label', 'Postbox', '--exclude-label', 'Android',
-                                    '--name', 'Postbox', '--worker-pattern', 'postbox-worker',
-                                    '--cooldown-minutes', '30'), 0)
-        self.assertEqual(self.watch(board='2060'), 0)
-        self.assertEqual(self.watch('--label', 'Desktop'), 0)  # replaces the 14063 entry
-        path = self.state.parent / 'watches.json'
-        watches = json.loads(path.read_text())
-        self.assertEqual([(w['board'], w['labels']) for w in watches], [(2060, []), (14063, ['Desktop'])])
-        self.assertEqual(watches[0]['token_file'], str(self.token))
-        self.assertEqual(watches[0]['cooldown_minutes'], 15)
-        self.output.truncate(0)
-        self.output.seek(0)
-        self.main('--list-watches')
-        self.assertEqual([json.loads(line)['board'] for line in self.output.getvalue().splitlines()],
-                         [2060, 14063])
-        self.main('--unwatch', '--session', 'mb-3', '--board', '2060')
-        self.assertEqual([w['board'] for w in json.loads(path.read_text())], [14063])
-        self.main('--unwatch', '--session', 'mb-3')
-        self.assertEqual(json.loads(path.read_text()), [])
-        self.assertFalse([c for c, _ in self.calls if c[0] == 'hypertask'])
-
-    def test_watch_refuses_missing_empty_or_personal_token(self):
-        for content in (None, '', 'personal-token'):
-            if content is None:
-                self.token.unlink()
-            else:
-                self.token.write_text(content)
-            with contextlib.redirect_stderr(io.StringIO()):
-                self.assertEqual(self.watch(), 2)
-        self.assertFalse((self.state.parent / 'watches.json').exists())
-        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-            b.main(['--watch', '--board', '14063'])
-
-    def test_watch_wakes_idle_owner_for_doing_without_workers(self):
-        self.watch()
-        self.tasks = [task('MBD-1', 'Doing'), task('MBD-2', 'In Progress'), task('MBD-3', 'Done')]
-        self.main('--apply', '--boards', '13556')
-        self.assertEqual(self.sent(), [[self.bin, 'sessions', 'send', 'mb-3',
-                                        'Board update. board 14063 doing_no_workers: MBD-1, MBD-2. '
-                                        '0 live workers. Drain the board.']])
-        hypertask = next(kwargs for command, kwargs in self.calls if command[0] == 'hypertask')
-        self.assertEqual(hypertask['env']['HYPERTASKS_JWT_TOKEN'], agent_token())
-        self.assertEqual(hypertask['env']['HT_TOKEN'], agent_token())
-        self.calls.clear()
-        self.units = 'vstack-worker-MBD-1-17.service loaded active running x\n'
-        self.tasks = [task('MBD-1', 'Doing'), task('MBD-4', 'Doing')]
-        self.main('--apply', '--boards', '13556')
-        self.assertEqual(self.sent(), [])
-
-    def test_watch_wakes_for_todo_only_when_capacity_is_open(self):
-        self.watch('--worker-pattern', 'postbox-worker')
-        self.tasks = [task('MBD-1')]
-        self.launch = 1
-        self.main('--apply', '--boards', '13556')
-        self.assertEqual(self.sent(), [])
-        self.launch = 0
-        self.pgrep = '10\n'
-        self.main('--apply', '--boards', '13556')
-        self.assertEqual(self.sent(), [])
-        self.pgrep = '2\n'
-        self.main('--apply', '--boards', '13556')
-        self.assertEqual(len(self.sent()), 1)
-        self.assertIn('todo_idle: MBD-1', self.sent()[0][-1])
-        self.assertIn(['pgrep', '-fc', '--', 'postbox-worker'], [c for c, _ in self.calls])
-
-    def test_watch_skips_working_or_missing_session_without_reading_board(self):
-        self.watch(session='mb-2')
-        self.watch(session='mb-9')
-        self.tasks = [task('MBD-1', 'Doing')]
-        self.main('--apply', '--boards', '13556')
-        self.assertEqual(self.sent(), [])
-        self.assertFalse([c for c, _ in self.calls if c[0] == 'hypertask'])
-        self.assertIn('session is working', self.output.getvalue())
-        self.assertIn('session missing', self.output.getvalue())
-
-    def test_watch_filters_labels_assignees_waits_and_blockers(self):
-        tasks = [task('MBD-1', 'Doing', labels=['Postbox']),
-                 task('MBD-2', 'Doing', assignees=['Postbox']),
-                 task('MBD-3', 'Doing', labels=['Postbox', 'Android']),
-                 task('MBD-4', 'Doing', labels=['Postbox'], waitingOnUserId=6),
-                 task('MBD-5', 'Doing', labels=['Postbox'], blockerCommentId=10),
-                 task('MBD-6', 'Doing', labels=['Other']),
-                 task('MBD-7', 'Not now', labels=['Postbox']),
-                 task('MBD-8', 'Archive', labels=['Postbox'])]
-        kept = b.watch_tickets(tasks, {'labels': ['postbox'], 'exclude_labels': ['ANDROID']})
-        self.assertEqual([t['ticketNumber'] for t in kept], ['MBD-1', 'MBD-2'])
-        kept = b.watch_tickets(tasks, {'labels': [], 'exclude_labels': []})
-        self.assertEqual([t['ticketNumber'] for t in kept], ['MBD-1', 'MBD-2', 'MBD-3', 'MBD-6'])
-        self.assertEqual(b.watch_reasons(kept, 0, lambda: False), {
-            'doing_no_workers': ['MBD-1', 'MBD-2', 'MBD-3', 'MBD-6']})
-        self.assertEqual(b.watch_reasons(kept, 1, lambda: True), {})
-
-    def test_watch_cooldown_dedupes_until_tickets_change(self):
-        self.watch('--cooldown-minutes', '15')
-        self.tasks = [task('MBD-1', 'Doing')]
-        with patch.object(b.time, 'time', return_value=1000):
-            self.main('--apply', '--boards', '13556')
-            self.main('--apply', '--boards', '13556')
-        self.assertEqual(len(self.sent()), 1)
-        self.tasks.append(task('MBD-2', 'Doing'))
-        with patch.object(b.time, 'time', return_value=1100):
-            self.main('--apply', '--boards', '13556')
-            self.main('--apply', '--boards', '13556')
-        self.assertEqual(len(self.sent()), 2)
-        with patch.object(b.time, 'time', return_value=1100 + 15 * 60):
-            self.main('--apply', '--boards', '13556')
-        self.assertEqual(len(self.sent()), 3)
-        self.assertFalse(b.wake_due({'last_reason_sig': '{}', 'last_wake_at': 0}, {}, 60, 15))
-        self.calls.clear()
-        self.main('--boards', '13556')
-        self.assertIn('WOULD WAKE watch board 14063', self.output.getvalue())
-        self.assertEqual(self.sent(), [])
-
-    def test_broken_watch_does_not_block_others(self):
-        path = self.state.parent / 'watches.json'
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text('not json')
-        self.assertEqual(self.main('--apply', '--boards', '13556'), 0)
-        self.assertIn('SKIP watches', self.output.getvalue())
-        path.write_text(json.dumps([{'board': 1}, {'board': 2, 'session': 'mb-3', 'token_file': '/nope'},
-                                    {'board': 14063, 'session': 'mb-3', 'token_file': str(self.token)}]))
-        self.tasks = [task('MBD-1', 'Doing')]
-        self.assertEqual(self.main('--apply', '--boards', '13556'), 0)
-        self.assertEqual(len(self.sent()), 1)
-        self.assertEqual(self.sent()[0][3], 'mb-3')
 
 
 if __name__ == '__main__':

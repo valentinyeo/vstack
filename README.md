@@ -86,23 +86,28 @@ State is atomically saved in `~/.local/state/board-reconcile/state.json` before
 delivery, so unchanged edges are not retried, even after failed delivery. Dry runs
 never consume wake edges.
 
-Any other board or view registers its owner once:
+## Self-wake loops
+
+pstack owns loops (`poteto-mode/playbooks/autonomous-run.md`): each session defines
+its own exit condition and wakes itself. vstack ships one thin primitive for
+Antigravity chats, which must not hold built-in timers open:
 
 ```sh
-board-reconcile --watch --board 14063 --session <multibot-session-id> \
-  --token-file ~/.config/hypertask-agents/credentials/sessions/<slug>-agent-token \
-  [--label <name>] [--exclude-label <name>] [--worker-pattern <regex>] [--cooldown-minutes 15]
-board-reconcile --list-watches
-board-reconcile --unwatch --session <id> [--board <id>]
+agent-loop start --name pr-412 --session <multibot-session-id> --every 5m \
+  --check 'gh pr view 412 --json state -q .state | grep -qx MERGED' \
+  --prompt 'PR 412 merged. Continue the run.' [--once] [--cooldown 900]
+agent-loop list
+agent-loop stop --name pr-412
 ```
 
-Watches live in `~/.local/state/board-reconcile/watches.json`. Each tick, an idle
-owner is woken when its open, unblocked tickets not waiting on Valentin sit in
-Doing with zero live workers, or wait in Todo while `vps-state --can-launch worker`
-allows a start and fewer than ten workers run. Live workers are active
-`vstack-worker-<PREFIX>-*` units for the board's ticket prefix plus processes
-matching `--worker-pattern`. Labels and exclusions also match assignee names. The
-same tickets wake again only after the cooldown. Never install per-session timers.
+Each loop owns `~/.local/state/agent-loop/<name>.json` and its own
+`agent-loop-<name>.timer`/`.service` user units; nothing is shared between loops.
+Every tick skips quietly unless the Multibot chat is idle, then runs `--check`
+(60 s limit). A non-zero exit costs no tokens and sends nothing. Exit 0 sends the
+prompt plus the first 600 characters of the check's output with
+`multibotd sessions send`. `--once` removes the loop after its first wake; otherwise
+stop it once the exit condition is met. `start --no-enable` and `stop --no-systemctl`
+only touch files.
 
 ## Checks
 

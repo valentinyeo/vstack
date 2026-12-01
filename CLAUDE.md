@@ -35,11 +35,13 @@ Hypertask board: 13556, label: Vstack Maintainer
 - Board sync runs once per host via `board-reconcile.timer` every three minutes,
   not from per-chat loops. `board-reconcile` defaults to dry-run; `--apply`
   requests at most ten moves per board and wakes only new actionable edges.
-  Every other board or view owner registers once with `board-reconcile --watch`;
-  never install per-session board timers.
+  It wakes idle Multibot chats and never interrupts a working one.
+- pstack owns loops: each session owns its exit condition and self-wake loop
+  (pstack `poteto-mode/playbooks/autonomous-run.md`). On Antigravity, arm it with
+  `agent-loop start`; never add a centralized watch registry to vstack.
 - `vps-tidy.timer` runs `host-tidy --apply` at 03:00 daily. It keeps git worktrees,
   runtime directories and active files. Docker cleanup is opt-in, not scheduled.
-- `install` links both commands and writes their user units; scratch installs
+- `install` links both host commands plus `agent-loop` and writes the host user units; scratch installs
   pass `--no-enable`. See README for tokens, state and chat-target resolution.
 
 ## Rule table
@@ -54,7 +56,8 @@ Hypertask board: 13556, label: Vstack Maintainer
 | Installed hook paths resolve; retired hooks are unregistered | `scripts/check-hook-paths`, `tests/test_hook_paths.py`, `tests/install.sh` |
 | Installation never rewires chats from a worktree | `install`, `tests/test_install_guard.py` |
 | Skills have frontmatter and working references | `scripts/skill-validate.py`, `tests/test_skill_validate.py` |
-| Board owners register in the shared `board-reconcile --watch` loop, never per-session timers; idle Multibot owners wake, working ones are not interrupted | `scripts/board-reconcile`, `tests/test_board_reconcile.py`, `tests/test_valentin_mode_harnesses.py` |
+| board-reconcile wakes idle Multibot chats, never working ones | `scripts/board-reconcile`, `tests/test_board_reconcile.py` |
+| pstack owns loops and workflows; vstack ships thin primitives (`agent-loop`), never centralized watch registries | `tests/test_pstack_first.py`, `tests/test_agent_loop.py`, `tests/test_valentin_mode_harnesses.py` |
 | Shipping lane and five local readiness prerequisites | `skills/ship-ready/ship-ready-check`, `tests/test_ship_ready.py` |
 | Protected-lane verification uses another model family | `scripts/pick-verifier-model`, `scripts/run-verifier` |
 

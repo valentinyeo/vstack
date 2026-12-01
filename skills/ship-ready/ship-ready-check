@@ -190,13 +190,10 @@ def board_login(home, env):
         return False
 
 
-def board_watches(home):
-    """Owners registered in the shared board-reconcile watch loop. A hint, never a failure."""
-    try:
-        watches = json.loads(read(home / '.local/state/board-reconcile/watches.json'))
-    except ValueError:
-        return 0
-    return len(watches) if isinstance(watches, list) else 0
+def pstack_hook_off(home):
+    """Antigravity keeps pstack's SessionStart hook unless its model sheet turns it off."""
+    sheet = read(home / '.gemini/config/pstack-models.md')
+    return bool(re.search(r'^\s*session hook:\s*off\s*$', sheet, re.I | re.M))
 
 
 def check(repo, home, env):
@@ -231,21 +228,22 @@ def check(repo, home, env):
     add('verify', verify, 'Verification check found' if verify else 'No verification check found',
         'Add a verify skill or a real launch/smoke/test check in GitHub-hosted CI.')
     login = board_login(home, env)
-    watch = '' if board_watches(home) else '; no board-reconcile --watch registered on this host'
-    add('board-login', login, ('Own board login found' if login else 'Own board login missing or empty') + watch,
-        'Get your own agent login via /hypertask references/identity.md, never Valentin\'s login. '
-        'Board owners then register once: board-reconcile --watch --board <id> --session <id> --token-file <path>.')
+    add('board-login', login, 'Own board login found' if login else 'Own board login missing or empty',
+        'Get your own agent login via /hypertask references/identity.md, never Valentin\'s login.')
     version = read(home / '.local/state/vstack/skills/valentin-mode/VERSION')
     count = re.search(r'^count=(\d+)\s*$', version, re.M)
     latest = re.search(r'^latest=(\d+)\s*$', version, re.M)
     current = bool(count and latest and int(count[1]) > 0 and int(count[1]) >= int(latest[1]))
-    missing = [name for name in ('plan-pick', 'vps-state')
+    missing = [name for name in ('plan-pick', 'vps-state', 'agent-loop')
                if not ((home / '.local/bin' / name).is_file() and os.access(home / '.local/bin' / name, os.X_OK))
                and not shutil.which(name, path=env.get('PATH', ''))]
-    add('valentin-mode-workers', current and not missing,
+    hook_off = pstack_hook_off(home)
+    add('valentin-mode-workers', current and not missing and not hook_off,
         ('valentin-mode version current' if current else 'valentin-mode VERSION missing or stale')
-        + ('; missing executable ' + ', '.join(missing) if missing else '; worker tools executable'),
-        'Run ~/.local/share/vstack/install and confirm plan-pick and vps-state are executable.')
+        + ('; missing executable ' + ', '.join(missing) if missing else '; worker tools executable')
+        + ('; ~/.gemini/config/pstack-models.md sets session hook: off' if hook_off else ''),
+        'Run ~/.local/share/vstack/install and confirm plan-pick, vps-state and agent-loop are executable. '
+        'Set session hook: on in ~/.gemini/config/pstack-models.md so Antigravity keeps pstack\'s SessionStart hook.')
     return dict(ok=all(row['ok'] for row in checks), lane=lane, checks=checks)
 
 
@@ -265,7 +263,7 @@ def self_test():
         for path, content in fixtures.items():
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content)
-        for name in ('plan-pick', 'vps-state'):
+        for name in ('plan-pick', 'vps-state', 'agent-loop'):
             path = home / '.local/bin' / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text('#!/bin/sh\nexit 0\n')
