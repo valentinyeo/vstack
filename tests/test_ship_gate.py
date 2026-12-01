@@ -30,9 +30,9 @@ class ShipGate(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return result
 
-    def repo(self, files, upstream=False):
+    def repo(self, files, upstream=False, name='repo'):
         """A repo with a base commit, then one commit of the given files."""
-        repo = self.base / 'repo'
+        repo = self.base / name
         repo.mkdir()
         (repo / 'app.py').write_text('base\n')
         self.git(repo, 'init', '-q', '-b', 'main')
@@ -91,6 +91,56 @@ class ShipGate(unittest.TestCase):
                                '--repo', str(repo), '--home', str(self.home), '--json'],
                               capture_output=True, text=True, timeout=60)
         return {row['id']: row['ok'] for row in json.loads(done.stdout)['checks']}
+
+    def ready_repo(self, name='ready'):
+        """A clone whose lane, ci-release and verify checks are green."""
+        repo = self.repo({
+            'app.py': 'feature\n',
+            '.ship-lane': 'fast\n',
+            '.github/workflows/release.yml':
+                'on: push\njobs:\n  release:\n    runs-on: ubuntu-latest\n'
+                '    timeout-minutes: 10\n    steps:\n      - run: smoke && release\n',
+            '.claude/skills/verify/SKILL.md':
+                '---\nname: verify\ndescription: Drive the app.\n---\n' + 'run the app\n' * 10,
+        }, name=name)
+        checks = self.readiness(repo)
+        self.assertEqual([key for key in ('lane', 'ci-release', 'verify') if not checks[key]], [])
+        return repo
+
+    def test_cd_into_ready_clone_ships_from_an_unready_checkout(self):
+        unready = self.repo({'app.py': 'feature\n'}, name='unready')
+        ready = self.ready_repo()
+        for command in (f'cd {ready} && git push',
+                        f'cd {ready} && gh pr create --fill',
+                        f"bash -lc 'cd {ready} && git push'",
+                        f'cd {self.base} && git -C ready push'):
+            with self.subTest(command=command):
+                self.assert_allowed(command, cwd=unready)
+
+    def test_cd_into_unready_clone_blocks_from_a_ready_checkout(self):
+        ready = self.ready_repo()
+        unready = self.repo({'app.py': 'feature\n'}, name='unready')
+        for command in (f'cd {unready} && git push',
+                        f'cd {unready} && gh pr create --fill',
+                        f"bash -lc 'cd {unready} && git push'",
+                        f'cd {self.base} && git -C unready push'):
+            with self.subTest(command=command):
+                self.assert_blocked(command, cwd=ready)
+
+    def test_worktree_adding_setup_files_ships_from_an_unready_checkout(self):
+        unready = self.repo({'app.py': 'feature\n'}, name='unready')
+        worktree = self.base / 'setup-wt'
+        self.git(unready, 'worktree', 'add', '-q', '-b', 'setup', str(worktree))
+        (worktree / '.ship-lane').write_text('fast\n')
+        self.git(worktree, 'add', '-A')
+        self.git(worktree, 'commit', '-qm', 'lane')
+        self.assert_allowed(f'cd {worktree} && git push', cwd=unready)
+        self.assert_allowed(f'cd {self.base} && git -C setup-wt push', cwd=unready)
+        (worktree / 'extra.py').write_text('work\n')
+        self.git(worktree, 'add', '-A')
+        self.git(worktree, 'commit', '-qm', 'real work')
+        self.assert_blocked(f'cd {worktree} && git push', cwd=unready,
+                            ids=('ci-release', 'verify'))
 
     def test_push_and_pr_blocked_while_setup_is_red(self):
         repo = self.repo({'app.py': 'feature\n'})

@@ -293,24 +293,64 @@ def git_prefix(rest):
     return target, rest
 
 
-def ship_target(command, depth=0):
-    """Return the -C directory of a git push or gh pr create, None without one, False when not shipping."""
+def cd_path(rest):
+    """Where a cd or pushd lands, '' for a path this guard cannot trust, None for no path."""
+    words = [word for word in rest if word not in ('-L', '-P', '--')]
+    if not words or words[0] == '-':
+        return None
+    path = words[0]
+    if path.startswith('$') or '`' in path or '(' in path:
+        return ''
+    return path
+
+
+def resolved(path, current_dir):
+    """Turn a path absolute against the active directory, '' when only a shell could."""
+    if path.startswith('$') or '`' in path:
+        return ''
+    if path == '~' or path.startswith('~/'):
+        return os.path.expanduser(path)
+    if os.path.isabs(path):
+        return os.path.normpath(path)
+    if not current_dir:
+        return ''
+    return os.path.normpath(os.path.join(current_dir, path))
+
+
+def ship_target(command, cwd=None, depth=0):
+    """Directory a git push or gh pr create targets, None for cwd, False when not shipping.
+
+    A preceding cd (or pushd) moves the target, so `cd <ready clone> && git push`
+    checks that clone instead of the checkout the chat started in.
+    """
     if depth > 4:
         return False
+    current_dir = str(cwd) if isinstance(cwd, (str, os.PathLike)) and str(cwd).strip() else None
     for args in groups(command):
         name, rest = Path(args[0]).name, args[1:]
+        if name in ('cd', 'pushd', 'popd'):
+            if name == 'popd':
+                current_dir = None
+                continue
+            path = cd_path(rest)
+            if path is not None:
+                current_dir = resolved(path, current_dir) or None
+            continue
         if name in ('sh', 'bash', 'zsh'):
             for i, arg in enumerate(rest[:-1]):
                 if arg.startswith('-') and not arg.startswith('--') and 'c' in arg:
-                    found = ship_target(rest[i + 1], depth + 1)
+                    found = ship_target(rest[i + 1], current_dir, depth + 1)
                     if found is not False:
                         return found
+            continue
         if name == 'git':
             target, rest = git_prefix(rest)
             if rest and rest[0] == 'push':
-                return target
+                if target:
+                    return resolved(target, current_dir) or None
+                return current_dir
         if name == 'gh' and len(rest) > 1 and rest[:2] == ['pr', 'create']:
-            return None
+            return current_dir
     return False
 
 
@@ -328,15 +368,22 @@ def readiness(repo):
 
 
 def changed_files(repo):
-    """Files shipped by the current branch, or fewer when no base resolves."""
-    for base in ('@{u}', 'origin/main', 'HEAD~1'):
+    """Files shipped by the current branch, or none when no base resolves.
+
+    A fresh worktree branch has no upstream and no origin/main yet, so the branch
+    name and the previous commit stand in for the base; an empty diff falls through
+    to the next base instead of stopping the search.
+    """
+    for base in ('@{u}', 'origin/main', 'main', 'HEAD~1'):
         try:
             done = subprocess.run(['git', '-C', str(repo), 'diff', '--name-only', base + '..HEAD'],
                                   capture_output=True, text=True, timeout=2)
         except (OSError, subprocess.SubprocessError):
             return []
         if done.returncode == 0:
-            return [line.strip() for line in done.stdout.splitlines() if line.strip()]
+            files = [line.strip() for line in done.stdout.splitlines() if line.strip()]
+            if files:
+                return files
     return []
 
 
@@ -348,7 +395,7 @@ def setup_only(files):
 
 def ship_block(command, cwd=None):
     """Return the ship-readiness message when this command must wait, else None."""
-    target = ship_target(command)
+    target = ship_target(command, cwd)
     if target is False:
         return None
     try:
@@ -412,6 +459,70 @@ def ship_self_test(temp):
     git(repo, 'commit', '-qm', 'ready')
     # Green lane, ci-release and verify pass even though this home has no board login.
     assert ship_block('git push', repo) is None, 'ready repo without board login'
+
+
+def ship_cd_self_test(temp):
+    """A cd before git push or gh pr create moves which repo the gate checks (VSTA-392)."""
+    base = Path(temp)
+
+    def feature_repo(name):
+        repo = base / name
+        repo.mkdir()
+        (repo / 'app.py').write_text('base\n')
+        git(repo, 'init', '-q', '-b', 'main')
+        git(repo, 'add', '-A')
+        git(repo, 'commit', '-qm', 'base')
+        (repo / 'app.py').write_text('feature\n')
+        git(repo, 'commit', '-qam', 'feature')
+        return repo
+
+    unready = feature_repo('unready')
+    ready = feature_repo('ready')
+    (ready / '.ship-lane').write_text('fast\n')
+    workflow = ready / '.github/workflows/release.yml'
+    workflow.parent.mkdir(parents=True)
+    workflow.write_text(
+        'on: push\njobs:\n  release:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n'
+        '    steps:\n      - run: smoke && release\n')
+    skill = ready / '.claude/skills/verify/SKILL.md'
+    skill.parent.mkdir(parents=True)
+    skill.write_text('---\nname: verify\ndescription: Drive the app.\n---\n' + 'run the app\n' * 10)
+    git(ready, 'add', '-A')
+    git(ready, 'commit', '-qm', 'ready')
+    checks = {row['id']: row['ok'] for row in readiness(ready)['checks']}
+    assert all(checks[row] for row in GATED), 'the ready clone is green, not setup-only'
+    assert ship_block('git push', unready), 'the unready clone still blocks on its own'
+    for command in (f'cd {ready} && git push', f'cd {ready} && pushd . && git push',
+                    f'cd {ready} && gh pr create --fill',
+                    f"bash -lc 'cd {ready} && git push'",
+                    f'cd {base} && git -C ready push',
+                    f'cd {base} && git -C ./ready push',
+                    f'cd {unready} && cd ../ready && git push',
+                    f'cd {ready}'):
+        assert ship_block(command, unready) is None, command
+    for command in (f'cd {unready} && git push', f'cd {unready} && gh pr create --fill',
+                    f"bash -lc 'cd {unready} && git push'",
+                    f'cd {base} && git -C unready push'):
+        found = ship_block(command, ready)
+        assert found and 'lane' in found, command
+    # A cd into an unexpanded variable is unknown, so the gate falls back to cwd.
+    for command in ('cd $WT && git push', 'cd - && git push', 'pushd "$WT" && git push'):
+        found = ship_block(command, unready)
+        assert found and 'lane' in found, command
+    # A fresh worktree whose own commit is the setup fix may ship from an unready
+    # checkout, and a worktree commit with real work in it still waits.
+    worktree = base / 'setup-wt'
+    git(unready, 'worktree', 'add', '-q', '-b', 'setup', str(worktree))
+    (worktree / '.ship-lane').write_text('fast\n')
+    git(worktree, 'add', '-A')
+    git(worktree, 'commit', '-qm', 'lane')
+    for command in (f'cd {worktree} && git push', f"bash -lc 'cd {worktree} && git push'",
+                    f'cd {base} && git -C setup-wt push'):
+        assert ship_block(command, unready) is None, command
+    (worktree / 'extra.py').write_text('work\n')
+    git(worktree, 'add', '-A')
+    git(worktree, 'commit', '-qm', 'real work')
+    assert ship_block(f'cd {worktree} && git push', unready), 'worktree with real work waits'
 
 
 def quota_self_test(temp):
@@ -501,6 +612,8 @@ def main():
             os.environ['HOME'] = str(Path(temp) / 'home')
             os.environ.pop('HYPERTASKS_JWT_TOKEN', None)
             ship_self_test(temp)
+            with tempfile.TemporaryDirectory(dir=temp, prefix='ship-cd-') as cd_temp:
+                ship_cd_self_test(cd_temp)
         if saved is not None:
             os.environ['HOME'] = saved
         with tempfile.TemporaryDirectory(prefix='quota-guard-') as temp:
