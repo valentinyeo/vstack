@@ -190,6 +190,15 @@ def board_login(home, env):
         return False
 
 
+def board_watches(home):
+    """Owners registered in the shared board-reconcile watch loop. A hint, never a failure."""
+    try:
+        watches = json.loads(read(home / '.local/state/board-reconcile/watches.json'))
+    except ValueError:
+        return 0
+    return len(watches) if isinstance(watches, list) else 0
+
+
 def check(repo, home, env):
     checks = []
 
@@ -222,8 +231,10 @@ def check(repo, home, env):
     add('verify', verify, 'Verification check found' if verify else 'No verification check found',
         'Add a verify skill or a real launch/smoke/test check in GitHub-hosted CI.')
     login = board_login(home, env)
-    add('board-login', login, 'Own board login found' if login else 'Own board login missing or empty',
-        'Get your own agent login via /hypertask references/identity.md, never Valentin\'s login.')
+    watch = '' if board_watches(home) else '; no board-reconcile --watch registered on this host'
+    add('board-login', login, ('Own board login found' if login else 'Own board login missing or empty') + watch,
+        'Get your own agent login via /hypertask references/identity.md, never Valentin\'s login. '
+        'Board owners then register once: board-reconcile --watch --board <id> --session <id> --token-file <path>.')
     version = read(home / '.local/state/vstack/skills/valentin-mode/VERSION')
     count = re.search(r'^count=(\d+)\s*$', version, re.M)
     latest = re.search(r'^latest=(\d+)\s*$', version, re.M)

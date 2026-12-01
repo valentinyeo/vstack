@@ -74,15 +74,35 @@ board 15 defaults to `ht-product-lead-agent-token` in that folder. Override with
 `--token-file`, `HT_BOARD_<id>_TOKEN_FILE`, or `HT_TOKEN`, in that order. Missing or
 non-agent tokens skip the board. The existing board-15 membership guard remains.
 
-Wakeups go through `mp-send` only for new Todo, answered-wait or idle-red PR
-edges. Each chat may hold five Doing/Checks/AI Review cards across the boards
-read in the pass before non-urgent Todo wakes stop; urgent Todo, answers and
-idle-red PRs bypass that cap. Targets come from Multibot's `chat-names.json` and
-`agent-host/*.config.json`. Supported
-providers are claude, codex, pi, hax and cursor. Missing targets and delivery
-failures are logged without blocking other chats. State is atomically saved in
-`~/.local/state/board-reconcile/state.json` before delivery, so unchanged edges
-are not retried, even after failed delivery. Dry runs never consume wake edges.
+Wakes fire only for new Todo, answered-wait or idle-red PR edges. Each chat may
+hold five Doing/Checks/AI Review cards across the boards read in the pass before
+non-urgent Todo wakes stop; urgent Todo, answers and idle-red PRs bypass that cap.
+A live Multibot chat (`multibotd sessions list`, any provider but Shell) is woken
+with `multibotd sessions send`, and wins over a legacy Multiprompt tab of the same
+name (`chat-names.json` plus `agent-host/*.config.json`, woken with `mp-send`).
+A working Multibot chat is never interrupted: its edge stays open until it is idle.
+Missing targets and delivery failures are logged without blocking other chats.
+State is atomically saved in `~/.local/state/board-reconcile/state.json` before
+delivery, so unchanged edges are not retried, even after failed delivery. Dry runs
+never consume wake edges.
+
+Any other board or view registers its owner once:
+
+```sh
+board-reconcile --watch --board 14063 --session <multibot-session-id> \
+  --token-file ~/.config/hypertask-agents/credentials/sessions/<slug>-agent-token \
+  [--label <name>] [--exclude-label <name>] [--worker-pattern <regex>] [--cooldown-minutes 15]
+board-reconcile --list-watches
+board-reconcile --unwatch --session <id> [--board <id>]
+```
+
+Watches live in `~/.local/state/board-reconcile/watches.json`. Each tick, an idle
+owner is woken when its open, unblocked tickets not waiting on Valentin sit in
+Doing with zero live workers, or wait in Todo while `vps-state --can-launch worker`
+allows a start and fewer than ten workers run. Live workers are active
+`vstack-worker-<PREFIX>-*` units for the board's ticket prefix plus processes
+matching `--worker-pattern`. Labels and exclusions also match assignee names. The
+same tickets wake again only after the cooldown. Never install per-session timers.
 
 ## Checks
 

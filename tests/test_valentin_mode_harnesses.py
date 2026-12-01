@@ -82,6 +82,8 @@ class ValentinModeHarnesses(unittest.TestCase):
                     'Never leave built-in background tasks or timers open across turns',
                     'Only the owner chat has a Hypertask board identity',
                     'subworkers have no board identity',
+                    'board-reconcile --watch --board <id> --session <id> --token-file <path>',
+                    'Never install bespoke per-session cron timers or in-chat timers',
                 ):
                     self.assertIn(rule, body)
                 frontmatter = text.split('---', 2)[1]

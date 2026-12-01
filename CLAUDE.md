@@ -35,6 +35,8 @@ Hypertask board: 13556, label: Vstack Maintainer
 - Board sync runs once per host via `board-reconcile.timer` every three minutes,
   not from per-chat loops. `board-reconcile` defaults to dry-run; `--apply`
   requests at most ten moves per board and wakes only new actionable edges.
+  Every other board or view owner registers once with `board-reconcile --watch`;
+  never install per-session board timers.
 - `vps-tidy.timer` runs `host-tidy --apply` at 03:00 daily. It keeps git worktrees,
   runtime directories and active files. Docker cleanup is opt-in, not scheduled.
 - `install` links both commands and writes their user units; scratch installs
@@ -52,6 +54,7 @@ Hypertask board: 13556, label: Vstack Maintainer
 | Installed hook paths resolve; retired hooks are unregistered | `scripts/check-hook-paths`, `tests/test_hook_paths.py`, `tests/install.sh` |
 | Installation never rewires chats from a worktree | `install`, `tests/test_install_guard.py` |
 | Skills have frontmatter and working references | `scripts/skill-validate.py`, `tests/test_skill_validate.py` |
+| Board owners register in the shared `board-reconcile --watch` loop, never per-session timers; idle Multibot owners wake, working ones are not interrupted | `scripts/board-reconcile`, `tests/test_board_reconcile.py`, `tests/test_valentin_mode_harnesses.py` |
 | Shipping lane and five local readiness prerequisites | `skills/ship-ready/ship-ready-check`, `tests/test_ship_ready.py` |
 | Protected-lane verification uses another model family | `scripts/pick-verifier-model`, `scripts/run-verifier` |
 
