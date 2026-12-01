@@ -143,8 +143,19 @@ def skip(task):
     return any(open_blocker(row) for row in task.get('blockingTasks') or ())
 
 
+def hypertask_binary():
+    configured = os.environ.get('HYPERTASK_BIN')
+    if configured:
+        return configured
+    found = shutil.which('hypertask')
+    if found:
+        return found
+    local = Path.home() / '.local/bin/hypertask'
+    return str(local) if os.access(local, os.X_OK) else 'hypertask'
+
+
 def run_cli(argv, token):
-    binary = os.environ.get('HYPERTASK_BIN') or shutil.which('hypertask') or 'hypertask'
+    binary = hypertask_binary()
     env = dict(os.environ, HYPERTASKS_JWT_TOKEN=token)
     try:
         result = subprocess.run([binary, *argv], capture_output=True, text=True,
