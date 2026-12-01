@@ -856,6 +856,18 @@ class TestStreamingManyRepos(unittest.TestCase):
         proc.wait(timeout=120)
 
 
+class TestFileSize(unittest.TestCase):
+    """pstack's 1,000-line limit: the script stays split into focused modules."""
+
+    def test_every_source_file_is_under_1000_lines(self):
+        folder = TIDY.parent
+        sources = [TIDY] + sorted(folder.glob("*.py"))
+        self.assertGreaterEqual(len(sources), 5, sources)
+        for path in sources:
+            lines = len(path.read_text().splitlines())
+            self.assertLess(lines, 1000, "%s has %d lines" % (path.name, lines))
+
+
 class TestVerifySkill(unittest.TestCase):
     """The proof skill drives its own sandbox and grades itself."""
 
