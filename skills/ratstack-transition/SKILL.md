@@ -87,8 +87,8 @@ Rules behind the table:
 - Start from the template, never edit the old app in place.
 - **Repo choice.** New repo from the template when hosting changes (Pages to Workers) or the layout differs a lot: `gh repo create <owner>/<app>-rs --template joelhooks/rat-stack --private`. Otherwise a rat/ folder in the same repo. State the choice and the reason on the parent ticket.
 - **Pages to Workers is part of the move.** Rat Stack deploys Workers. A Pages app (any PAGES marker) gets the Rat Stack `Website` Worker (apps/web), which serves static files and server rendering. The Pages project stays untouched until the delete slice.
-- Cut Rat Stack's demo parts the app does not need with `keep-or-cut`. Keep the fence, apps/infra, apps/web, packages/capability, packages/core and the cartridges the map uses.
-- Keep the fence whole: pins, tsconfig.base.json, oxlint.config.ts, oxfmt.config.ts, lefthook.yml, the anti-slop rules, .github/workflows/ci.yml. Never loosen a rule to make old code pass.
+- Cut Rat Stack's demo parts aggressively in Slice 1 with `keep-or-cut` before porting any feature: delete every unused demo, motion, sandbox, MCP, and XState module not in the inventory. Keep only the fence, apps/infra, apps/web, packages/capability, packages/core and the cartridges the map uses.
+- Keep the fence whole: pins, tsconfig.base.json, oxlint.config.ts, oxfmt.config.ts, lefthook.yml, the anti-slop rules, .github/workflows/ci.yml. Never loosen a rule to make old code pass. Fast local formatting and linting (`oxfmt`, `oxlint`, `pnpm format`, `pnpm lint`) are allowed before pushing to avoid CI ping-pong; builds, typechecks and tests stay on GitHub Actions only.
 - **CI.** Rat Stack's ci.yml replaces the app's own build and test workflows. Keep security scans (gitleaks, secret scans) with a written reason, on GitHub-hosted runners. Everything else goes. Self-hosted runners are forbidden. Tests and builds run in GitHub Actions only.
 - Port slice by slice. The old app keeps serving until the new one matches it.
 - Data stays put. Alchemy adopts the live D1, KV and R2 resources (see `learn-alchemy`). No copy, no delete.
@@ -104,7 +104,7 @@ Rules behind the table:
 **Parent.** "Move <app> to Rat Stack". Description: the pinned commit, the package comparison, the repo choice with its reason, the full map table, the slice list with links.
 
 **Slices, in this order:**
-1. Scaffold: template, cut unused parts, fence green in GitHub CI. Measure the built Worker size.
+1. Scaffold: template, run aggressive `keep-or-cut` to strip every unused demo, motion, sandbox, MCP and XState module before porting features, and get the fence green in GitHub CI. Measure the built Worker size.
 2. Project law and agent files. Rat Stack's child-project checklist: rename the `@rat-stack` scope, `pnpm sources:fetch`, `pnpm git-snapshot`, .shitrat/public-allow.json, Alchemy profile. Then replace the Project law, Architecture and Boundaries sections of AGENTS.md, write VISION.md, port the app's agent files and skills.
 3. apps/infra: adopt every live resource and secret name. Plan only, no deploy.
 4. Database: schema port and migration baseline.
