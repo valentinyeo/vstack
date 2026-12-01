@@ -1,24 +1,12 @@
-"""Finish before starting (VSTA-206): an agent at 5 open tickets starts no new work.
-
-Valentin's rule, 2026-11-24. Each agent owns at most 5 open tickets at a time, one
-worker each, and starts a new ticket only after one ships. So while the agent's label
-carries 5 cards in Doing, Checks or AI Review, `lease ... run` refuses a non-urgent
-Todo start with exit 75, and drain-check fails `over cap` instead of asking the chat
-to start more.
-"""
+"""Standalone label caps and review-debt policy (VSTA-206, VSTA-271)."""
 import contextlib
 from datetime import datetime, timezone
 import importlib.machinery
 import importlib.util
 import io
-import json
-import os
 from pathlib import Path
-import socket
 import sys
-import tempfile
 import unittest
-from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILL = ROOT / 'skills/hypertask-work'
@@ -39,7 +27,6 @@ def load(name, path):
 
 
 wip = load('fleet_labels_test', SKILL / 'labels.py')
-lease = load('fleet_lease_cap', ROOT / 'skills/hypertask-work/lease')
 
 
 def iso(seconds):
@@ -56,11 +43,6 @@ def open_card(index, column='Checks', label=LABEL):
 
 def open_cards(cards, column='Checks', label=LABEL):
     return [open_card(index, column, label) for index in range(cards)]
-
-
-def open_rows(cards, column='Checks', label=LABEL):
-    """Those cards as drain-check fixture rows."""
-    return [{'task': task, 'comments': []} for task in open_cards(cards, column, label)]
 
 
 DEBT_BOARD = 13734
@@ -86,12 +68,6 @@ def card(key, section='Todo', priority=None, age=3 * 3600, labels=None):
     if priority is not None:
         task['priority'] = priority
     return {'task': task, 'comments': []}
-
-
-URGENT = {'id': 'p1', 'priority_index': 1, 'Priority_Value': 'Urgent'}
-MEDIUM = {'id': 'p3', 'priority_index': 3, 'Priority_Value': 'Medium'}
-HELD = ('label Board Drain Loop has 5 open tickets in Doing+Checks+AI Review (cap 5); '
-        'ship one first')
 
 
 class CapRuleTest(unittest.TestCase):
@@ -164,147 +140,6 @@ class CapRuleTest(unittest.TestCase):
         self.assertIn('cap not enforced', said.getvalue())
 
 
-class LeaseRefusalTest(unittest.TestCase):
-    """The lease refuses the start, and only the start it should refuse."""
-
-    def setUp(self):
-        wip._warned.clear()
-
-    def run_lease(self, task, cards, read_error=None, own=LABEL):
-        """Run one `lease run` against these card facts, with the child stubbed."""
-        popping = patch.object(lease.subprocess, 'Popen')
-        started = popping.start()
-        self.addCleanup(popping.stop)
-        # This class tests the cap; the checkout here is the shared one, and
-        # tests/test_hypertask_work.py proves the shared-checkout refusal (VSTA-259).
-        checkout = patch.object(lease, 'shared_refusal', return_value=None)
-        checkout.start()
-        self.addCleanup(checkout.stop)
-        started.return_value.poll.return_value = 0
-        started.return_value.returncode = 0
-        board = (patch.object(lease, 'board_tasks', side_effect=read_error) if read_error
-                 else patch.object(lease, 'board_tasks', return_value=cards))
-        said = io.StringIO()
-        with patch.object(lease.reconcile, 'read_ticket', return_value=task), board, \
-                patch.object(lease, 'own_label', return_value=own), \
-                patch.object(lease, 'chat_labels',
-                             return_value=frozenset({LABEL.casefold(), OWN.casefold()})), \
-                patch.object(lease, 'write') as written, \
-                patch.object(lease, 'sync_card'), \
-                patch.object(sys, 'argv', ['lease', task['ticketNumber'], 'run', '--', 'true']), \
-                contextlib.redirect_stderr(said):
-            code = lease.main()
-        return code, said.getvalue(), started, written
-
-    def test_a_todo_start_on_a_label_at_cap_is_refused(self):
-        task = card('VSTA-206', priority=MEDIUM)['task']
-        code, said, started, written = self.run_lease(task, open_cards(5))
-        self.assertEqual(code, 75, said)
-        self.assertIn(f'lease: VSTA-206 held: {HELD}', said)
-        started.assert_not_called()
-        written.assert_not_called()
-
-    def test_a_todo_start_at_four_open_is_allowed(self):
-        code, said, started, _written = self.run_lease(card('VSTA-206')['task'], open_cards(4))
-        self.assertEqual(code, 0, said)
-        self.assertNotIn('held:', said)
-        started.assert_called_once()
-
-    def test_another_labels_cards_do_not_count(self):
-        code, said, started, _written = self.run_lease(card('VSTA-206')['task'],
-                                                      open_cards(5, label=OTHER))
-        self.assertEqual(code, 0, said)
-        self.assertNotIn('held:', said)
-        started.assert_called_once()
-
-    def test_a_generic_label_the_chat_armed_with_still_caps_it(self):
-        """Triage is generic, and the loop armed with it still refuses its 6th start (VSTA-291)."""
-        task = card('SOFT-3068', labels=['Triage', 'brain-hard'])['task']
-        code, said, started, written = self.run_lease(task, open_cards(5, label='Triage'),
-                                                     own='Triage')
-        self.assertEqual(code, 75, said)
-        self.assertIn('lease: SOFT-3068 held: label Triage has 5 open tickets', said)
-        started.assert_not_called()
-        written.assert_not_called()
-
-    def test_an_urgent_todo_start_is_allowed(self):
-        code, said, started, _written = self.run_lease(card('VSTA-206', priority=URGENT)['task'],
-                                                      open_cards(5))
-        self.assertEqual(code, 0, said)
-        self.assertNotIn('held:', said)
-        started.assert_called_once()
-
-    def test_a_doing_resume_is_allowed(self):
-        code, said, started, _written = self.run_lease(card('VSTA-206', section='Doing')['task'],
-                                                      open_cards(5))
-        self.assertEqual(code, 0, said)
-        self.assertNotIn('held:', said)
-        started.assert_called_once()
-
-    def test_a_product_label_at_cap_does_not_hold_the_start(self):
-        """MUBO-538: the shared app label carried 14 open cards (VSTA-266)."""
-        task = card('MUBO-538', labels=[PRODUCT, OWN])['task']
-        code, said, started, _written = self.run_lease(
-            task, open_cards(14, label=PRODUCT) + open_cards(1, label=OWN), own=OWN)
-        self.assertEqual(code, 0, said)
-        self.assertNotIn('held:', said)
-        started.assert_called_once()
-
-    def test_the_own_label_at_cap_is_held_and_named(self):
-        task = card('MUBO-538', labels=[PRODUCT, OWN])['task']
-        code, said, started, _written = self.run_lease(
-            task, open_cards(14, label=PRODUCT) + open_cards(5, label=OWN), own=OWN)
-        self.assertEqual(code, 75, said)
-        self.assertIn(f'lease: MUBO-538 held: label {OWN} has 5 open tickets in '
-                      'Doing+Checks+AI Review (cap 5); ship one first', said)
-        started.assert_not_called()
-
-    def test_a_board_read_that_fails_starts_the_worker_with_one_warning(self):
-        code, said, started, _written = self.run_lease(card('VSTA-206')['task'], [],
-                                                       read_error=OSError('board unreadable'))
-        self.assertEqual(code, 0, said)
-        self.assertEqual(said.count('cap not enforced'), 1, said)
-        self.assertIn('wip-cap: board 13556 read failed (board unreadable); cap not enforced', said)
-        started.assert_called_once()
-
-    def test_a_todo_start_on_a_board_over_its_review_debt_is_refused(self):
-        task = dict(card('MUBO-538')['task'], projectId=DEBT_BOARD)
-        code, said, started, written = self.run_lease(task, debt_cards(11))
-        self.assertEqual(code, 75, said)
-        self.assertIn('lease: MUBO-538 held: board 13734 review debt 11 > 10 '
-                      '(Checks + AI Review); ship or review first', said)
-        started.assert_not_called()
-        written.assert_not_called()
-
-    def test_a_todo_start_at_the_review_debt_cap_is_allowed(self):
-        task = dict(card('MUBO-538')['task'], projectId=DEBT_BOARD)
-        code, said, started, _written = self.run_lease(task, debt_cards(10))
-        self.assertEqual(code, 0, said)
-        self.assertNotIn('held:', said)
-        started.assert_called_once()
-
-    def test_an_urgent_todo_start_is_allowed_over_review_debt(self):
-        task = dict(card('MUBO-538', priority=URGENT)['task'], projectId=DEBT_BOARD)
-        code, said, started, _written = self.run_lease(task, debt_cards(11))
-        self.assertEqual(code, 0, said)
-        self.assertNotIn('held:', said)
-        started.assert_called_once()
-
-    def test_a_doing_resume_is_allowed_over_review_debt(self):
-        task = dict(card('MUBO-538', section='Doing')['task'], projectId=DEBT_BOARD)
-        code, said, started, _written = self.run_lease(task, debt_cards(11))
-        self.assertEqual(code, 0, said)
-        self.assertNotIn('held:', said)
-        started.assert_called_once()
-
-    def test_a_board_with_no_review_debt_row_is_unchanged(self):
-        code, said, started, _written = self.run_lease(card('VSTA-206')['task'],
-                                                      debt_cards(11, board=13556))
-        self.assertEqual(code, 0, said)
-        self.assertNotIn('held:', said)
-        started.assert_called_once()
-
-
 class ReviewDebtTest(unittest.TestCase):
     """A board over its review debt starts nothing new until someone ships (VSTA-271)."""
 
@@ -329,47 +164,6 @@ class ReviewDebtTest(unittest.TestCase):
         self.assertEqual(wip.review_debt_held(DEBT_BOARD, debt_cards(14)),
                          'board 13734 review debt 14 > 10 (Checks + AI Review); '
                          'ship or review first')
-
-
-class OwnLabelTest(unittest.TestCase):
-    """The lease reads the label the starting chat armed its loop with (VSTA-266)."""
-
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.directory = Path(self.temp.name)
-        loop_state = patch.dict(os.environ, {'BOARD_DRAIN_STATE_DIR': str(self.directory)})
-        loop_state.start()
-        self.addCleanup(loop_state.stop)
-        self.loop = lease
-        self.env = {'HOME': str(self.directory)}
-
-    def record(self, name, label, owner_pid=1):
-        (self.directory / f"{name.lower().replace(' ', '-')}.json").write_text(json.dumps(
-            {'name': name, 'label': label, 'owner_pid': owner_pid,
-             'host': socket.gethostname(), 'armed_at': iso(NOW)}))
-
-    def test_the_label_the_chat_armed_with_is_its_own(self):
-        self.record(OWN, OWN)
-        self.assertEqual(self.loop.own_label({**self.env, 'BOARD_DRAIN_NAME': OWN}), OWN)
-
-    def test_a_launch_with_no_tab_is_found_by_the_process_above_it(self):
-        self.record(OWN, OWN, owner_pid=os.getppid())
-        self.assertEqual(self.loop.own_label(self.env), OWN)
-
-    def test_the_named_chat_wins_over_a_process_above_it(self):
-        self.record(OTHER, OTHER, owner_pid=os.getppid())
-        self.record(OWN, OWN)
-        self.assertEqual(self.loop.own_label({**self.env, 'BOARD_DRAIN_NAME': OWN}), OWN)
-
-    def test_no_record_reads_no_own_label(self):
-        self.assertEqual(self.loop.own_label(self.env), '')
-
-    def test_chat_labels_names_every_armed_chats_label(self):
-        self.record(OWN, OWN)
-        self.record('Multi Bot Bugs', PRODUCT)
-        self.assertEqual(self.loop.chat_labels(),
-                         frozenset({OWN.casefold(), PRODUCT.casefold()}))
 
 
 if __name__ == '__main__':

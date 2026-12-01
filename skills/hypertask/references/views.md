@@ -29,8 +29,8 @@ Hypertask board: <board id>, label: <label>
 ```
 
 - The board is per repo.
-- The label is per chat: when the line has no `label`, ticket and lease tools take it from the chat's resolved Multibot name.
-- A chat with no resolved name gets no wakeup. Host board sync still runs; never borrow another chat's name.
+- The label is per chat: when the line has no `label`, the owner takes it from the chat's resolved Multibot name.
+- A chat with no resolved name must resolve its own loop target; never borrow another chat's name.
 - A label on the line wins over the chat name. Use it only for a one-chat repo.
 
 ## Label every ticket you touch
@@ -45,20 +45,13 @@ A ticket you file or work carries your label, so your view shows it.
 
 Never invent a label for a person, and never use Valentin's name as a label.
 
-## Host wakeups
+## Owner wakeups
 
-One `board-reconcile.timer` reconciles every configured board every three minutes;
-views do not arm their own sync timers. The host reads ticket labels once per
-board and sends `mp-send` only for newly actionable keys, not unchanged backlog.
-A label at five active Doing/Checks/AI Review cards blocks non-urgent Todo wakes,
-not urgent work, answered waits or idle-red PRs.
-
-A label resolves to the newest matching name in
-`~/.local/state/multiprompt/chat-names.json`, then the matching tab and session in
-`~/.local/state/multiprompt/agent-host/*.config.json`. The supported targets are
-claude, codex, pi, hax and cursor. Missing or unsupported targets are logged and
-skipped, never redirected to another chat. Dry-run `board-reconcile` prints
-`WOULD WAKE` without sending or consuming the edge.
+Each owner arms its own `agent-loop` with a read-only `board-check` command,
+passing its board, label and agent token. See [board.md](board.md#per-owner-board-checks).
+The check reports work; the owner decides what to do and moves its own cards.
+There is no host-wide board sync or wake registry. A loop only wakes its own
+idle Multibot session and stops when the owner's exit condition is met.
 
 Host cleanup is independent of views: `vps-tidy.timer` runs `host-tidy --apply`
 at 03:00 daily. No chat needs to load the deleted cleanup skill or run a daemon.

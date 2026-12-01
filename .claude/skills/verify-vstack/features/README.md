@@ -38,9 +38,6 @@ Each row's third column names the tool under `tools/` that drives it, or the Doc
 | [hook-wiring.md](hook-wiring.md) | `settings`, `base-wiring`, `wiring`, `hook-links`, `bin-links`, `frontmatter` | Every hook a chat calls resolves, and a change never orphans one |
 | [cloud-agent.md](cloud-agent.md) | `tests/test_cloud_agent.py` | Direct cloud workers refuse a skipped or ahead-of-pace lane before any vendor runs |
 | [hypertask.md](hypertask.md) | tools/hypertask | A fresh chat sets itself up on a board and works a task |
-| [reconcile.md](reconcile.md) | tools/reconcile | Board sync reads a real board and plans the right moves |
 | [repo-tidy.md](repo-tidy.md) | tools/repo-tidy | Worktree and branch cleanup keeps exactly the right ones |
 | [valentin-mode.md](valentin-mode.md) | tools/valentin-mode | Startup context and the personal ticket-link Stop hook work |
 | [vps-state.md](vps-state.md) | tools/vps-state | The host verdict matches a second read of the same host |
-
-Beside this map, `.claude/skills/verify-reconcile-formal/` is the formal check of reconcile's stage model, the first deliverable of pstack `create-formal-verification-skill` (SOFT-2921). pstack allows one formal skill beside the app's verify skill, so that dir stays its own skill and every other tool's journey lives in the files above.

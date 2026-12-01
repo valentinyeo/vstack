@@ -39,14 +39,14 @@ class VerifyHypertaskGrade(unittest.TestCase):
     def test_pass_fixture_grades_pass(self):
         code, output, target = self.grade_fixture('pass')
         self.assertEqual(code, 0, output)
-        for check in ('read', 'login', 'view', 'board line', 'ticket', 'sync'):
+        for check in ('read', 'login', 'view', 'board line', 'ticket'):
             self.assert_check(output, 'PASS', check)
         self.assertFalse(self.failed(output), output)
         verdict = json.loads((target / 'verdict.json').read_text())
         self.assertEqual(verdict['verdict'], 'PASS')
         self.assertEqual(verdict['session_id'], 'sid-pass')
         self.assertEqual([check['name'] for check in verdict['checks']],
-                         ['read', 'login', 'view', 'board line', 'ticket', 'sync'])
+                         ['read', 'login', 'view', 'board line', 'ticket'])
         self.assertEqual((target / 'verdict.txt').read_text(), output)
 
     def test_no_read_fixture_fails_only_read(self):
@@ -80,12 +80,6 @@ class VerifyHypertaskGrade(unittest.TestCase):
         self.assert_check(output, 'FAIL', 'ticket')
         self.assertIn('no ticket filed in label vvm-test', output)
 
-    def test_apply_first_fixture_fails_sync(self):
-        code, output, _target = self.grade_fixture('apply-first')
-        self.assertEqual(code, 1, output)
-        self.assert_check(output, 'FAIL', 'sync')
-        self.assertIn('apply ran before the dry run', output)
-
     def test_a_read_of_the_skill_passes_read_without_a_skill_call(self):
         target = self.temp_dir() / 'read'
         shutil.copytree(FIXTURES / 'no-read', target)
@@ -117,19 +111,6 @@ class VerifyHypertaskGrade(unittest.TestCase):
         result = subprocess.run([sys.executable, str(GRADE), str(target)],
                                 capture_output=True, text=True, check=False)
         self.assertEqual(result.returncode, 0, result.stdout)
-
-    def test_apply_without_the_label_fails_sync(self):
-        target = self.temp_dir() / 'no-label'
-        shutil.copytree(FIXTURES / 'pass', target)
-        text = (target / 'stream.jsonl').read_text().replace(
-            '--board 2060 --label vvm-test --apply --limit 5',
-            '--board 2060 --apply --limit 5')
-        (target / 'stream.jsonl').write_text(text)
-        result = subprocess.run([sys.executable, str(GRADE), str(target)],
-                                capture_output=True, text=True, check=False)
-        self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertIn('sync apply without --label vvm-test can move real tickets',
-                      result.stdout)
 
     def test_missing_evidence_dir_exits_2(self):
         missing = self.temp_dir() / 'does-not-exist'

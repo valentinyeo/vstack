@@ -90,42 +90,10 @@ class ExcalidrawTest(Scratch):
         self.assertIn('~/.local/share/vstack/install', str(caught.exception))
 
 
-class BoardDrainTest(Scratch):
-    """pr-park and wip-cap read the board through reconcile.api, off PATH."""
-
-    def setUp(self):
-        super().setUp()
-        self.log = self.dir / 'calls.log'
-        plant(self.home, 'hypertask',
-              'printf "%s\\n" "$*" >> ' + str(self.log) + '\n'
-              'printf \'{"success": true, "connected_agent": {"id": "agent-1"}}\'\n')
-        self.reconcile = load('reconcile_path_under_test',
-                              ROOT / 'skills/hypertask-work/reconcile')
-
-    def test_api_calls_the_copy_in_local_bin(self):
-        self.assertEqual(self.reconcile.api('context')['connected_agent']['id'], 'agent-1')
-        self.assertEqual(self.log.read_text().strip(), '--json context')
-
-    def test_wip_cap_loads_with_the_same_bare_path(self):
-        wip = load('wip_cap_path_under_test', ROOT / 'skills/hypertask-work/labels.py')
-        self.assertEqual(wip.cap_for('Vstack'), 5)
-
-
-class LeaseTest(Scratch):
-    def setUp(self):
-        super().setUp()
-        self.token = self.dir / 'token'
-        self.token.write_text('stub-token\n')
-        plant(self.home, 'hypertask', 'printf \'{"tasks": [{}]}\'\nexit 0\n')
-        self.lease = load('lease_path_under_test', ROOT / 'skills/hypertask-work/lease')
-
-    def test_take_card_reaches_the_copy_in_local_bin(self):
-        # An empty answer means the ticket was taken: PATH has no CLI, so this server's
-        # own copy in ~/.local/bin is the one asked.
-        self.assertEqual(self.lease.take_card('VSTA-234', 'Vstack', self.token,
-                                              env=dict(os.environ)), '')
-
-
+class LabelsTest(Scratch):
+    def test_labels_loads_with_a_bare_path(self):
+        labels = load('labels_path_under_test', ROOT / 'skills/hypertask-work/labels.py')
+        self.assertEqual(labels.cap_for('Vstack'), 5)
 
 
 if __name__ == '__main__':

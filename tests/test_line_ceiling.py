@@ -1,8 +1,7 @@
 """One repo-wide size ceiling, and valentin-mode names its required base (VSTA-378).
 
 Every tracked source file stays at 1,000 lines or fewer. Tests and fixtures are not
-sources, so they are out. A file that was already over the ceiling when the gate
-landed keeps a dated, ticket-tagged exception; a new one gets none.
+sources, so they are out. No source file has an exception.
 
 Also checks the two rules that were only prose until now: /valentin-mode names pstack
 poteto-mode as its required base workflow, and it forwards the Multibot session id to
@@ -11,7 +10,6 @@ detached workers.
 Run alone: python3 -m unittest tests.test_line_ceiling
 """
 
-import re
 import subprocess
 import unittest
 from pathlib import Path
@@ -20,14 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CEILING = 1000
 EXTENSIONS = (".py", ".sh", ".mjs", ".js", ".ts")
 SCRIPT_DIRS = ("scripts", "hooks", "skills", "tools")
-TICKET = re.compile(r"^VSTA-\d+$")
-DATED = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-
-# Legacy files that were already over the ceiling. Each entry is (ticket, first seen).
-# Remove an entry in the pull request that brings its file under the ceiling.
-EXCEPTIONS = {
-    "skills/hypertask-work/reconcile": ("VSTA-380", "2026-12-01"),
-}
+EXCEPTIONS = {}
 
 
 def tracked_files(root=ROOT):
@@ -65,25 +56,11 @@ class TestCeiling(unittest.TestCase):
         unexpected = [relative for relative in over if relative not in EXCEPTIONS]
         self.assertEqual(
             unexpected, [],
-            "over %d lines with no exception: %s. Split the file, or add a dated "
-            "ticket-tagged exception in tests/test_line_ceiling.py"
+            "over %d lines: %s. Split the file; no source has an exception"
             % (CEILING, ", ".join("%s (%d)" % (name, line_count(name)) for name in unexpected)))
 
-    def test_exceptions_are_tiny_dated_and_ticketed(self):
-        self.assertLessEqual(len(EXCEPTIONS), 5, "the exception list is not tiny any more")
-        for relative, (ticket, dated) in EXCEPTIONS.items():
-            with self.subTest(file=relative):
-                self.assertRegex(ticket, TICKET, "every exception names its ticket")
-                self.assertRegex(dated, DATED, "every exception carries the date it was accepted")
-                path = ROOT / relative
-                self.assertTrue(path.is_file(), "%s no longer exists; drop its exception" % relative)
-
-    def test_no_exception_survives_its_own_fix(self):
-        for relative in EXCEPTIONS:
-            with self.subTest(file=relative):
-                self.assertGreater(
-                    line_count(relative), CEILING,
-                    "%s is under the ceiling now; delete its exception entry" % relative)
+    def test_exceptions_are_empty(self):
+        self.assertEqual(EXCEPTIONS, {}, "every source must stay under the ceiling")
 
 
 class TestValentinModeMandate(unittest.TestCase):

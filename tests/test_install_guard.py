@@ -26,7 +26,7 @@ class InstallGuard(unittest.TestCase):
         self.home = Path(tmp.name)
         (self.home / 'bin').mkdir()
         systemctl = self.home / 'bin/systemctl'
-        systemctl.write_text('#!/bin/sh\nexit 0\n')
+        systemctl.write_text('#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$HOME/systemctl.log"\nexit 0\n')
         systemctl.chmod(0o755)
 
     def run_install(self, script, **extra):
@@ -46,7 +46,7 @@ class InstallGuard(unittest.TestCase):
         (skill / 'SKILL.md').write_text('name: valentin-mode\n')
         shutil.copy2(ROOT / 'install', share / 'install')
         (share / 'scripts').mkdir()
-        for name in ('register-user-hook.py', 'board-reconcile', 'host-tidy', 'host_units.py'):
+        for name in ('register-user-hook.py', 'host-tidy', 'host_units.py'):
             shutil.copy2(ROOT / 'scripts' / name, share / 'scripts')
         return share
 
@@ -74,6 +74,53 @@ class InstallGuard(unittest.TestCase):
         link = self.home / '.claude' / 'skills' / 'valentin-mode'
         self.assertEqual(link.resolve(), self.home / '.local/state/vstack/skills/valentin-mode')
         self.assertTrue((link / 'no-bare-ids.py').samefile(ROOT / 'skills/valentin-mode/no-bare-ids.py'))
+
+    def seed_legacy_daemon(self):
+        units = self.home / '.config/systemd/user'
+        wants = units / 'timers.target.wants'
+        wants.mkdir(parents=True)
+        for suffix in ('timer', 'service'):
+            (units / f'board-reconcile.{suffix}').write_text('legacy unit\n')
+        (wants / 'board-reconcile.timer').symlink_to('../board-reconcile.timer')
+        command = self.home / '.local/bin/board-reconcile'
+        command.parent.mkdir(parents=True)
+        command.symlink_to('/retired/board-reconcile')
+
+    def assert_legacy_removed(self):
+        for name in ('.local/bin/board-reconcile',
+                     '.config/systemd/user/board-reconcile.timer',
+                     '.config/systemd/user/board-reconcile.service',
+                     '.config/systemd/user/timers.target.wants/board-reconcile.timer'):
+            path = self.home / name
+            self.assertFalse(path.exists() or path.is_symlink(), name)
+
+    def test_shared_install_stops_and_disables_both_legacy_units(self):
+        share = self.shared_checkout()
+        self.seed_legacy_daemon()
+        result = self.run_install(share / 'install')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = (self.home / 'systemctl.log').read_text().splitlines()
+        for unit in ('board-reconcile.timer', 'board-reconcile.service'):
+            self.assertIn(f'--user stop {unit}', calls)
+            self.assertIn(f'--user disable {unit}', calls)
+            self.assertNotIn(f'--user enable --now {unit}', calls)
+        self.assertIn('--user daemon-reload', calls)
+        self.assert_legacy_removed()
+
+    def test_scratch_install_retires_files_without_calling_systemd(self):
+        self.seed_legacy_daemon()
+        result = self.run_install(ROOT / 'install', VSTACK_INSTALL_ANYWHERE='1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.home / 'systemctl.log').exists())
+        self.assert_legacy_removed()
+
+    def test_install_without_a_user_systemd_session_still_retires_files(self):
+        share = self.shared_checkout()
+        (self.home / 'bin/systemctl').write_text('#!/bin/sh\nexit 1\n')
+        self.seed_legacy_daemon()
+        result = self.run_install(share / 'install')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_legacy_removed()
 
     def test_escape_refuses_the_real_home(self):
         """A worker ran install with VSTACK_INSTALL_ANYWHERE=1 and rewired every chat."""

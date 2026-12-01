@@ -17,7 +17,7 @@ loader.exec_module(prune)
 RETIRED = {'board-drain', 'pr-housekeeping', 'pstack-diff', 'ticket', 'hypertask-checkup',
            'vps-tidy', 'fleet-report', 'test-timeout', 'deep-work', 'deeper'}
 # Folders that hold live scripts but no SKILL.md, with the scripts they must keep.
-SCRIPT_ONLY = {'hypertask-work': {'lease', 'reconcile'}, 'vstack-feedback': {'vstack-feedback'}}
+SCRIPT_ONLY = {'hypertask-work': {'lease'}, 'vstack-feedback': {'vstack-feedback'}}
 
 
 def install_retired_names():

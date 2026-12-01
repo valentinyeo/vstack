@@ -11,9 +11,8 @@ Hypertask board: 13556, label: Vstack Maintainer
 - Owner chats may make one-file edits directly. Multi-file work goes through
   `~/.local/bin/plan-pick --run` from a worktree on a branch.
 - Use `skills/hypertask/SKILL.md` for tickets, own login and plain comments.
-- Keep `hypertask-work/reconcile`, `lease`, `session_login.py` and `aliases/`
-  working as the shared board engine and immediate worker lifecycle tools.
-  Their label helper lives beside them.
+- Keep `hypertask-work/lease`, `session_login.py`, `labels.py` and `aliases/`
+  working standalone. Lease owns local worker heartbeats, not board sync.
 - Keep the twelve approved voice, writing, design and feedback skills untouched.
 - Never run `./install` from a worktree against the real HOME. Tests use a scratch
   HOME with `VSTACK_INSTALL_ANYWHERE=1`.
@@ -34,17 +33,17 @@ Hypertask board: 13556, label: Vstack Maintainer
   Never leave built-in background tasks or timers open across turns; they lock
   Antigravity input.
 - Never commit a worker's `brief.txt`.
-- Board sync runs once per host via `board-reconcile.timer` every three minutes,
-  not from per-chat loops. `board-reconcile` defaults to dry-run; `--apply`
-  requests at most ten moves per board and wakes only new actionable edges.
-  It wakes idle Multibot chats and never interrupts a working one.
+- Each owner checks its own board with `board-check` from its own `agent-loop`,
+  using its own agent token and label. The check is read-only; the owner moves
+  cards as work changes. Never add a central board daemon.
 - pstack owns loops: each session owns its exit condition and self-wake loop
   (pstack `poteto-mode/playbooks/autonomous-run.md`). On Antigravity, arm it with
   `agent-loop start`; never add a centralized watch registry to vstack.
 - `vps-tidy.timer` runs `host-tidy --apply` at 03:00 daily. It keeps git worktrees,
   runtime directories and active files. Docker cleanup is opt-in, not scheduled.
-- `install` links both host commands plus `agent-loop` and writes the host user units; scratch installs
-  pass `--no-enable`. See README for tokens, state and chat-target resolution.
+- `install` links `host-tidy`, `board-check` and `agent-loop`, retires the old
+  central board units and writes cleanup/update units. Scratch installs never
+  call systemd. See README for owner loops.
 
 ## Rule table
 
@@ -60,7 +59,6 @@ Hypertask board: 13556, label: Vstack Maintainer
 | Installed hook paths resolve; retired hooks are unregistered | `scripts/check-hook-paths`, `tests/test_hook_paths.py`, `tests/install.sh` |
 | Installation never rewires chats from a worktree | `install`, `tests/test_install_guard.py` |
 | Skills have frontmatter and working references | `scripts/skill-validate.py`, `tests/test_skill_validate.py` |
-| board-reconcile wakes idle Multibot chats, never working ones | `scripts/board-reconcile`, `tests/test_board_reconcile.py` |
 | Each board owner keeps its own board current from its own agent-loop; no central board daemon, no built-in board id | `scripts/board-check`, `tests/test_board_check.py` |
 | pstack owns loops and workflows; vstack ships thin primitives (`agent-loop`), never centralized watch registries | `tests/test_pstack_first.py`, `tests/test_agent_loop.py`, `tests/test_valentin_mode_harnesses.py` |
 | Shipping lane and five local readiness prerequisites | `skills/ship-ready/ship-ready-check`, `tests/test_ship_ready.py` |
@@ -68,7 +66,7 @@ Hypertask board: 13556, label: Vstack Maintainer
 | Harness startup runs the readiness audit on turn one inside a git repo and adds one red line plus a coding gate; a green or unknown repo stays quiet, and repeat turns never re-audit | `hooks/harness-start.py`, `tests/test_harness_start.py` |
 | Protected-lane verification uses another model family | `scripts/pick-verifier-model`, `scripts/run-verifier` |
 | `/valentin-mode` mandates pstack `poteto-mode` first and forwards `MULTIBOT_SESSION_ID` to detached workers | `skills/valentin-mode/SKILL.md`, `hooks/harness-start.py`, `tests/test_line_ceiling.py` |
-| Every tracked source file stays at or under 1,000 lines, with only dated ticket-tagged exceptions | `tests/test_line_ceiling.py` |
+| Every tracked source file stays at or under 1,000 lines, without exceptions | `tests/test_line_ceiling.py` |
 | A retired pacer-rule block is stripped from harness instruction files on install | `install`, `tests/install.sh` |
 | The two paths `/usr/bin/gh` prints in a budget warning resolve, and `wait-checks` stays executable | `tools/gh-wrapper/USING-GITHUB.md`, `tools/gh-wrapper/wait-checks`, `tests/test_gh_budget_guidance.py` |
 
@@ -83,8 +81,6 @@ timeout 60 python3 scripts/skill-validate.py
 for h in hooks/*.py; do echo "== $h"; timeout 60 python3 "$h" --self-test; done
 timeout 300 python3 -m unittest discover -s tests
 timeout 180 bash tests/install.sh
-python3 .claude/skills/verify-reconcile-formal/check_model.py
 ```
 
 `.claude/skills/verify-vstack/` holds scratch-install and focused tool journeys.
-`.claude/skills/verify-reconcile-formal/` checks the retained stage model.

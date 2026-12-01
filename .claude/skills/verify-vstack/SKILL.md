@@ -10,7 +10,7 @@ Prior art: pstack `create-verification-skill`, `maintain-verification-skill` and
 
 PR #278 deleted three hooks chats were still wired to and killed sessions. This skill exists so that cannot merge again.
 
-Read `features/README.md` for the map: one journey per tool, and each tool's own `run` under `tools/<tool>/`. `.claude/skills/verify-reconcile-formal/` is the one formal check pstack allows beside this skill.
+Read `features/README.md` for the map: one journey per tool, and each tool's own `run` under `tools/<tool>/`.
 
 ## Launch
 

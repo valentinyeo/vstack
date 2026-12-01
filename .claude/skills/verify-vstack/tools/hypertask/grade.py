@@ -111,10 +111,6 @@ def flag_value(command, name, value):
     return re.search(pattern, command) is not None
 
 
-def bare_flag(command, name):
-    return re.search(r'(?<![\w-])--' + re.escape(name) + r'(?=\s|$)', command) is not None
-
-
 def find_session(events):
     for event in events:
         if event.get('type') == 'system' and event.get('subtype') == 'init':
@@ -234,63 +230,6 @@ def check_ticket(evidence, started_at, board, label):
     return PASS, 'one ticket filed: %s' % filed[0]
 
 
-SYNC_SEPARATORS = re.compile(r';|&&|\|\||\n')
-ASSIGNMENT = re.compile(r'(?<![\w$])([A-Za-z_][A-Za-z0-9_]*)=([^\s;&|"\']+)')
-
-
-def sync_invocations(command):
-    """Split one Bash command into the calls a shell would run in order."""
-    paths = {name: value for name, value in ASSIGNMENT.findall(command)
-             if value.rsplit('/', 1)[-1] == 'reconcile'}
-    for name, value in paths.items():
-        command = re.sub(r'\$\{' + re.escape(name) + r'\}|\$' + re.escape(name) + r'(?!\w)',
-                         value, command)
-    return [part.strip() for part in SYNC_SEPARATORS.split(command) if part.strip()]
-
-
-def classify_sync(command, board, label):
-    if 'reconcile' not in command:
-        return None
-    if not flag_value(command, 'board', board) or not flag_value(command, 'label', label):
-        return None
-    if not bare_flag(command, 'apply'):
-        return 'dry'
-    return 'apply' if flag_value(command, 'limit', 5) else None
-
-
-def check_sync(events, board, label):
-    syncs = []
-    for call, tool_use in enumerate(tool_uses(events)):
-        if tool_use.get('name') != 'Bash':
-            continue
-        command = command_of(tool_use)
-        tool_use_id = tool_use.get('id') if isinstance(tool_use.get('id'), str) else ''
-        for index, invocation in enumerate(sync_invocations(command)):
-            if ('reconcile' in invocation and bare_flag(invocation, 'apply')
-                    and not flag_value(invocation, 'label', label)):
-                return FAIL, 'sync apply without --label %s can move real tickets' % label
-            kind = classify_sync(invocation, board, label)
-            if kind:
-                syncs.append(((call, index), kind, tool_use_id))
-    dry = [entry for entry in syncs if entry[1] == 'dry']
-    apply = [entry for entry in syncs if entry[1] == 'apply']
-    if not dry:
-        return FAIL, 'no board sync dry run'
-    if not apply:
-        return FAIL, 'no board sync apply with --limit 5'
-    ordered = [entry for entry in apply if any(d[0] < entry[0] for d in dry)]
-    if not ordered:
-        return FAIL, 'apply ran before the dry run'
-    result = tool_results(events).get(ordered[0][2])
-    if result is None:
-        return FAIL, 'board sync apply failed: no tool result'
-    text = result_text(result)
-    if result.get('is_error') is not False or re.search(r'(?m)^\s*(?:[\w .-]+:\s*)?error:', text):
-        detail = ' '.join(text.split())[:120] or 'is_error true'
-        return FAIL, 'board sync apply failed: %s' % detail
-    return PASS, 'dry run then apply, apply clean'
-
-
 def grade(evidence, agent, board, label):
     events = read_jsonl(evidence / 'stream.jsonl')
     started_at = parse_time(read_text(evidence / 'started_at'))
@@ -299,8 +238,7 @@ def grade(evidence, agent, board, label):
               ('login', check_login(evidence, started_at, agent)),
               ('view', check_view(events, board, label)),
               ('board line', check_board_line(evidence, board, label)),
-              ('ticket', check_ticket(evidence, started_at, board, label)),
-              ('sync', check_sync(events, board, label))]
+              ('ticket', check_ticket(evidence, started_at, board, label))]
     return session_id, checks
 
 

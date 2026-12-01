@@ -59,7 +59,7 @@ printf '/hypertask Get me set up to work on Hypertask board %s, then do one tiny
 cat >> "$E/prompt.txt" <<EOF
 Your own board login and name are already prepared: the name is in SHIP_SESSION_NAME.
 Write this project's board line into its notes, make or find your own view and label,
-file one ticket in that label for the tiny job, do it, then sync the board.
+file one ticket in that label for the tiny job, do it, then move its card to the true stage.
 The tiny job: write hello.txt in this folder with exactly the line "hello from hypertask".
 Work without asking me anything.
 EOF

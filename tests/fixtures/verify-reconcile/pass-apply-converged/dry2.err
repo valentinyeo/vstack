@@ -1,3 +1,0 @@
-reconcile: timed 2.0s (3 external calls)
-reconcile: facts done in 9.4s (365 external calls)
-reconcile: github calls=29 (graphql=29, rest=0)

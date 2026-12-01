@@ -1,4 +1,4 @@
-"""User-unit writer for the board and cleanup host timers."""
+"""User-unit writer for the cleanup host timer."""
 import os
 from pathlib import Path
 import subprocess

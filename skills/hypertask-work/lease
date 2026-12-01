@@ -1,15 +1,12 @@
 #!/usr/bin/env python3
-"""Write worker leases. fleet/lease KEY run -- COMMAND beats until COMMAND ends.
+"""Write local worker leases; `lease KEY run -- COMMAND` beats until COMMAND ends.
 
-A run refuses to start in a shared checkout: a worker edits in a git worktree only.
-It counts a start against the starting chat's own board label and nothing else
-(VSTA-266), and it refuses a non-urgent start on a board over its review-debt cap
-(VSTA-271).
+Workers run in a git worktree, never a shared checkout. Board reads, assignments
+and moves belong to the owner chat, not the lease lifecycle.
 """
 import argparse
+from datetime import datetime
 import fcntl
-import importlib.machinery
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -21,75 +18,37 @@ import sys
 import tempfile
 import time
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts'))
-from bin_path import local_bin
+LEASES = Path(os.environ.get('FLEET_LEASE_DIR') or Path.home() / '.local/state/fleet/leases')
+PROC = Path(os.environ.get('FLEET_PROC_DIR') or '/proc')
+LEASE_WINDOW = 900
 
 
-def load(name, path):
-    loader = importlib.machinery.SourceFileLoader(name, str(path))
-    spec = importlib.util.spec_from_loader(loader.name, loader)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[loader.name] = module
-    loader.exec_module(module)
-    return module
+def pid_alive(pid):
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    try:
+        fields = (PROC / str(pid) / 'stat').read_text().rsplit(')', 1)[1].split()
+        return fields[0] != 'Z'
+    except (OSError, IndexError):
+        return True
 
 
-reconcile = load('fleet_reconcile', Path(__file__).with_name('reconcile'))
-session = load('fleet_session', Path(__file__).with_name('session_login.py'))
-wip = reconcile.wip
-
-
-def label_records():
-    """Read existing chat labels without depending on the retired loop runner."""
-    directory = Path(os.environ.get('BOARD_DRAIN_STATE_DIR') or
-                     Path.home() / '.local/state/board-drain')
-    records = []
-    for path in sorted(directory.glob('*.json')):
-        try:
-            record = json.loads(path.read_text())
-        except (OSError, ValueError):
-            continue
-        if isinstance(record, dict) and isinstance(record.get('label'), str):
-            records.append(record)
-    return records
-
-
-def own_label(env=None):
-    """The starting chat's label, from its name or nearest parent process."""
-    env = os.environ if env is None else env
-    name = str(env.get('BOARD_DRAIN_NAME') or '').strip()
-    if not name:
-        for key in session.TAB_KEYS:
-            if env.get(key):
-                name = session.session_name(Path(env.get('HOME') or Path.home()), env[key])
-                if name:
-                    break
-    records = label_records()
-    for record in records:
-        if name and record.get('name') == name and record['label'].strip():
-            return record['label'].strip()
-    pid, above = os.getppid(), []
-    while pid > 1 and pid not in above:
-        above.append(pid)
-        try:
-            fields = (reconcile.PROC / str(pid) / 'stat').read_text().rsplit(')', 1)[1].split()
-            pid = int(fields[1])
-        except (OSError, ValueError, IndexError):
-            break
-    mine = [record for record in records if record.get('host') == socket.gethostname()
-            and record.get('owner_pid') in above and record['label'].strip()]
-    latest = max(mine, key=lambda record: reconcile.moment(record.get('armed_at')) or 0.0,
-                 default={})
-    return latest.get('label', '').strip()
-
-
-def chat_labels():
-    return frozenset(record['label'].strip().casefold() for record in label_records()
-                     if record['label'].strip())
+def lease_fresh(now, lease):
+    beat = lease['last_beat']
+    if not isinstance(beat, (int, float)):
+        beat = datetime.fromisoformat(beat.replace('Z', '+00:00')).timestamp()
+    # A beat written during a slow read can be ahead of the reader's clock.
+    return abs(now - beat) < LEASE_WINDOW
 
 
 def write(key, action, pid, directory=None, now=None):
-    directory = directory or reconcile.LEASES
+    directory = directory or LEASES
     now = time.time() if now is None else now
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / (key + '.json')
@@ -105,15 +64,14 @@ def write(key, action, pid, directory=None, now=None):
                 path.unlink()
             return
         if old and not mine:
-            # The same window live_lease reads: a beat ahead of `now` (a slow write,
-            # or another reader's slower clock) still means a live owner (VSTA-257).
-            if (reconcile.lease_fresh(now, old)
+            # A beat ahead of now still means a live owner (VSTA-257).
+            if (lease_fresh(now, old)
                     and (old['host'] != socket.gethostname()
-                         or reconcile.pid_alive(old['pid']))):
+                         or pid_alive(old['pid']))):
                 raise ValueError('another live worker owns this lease')
         if action == 'beat' and not mine:
             raise ValueError('no matching lease to beat')
-        if not reconcile.pid_alive(pid):
+        if not pid_alive(pid):
             raise ValueError('worker PID does not exist')
         lease = dict(pid=pid, host=socket.gethostname(), started=old['started'] if mine else now, last_beat=now)
         with tempfile.NamedTemporaryFile(mode='w', dir=directory, prefix=key + '.', delete=False) as temp:
@@ -126,93 +84,8 @@ def write(key, action, pid, directory=None, now=None):
                 Path(temp.name).unlink(missing_ok=True)
 
 
-SHIMS = 'worker-shims'
-
-
-def board_cli(home=None):
-    """The real `hypertask`, never a worker shim.
-
-    A worker's PATH leads with `worker-shims` folders, and those shims wrap or refuse
-    board commands (VSTA-165, VSTA-249). A shim asked for the board CLI answered
-    nothing at all, so the assignment below vanished with no line and no error
-    (VSTA-260). PATH outside those folders still wins, then this server's own copy.
-    """
-    for part in (os.environ.get('PATH') or '').split(os.pathsep):
-        if not part or Path(part).name == SHIMS:
-            continue
-        candidate = Path(part) / 'hypertask'
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return str(candidate)
-    local = local_bin(home) / 'hypertask'
-    return str(local) if local.is_file() else None
-
-
-def one_line(text):
-    """The first non-empty line of a command's error, never a page of it."""
-    for line in str(text or '').splitlines():
-        if line.strip():
-            return line.strip()
-    return ''
-
-
-def take_card(key, name, token, env=None):
-    """Assign this chat's own agent to the ticket when nobody is assigned to it.
-
-    A ticket with any assignee stays as it is: a person on it put themselves there and
-    that is a manual override, and another agent already owns it otherwise. Answers the
-    one plain line saying why the ticket is still unassigned, or '' when it was taken or
-    rightly left alone. A lease never blocks and never fails on assignment.
-    """
-    env = dict(os.environ if env is None else env)
-    try:
-        token_value = Path(token).read_text().strip()
-    except OSError:
-        token_value = ''
-    if not token_value:
-        return UNASSIGNED.format(key=key, why='no agent login token to read')
-    cli = board_cli()
-    if cli is None:
-        return UNASSIGNED.format(key=key, why='no hypertask CLI on this host')
-    run_env = dict(env, HYPERTASKS_JWT_TOKEN=token_value, SHIP_SESSION_NAME=name)
-    try:
-        read = subprocess.run([cli, '--json', 'task', 'get', key], capture_output=True,
-                              text=True, env=run_env, timeout=30, check=False)
-        if read.returncode != 0:
-            return UNASSIGNED.format(key=key, why=one_line(read.stderr) or 'ticket read failed')
-        task = (json.loads(read.stdout or '{}').get('tasks') or [{}])[0]
-        if task.get('assignees'):
-            return ''
-        command = [cli, 'agent', 'take', key]
-        if task.get('projectId'):
-            command += ['--project', str(task['projectId'])]
-        took = subprocess.run(command, capture_output=True, text=True, env=run_env,
-                              timeout=30, check=False)
-        if took.returncode == 0:
-            return ''
-        return UNASSIGNED.format(key=key, why=one_line(took.stderr) or 'agent take failed')
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
-        return UNASSIGNED.format(key=key, why=str(error) or 'board call failed')
-
-
-def spawn_card(command, env):
-    """Start one card sync and return at once. Detached, silent, never waited on."""
-    subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                     stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True,
-                     env=env, cwd=str(Path.home()))
-
-
 LANE_WAITING = 'nothing ran, waiting for a lane'
-# The assignment is a notice, never a gate: a ticket that stays unassigned gets one
-# plain line and the worker still starts (VSTA-260).
-UNASSIGNED = 'lease: {key} left unassigned: {why}'
-NO_LOGIN = 'this chat has no agent login'
-BORROWED = 'this tab is "{tab}", so it cannot use the login "{name}" from the environment'
-# The card's start is refused, not its worker run: nothing runs and the chat must
-# ship one of its open tickets first (VSTA-206), or the board must ship or review one
-# until its review debt is back under its cap (VSTA-271).
-CAP_HELD = 'lease: {key} held: {line}'
-# Other chats read the shared checkout live, so a worker never starts in one. The
-# launch line's `cd` can fail and bash carries on in the shared checkout (VSTA-259).
+# A failed cd can leave a worker in the shared checkout other chats read live.
 SHARED = ('lease: refusing to run a worker in a shared checkout ({path} on {branch}); '
           'make a git worktree on a branch first')
 NO_BRIEF = ('lease: refusing to run a worker in {path}, which is no git checkout and '
@@ -220,43 +93,6 @@ NO_BRIEF = ('lease: refusing to run a worker in {path}, which is no git checkout
 DEFAULT_BRANCHES = frozenset({'main', 'master'})
 BRIEF = 'brief.txt'
 GIT_TIMEOUT = 5
-
-
-def board_tasks(board_id):
-    """The cards in this board's working columns, read through the CLI's board read."""
-    board = reconcile.board_config(board_id)
-    return [task for name in wip.WORKING
-            for task in reconcile.tickets(section=name, board=board)]
-
-
-def cap_refusal(key):
-    """The line that refuses a start while the label is at cap or the board holds.
-
-    A card carries every label its work touches, so only the starting chat's own
-    label counts (`wip.cap_labels`, VSTA-266). Reads the card this run would start
-    and the board it sits on. A card already in a working column is a resume, and an
-    urgent card may start first, so neither is refused; those two exemptions stand
-    before the board's review-debt freeze as well (VSTA-271). Any read that fails
-    answers None: a board outage never stops a worker.
-    """
-    try:
-        task = reconcile.read_ticket(key)
-        if not wip.starts_work(task) or wip.urgent(task):
-            return None
-        board_id = int(task['projectId'])
-        labels = wip.cap_labels(task, own_label(), chat_labels())
-    except wip.ERRORS as error:
-        wip.warn_once(f'{key} read failed ({error})')
-        return None
-    try:
-        tasks = board_tasks(board_id)
-    except wip.ERRORS as error:
-        wip.warn_once(f'board {board_id} read failed ({error})')
-        return None
-    line = wip.read_held(board_id, labels, lambda _board: tasks) if labels else None
-    if line is None:
-        line = wip.review_debt_held(board_id, tasks)
-    return CAP_HELD.format(key=key, line=line) if line else None
 
 
 def git_read(*args, cwd=None):
@@ -315,60 +151,14 @@ def report(key, code):
     print(f'lease: {key} worker exited {code}{note}', file=sys.stderr, flush=True)
 
 
-def sync_card(key, phase, env=None, worker_exit=None):
-    """Sync this card on start and on end, as the chat's own login.
-
-    The run is `reconcile --ticket KEY --apply --limit 1`, fully detached, and it
-    writes its own status record. No login, no token, or no reconcile script
-    starts nothing: a lease never blocks and never fails on a sync. A login the
-    environment names for another chat is refused the same way, so a lease never
-    writes as a chat that is not this tab (VSTA-306).
-    """
-    env = dict(os.environ if env is None else env)
-    try:
-        borrowed = session.borrowed(env)
-        if borrowed:
-            if phase == 'start':
-                print(UNASSIGNED.format(key=key, why=BORROWED.format(name=borrowed[0],
-                                                                    tab=borrowed[1])),
-                      file=sys.stderr, flush=True)
-            return False
-        name, token = session.login_for_session(env) or ('', None)
-        if not token or not Path(token).is_file():
-            if phase == 'start':
-                print(UNASSIGNED.format(key=key, why=NO_LOGIN), file=sys.stderr, flush=True)
-            return False
-        script = Path(__file__).resolve().with_name('reconcile')
-        if not script.is_file():
-            return False
-        reconcile.session_bus(env)
-        env['HT_TOKEN'] = Path(token).read_text().strip()
-        env['SHIP_SESSION_NAME'] = name
-        env['RECONCILE_CARD_PHASE'] = phase
-        if worker_exit is not None:
-            env['RECONCILE_WORKER_EXIT'] = str(worker_exit)
-        env.setdefault('GH_CALLER', 'lease:' + key)
-        if phase == 'start':
-            line = take_card(key, name, token, env)
-            if line:
-                print(line, file=sys.stderr, flush=True)
-        command = [sys.executable, str(script), '--ticket', key, '--apply', '--limit', '1']
-        spawn_card(command, env)
-        return True
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
-        return False
-
-
 def watch(key, pid):
     write(key, 'start', pid)
-    sync_card(key, 'start')
     try:
-        while reconcile.pid_alive(pid):
+        while pid_alive(pid):
             write(key, 'beat', pid)
             time.sleep(60)
     finally:
         write(key, 'end', pid)
-        sync_card(key, 'end')
 
 
 def main():
@@ -390,10 +180,6 @@ def main():
         if refusal is not None:
             print(refusal, file=sys.stderr, flush=True)
             return 2
-        refusal = cap_refusal(args.key)
-        if refusal is not None:
-            print(refusal, file=sys.stderr, flush=True)
-            return 75
         child = subprocess.Popen(command)
         for signum in (signal.SIGTERM, signal.SIGINT):
             signal.signal(signum, lambda number, frame: child.send_signal(number))
@@ -404,7 +190,6 @@ def main():
                 if child.poll() is not None:
                     return child.returncode
                 raise
-            sync_card(args.key, 'start')
             while child.poll() is None:
                 try:
                     write(args.key, 'beat', child.pid)
@@ -425,7 +210,6 @@ def main():
         finally:
             write(args.key, 'end', child.pid)
             report(args.key, child.returncode)
-            sync_card(args.key, 'end', worker_exit=child.returncode)
     if command:
         parser.error('unexpected arguments')
     if args.action == 'watch':
@@ -435,8 +219,6 @@ def main():
             return 0
     else:
         write(args.key, args.action, args.pid)
-        if args.action in ('start', 'end'):
-            sync_card(args.key, args.action)
     return 0
 
 

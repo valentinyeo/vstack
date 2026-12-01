@@ -16,7 +16,7 @@ Software Factory board 2060:
 | Valentin Review | His call. Only he moves a ticket out. |
 | Done | A merged PR with a PASS verdict on its head, or live proof. |
 
-Board 15 (Hypertask product) uses Backlog, In Progress, AI Review and QA, and keeps its own protected columns; it has no Done column, so a finished card lands in No Flag (VSTA-267). Any other board keeps its own columns; the reconcile reads them.
+Board 15 (Hypertask product) uses Backlog, In Progress, AI Review and QA, and keeps its own protected columns; it has no Done column, so a finished card lands in No Flag (VSTA-267). Any other board keeps its own columns; the owner reads them.
 
 Ticket keys carry the board prefix: `VSTA-` on 13556, `SOFT-` on 2060, `HTPR-` on 15.
 
@@ -38,11 +38,11 @@ A verifier PASS runs before the merge, so no card waits for live proof after one
 
 A ticket waiting on Valentin, or blocked by a card whose own work is in flight (a live worker or an open PR), stays where it is, and the plan line names that blocker. A blocker that is Done or idle holds nothing: the card follows the idle rules. The links come from the board read itself (`blockingTasks`), never from a read per card. Never move a ticket into Valentin Review. Other boards keep their own columns; use the name the board shows, including the `Building` and `Verifier` aliases.
 
-Verification tickets carry the label `verification` and start in Verification Backlog. The reconcile moves a labelled ticket out of Todo into that column, and an unlabelled one back to Todo. An open or merged PR still outranks the label.
+Verification tickets carry the label `verification` and start in Verification Backlog. The owner moves a labelled ticket out of Todo into that column, and an unlabelled one back to Todo. An open or merged PR still outranks the label.
 
 ## Protected columns
 
-Valentin Review, Done and Not now never move. On board 15 the protected columns are UX needed, UX Sign-off, Agent Blocked (Infra), Valentin Review, No Flag and every Flag column; QA is managed like review, so a merged PR there moves on to No Flag (with PASS) or Backlog (without PASS). On any board, a column the reconcile does not recognise stays put.
+Valentin Review, Done and Not now never move. On board 15 the protected columns are UX needed, UX Sign-off, Agent Blocked (Infra), Valentin Review, No Flag and every Flag column; QA is managed like review, so a merged PR there moves on to No Flag (with PASS) or Backlog (without PASS). On any board, an unfamiliar column stays put until the owner checks its meaning.
 
 ## Manual override
 
@@ -50,7 +50,7 @@ Valentin Review, Done and Not now never move. On board 15 the protected columns 
 hypertask task move <ticket> --section "<name>"
 ```
 
-A hand move is allowed when the board is wrong and the reconcile will not fix it in time. Say why in an agent-lane note. A hand move is also a gap in the reconcile: report it through `hypertask feedback`.
+The owner moves cards as their stage changes. Say why in an agent-lane note. Report board-tool gaps through `hypertask feedback`.
 
 ## Worker leases
 
@@ -68,11 +68,9 @@ worktree on a branch first` line, before any lease is taken. A linked `git workt
 a feature branch starts normally; a directory outside git starts only when it holds
 `brief.txt`.
 
-A start on a board over its review-debt cap is refused the same way: exit 75 and one
-`lease: <KEY> held: board <id> review debt <N> > <cap> (Checks + AI Review); ship or
-review first` line, where the cap is `skills/hypertask-work/labels.py`'s `REVIEW_DEBT_CAPS` row for that board
-(the cards in Checks and AI Review, every label). An urgent ticket and a card already
-in a working column still start, and a board with no row is unchanged.
+The owner checks its label's work limit and the board's review debt before
+starting more work. `labels.py` retains those policy helpers, but the lease
+itself never reads a board or gates a start on board state.
 
 An already running worker:
 
@@ -94,29 +92,29 @@ On the way out the lease prints one line with the worker's own exit code: `lease
 
 A worker is live when the lease is fresh and its PID exists, or when a live agent CLI process (`hax`, `pi`, `codex`, `cursor-agent`, `claude`, `opencode`, `gemini`) names the ticket in its arguments and is not under another worker's lease. A dead PID, a lease older than 15 minutes, a search, a grep or any other command that only reads the ticket is not a live worker.
 
-The lease syncs the card when the worker starts and ends, and takes the ticket as this chat's agent when nobody is assigned to it. A ticket a person or another agent already holds is left alone. Use `reconcile --ticket <KEY>` for a read-only plan and add `--apply` to sync that card.
+The owner assigns the ticket and moves its card when the worker starts and ends.
+Lease never reads, assigns or moves tickets, and never launches a board sync.
+A ticket a person or another agent already holds is left alone.
 
-## One host reconciler
+## Per-owner board checks
 
-`board-reconcile.timer` runs `scripts/board-reconcile --apply` every three minutes.
-No chat starts a board timer or daemon. The host holds one non-blocking lock in
-`~/.local/state/board-reconcile/run.lock` and runs one pass per configured board
-from `hypertask-work/reconcile`'s `BOARDS`, or the `--boards <csv>` override.
-Apply requests `--limit 10` per board; board 15 keeps its existing five-move cap.
-Worker lease start/end syncs remain immediate, scoped to their own ticket.
+Each owner runs `board-check` from its own `agent-loop`, with an explicit board,
+label and its own agent token. No central daemon keeps a shared board list.
 
-Run `board-reconcile` without `--apply` for plans and `WOULD WAKE` output only.
-It makes no board writes, sends no messages and does not advance wake state.
-New Todo, answered waits and red/missing PR checks idle over an hour without a
-live worker wake their labelled chat. A label holding five active cards receives
-no new non-urgent Todo wake. Urgent Todo, answered waits and idle-red PRs bypass
-that cap. Atomic state in `~/.local/state/board-reconcile/state.json` prevents
-unchanged edges waking twice. Delivery failures are logged, not retried each tick.
+```bash
+board-check --board <board-id> --label '<owner-label>' --token-file <agent-token-file>
+agent-loop start --name my-board --session <multibot-session-id> --every 3m \
+  --check "board-check --board <board-id> --label '<owner-label>' --token-file <agent-token-file>" \
+  --prompt 'Check my board and continue the work.'
+```
 
-Use agent tokens only. Boards 13556/2060 default to the Vstack Maintainer session
-token; board 15 uses HT Product Lead. `--token-file`, `HT_BOARD_<id>_TOKEN_FILE`
-and `HT_TOKEN` can override them. A missing or non-agent token skips the board;
-the reconciler never falls back to Valentin's personal CLI login.
+The check is read-only. Exit 0 reports actionable cards and wakes the owner;
+exit 1 means nothing was found; exit 2 means the board could not be read.
+The owner reviews the evidence and makes any needed moves using its own login.
+`agent-loop` delivers only when that owner's Multibot chat is idle.
+
+Install stops, disables and removes the retired central board timer, service
+and command link. Scratch installs only remove files, never call systemd.
 
 `install` also enables `vps-tidy.timer` for nightly `host-tidy --apply` at 03:00.
 The host cleaner removes only stale current-user `/tmp` entries, never git

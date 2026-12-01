@@ -27,6 +27,12 @@ for dest in "${dests[@]}"; do
     ln -s "$ROOT/skills/$name" "$TEST_HOME/$dest/$name"
   done
 done
+# Seed the old daemon, including enabled and dangling links.
+mkdir -p "$TEST_HOME/.config/systemd/user/timers.target.wants"
+printf 'legacy timer\n' > "$TEST_HOME/.config/systemd/user/board-reconcile.timer"
+printf 'legacy service\n' > "$TEST_HOME/.config/systemd/user/board-reconcile.service"
+ln -s ../board-reconcile.timer "$TEST_HOME/.config/systemd/user/timers.target.wants/board-reconcile.timer"
+ln -s "$ROOT/gone/board-reconcile" "$TEST_HOME/.local/bin/board-reconcile"
 printf 'user hook\n' > "$TEST_HOME/.claude/hooks/user-hook.py"
 python3 - "$TEST_HOME/.claude/settings.json" "${retired_hooks[@]}" <<'PY'
 import json
@@ -95,22 +101,26 @@ for run in 1 2; do
     [ ! -L "$TEST_HOME/.local/bin/$name" ]
   done
   [ "$(cat "$TEST_HOME/.claude/hooks/user-hook.py")" = 'user hook' ]
-  for name in ci-key-set repo-tidy vps-state ship-ready-check vstack-feedback excalidraw-share board-reconcile host-tidy agent-loop board-check; do
+  for name in ci-key-set repo-tidy vps-state ship-ready-check vstack-feedback excalidraw-share host-tidy agent-loop board-check; do
     [ -x "$TEST_HOME/.local/bin/$name" ]
   done
-  [ -x "$TEST_HOME/.claude/skills/hypertask-work/reconcile" ]
+  [ -x "$TEST_HOME/.claude/skills/hypertask-work/lease" ]
   # The two paths /usr/bin/gh prints in a budget warning must resolve after an install (VSTA-382).
   [ -s "$TEST_HOME/.local/share/vstack/tools/gh-wrapper/USING-GITHUB.md" ]
   [ -x "$TEST_HOME/.local/share/vstack/tools/gh-wrapper/wait-checks" ]
+  for path in .local/bin/board-reconcile .claude/skills/hypertask-work/reconcile \
+    .config/systemd/user/board-reconcile.timer .config/systemd/user/board-reconcile.service \
+    .config/systemd/user/timers.target.wants/board-reconcile.timer; do
+    [ ! -e "$TEST_HOME/$path" ] && [ ! -L "$TEST_HOME/$path" ]
+  done
   [ "$(readlink -f "$TEST_HOME/.agents/playbooks/fast-shipping.md")" = "$ROOT/playbooks/fast-shipping.md" ]
   [ -e "$TEST_HOME/.claude/skills/hypertask-work/labels.py" ]
   [ -e "$TEST_HOME/.config/systemd/user/vstack-update.timer" ]
-  for unit in board-reconcile vps-tidy; do
+  for unit in vps-tidy; do
     [ -e "$TEST_HOME/.config/systemd/user/$unit.service" ]
     [ -e "$TEST_HOME/.config/systemd/user/$unit.timer" ]
     [ ! -e "$TEST_HOME/.config/systemd/user/timers.target.wants/$unit.timer" ]
   done
-  grep -q 'OnUnitActiveSec=3min' "$TEST_HOME/.config/systemd/user/board-reconcile.timer"
   grep -q 'OnCalendar=\*-\*-\* 03:00:00' "$TEST_HOME/.config/systemd/user/vps-tidy.timer"
   python3 - "$TEST_HOME" <<'PY'
 import json

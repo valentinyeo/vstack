@@ -122,7 +122,7 @@ shopt -s nullglob
 for s in "$SRC"/*/; do
   name=$(basename "$s")
   # hypertask-work holds only scripts now; its SKILL.md moved to skills/hypertask.
-  # The reconcile and lease tools keep their old path, so the folder stays linked.
+  # Lease and login tools keep their old path, so the folder stays linked.
   if [ ! -f "$s/SKILL.md" ] && [ "$name" != hypertask-work ]; then
     continue
   fi
@@ -184,7 +184,6 @@ link_one ship-ready-check "$ROOT/skills/ship-ready/ship-ready-check" "$HOME/.loc
 link_one vps-state "$ROOT/skills/vps-state/vps-state" "$HOME/.local/bin"
 link_one excalidraw-share "$ROOT/skills/excalidraw/excalidraw-share" "$HOME/.local/bin"
 link_one ci-key-set "$ROOT/tools/ci-key-set" "$HOME/.local/bin"
-link_one board-reconcile "$ROOT/scripts/board-reconcile" "$HOME/.local/bin"
 link_one host-tidy "$ROOT/scripts/host-tidy" "$HOME/.local/bin"
 link_one agent-loop "$ROOT/scripts/agent-loop" "$HOME/.local/bin"
 link_one board-check "$ROOT/scripts/board-check" "$HOME/.local/bin"
@@ -379,6 +378,28 @@ if [ -f "$ROOT/scripts/vstack-self-update" ]; then
     echo "vstack install: could not write the vstack-update timer" >&2
   }
 fi
-# Board sync and nightly /tmp cleanup run once per host, never once per chat.
-python3 "$ROOT/scripts/board-reconcile" --write-units "${units[@]}"
+# Board checks now belong to each owner. Stop the legacy daemon before removing
+# its units; a scratch HOME must never talk to the real user's systemd session.
+user_systemctl=(env "XDG_RUNTIME_DIR=/run/user/$(id -u)"
+  "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus" systemctl --user)
+retire_systemd=0
+if [ "${VSTACK_INSTALL_ANYWHERE:-0}" != 1 ] && command -v systemctl >/dev/null 2>&1 &&
+   "${user_systemctl[@]}" show-environment >/dev/null 2>&1; then
+  retire_systemd=1
+  for action in stop disable; do
+    for unit in board-reconcile.timer board-reconcile.service; do
+      "${user_systemctl[@]}" "$action" "$unit" || echo "vstack install: could not $action $unit" >&2
+    done
+  done
+fi
+for config in "$HOME/.config" "${XDG_CONFIG_HOME:-$HOME/.config}"; do
+  rm -f "$config/systemd/user/board-reconcile.timer" "$config/systemd/user/board-reconcile.service" \
+    "$config/systemd/user/timers.target.wants/board-reconcile.timer" \
+    "$config/systemd/user/default.target.wants/board-reconcile.service"
+done
+rm -f "$HOME/.local/bin/board-reconcile"
+if [ "$retire_systemd" = 1 ]; then
+  "${user_systemctl[@]}" daemon-reload || echo "vstack install: systemd daemon-reload failed" >&2
+fi
+# Nightly /tmp cleanup remains host-wide.
 python3 "$ROOT/scripts/host-tidy" --write-units "${units[@]}"
