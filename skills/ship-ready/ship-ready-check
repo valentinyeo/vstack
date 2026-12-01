@@ -280,8 +280,14 @@ def check(repo, home, env):
     elif lane == 'fast-pr':
         detail += '; fast-pr needs no cross-model verifier tooling'
     add('verify', verify and needed, detail, VERIFY_FIX)
-    login = board_login(home, env)
-    add('board-login', login, 'Own board login found' if login else 'Own board login missing or empty',
+    # A plan-pick subworker has no Hypertask board identity by design (VSTA-393).
+    # An owner chat still needs its own login.
+    if env.get('PLAN_PICK_WORKER') == '1':
+        login, detail = True, 'Subworker (no board identity by design)'
+    else:
+        login = board_login(home, env)
+        detail = 'Own board login found' if login else 'Own board login missing or empty'
+    add('board-login', login, detail,
         'Get your own agent login via /hypertask references/identity.md, never Valentin\'s login.')
     version = read(home / '.local/state/vstack/skills/valentin-mode/VERSION')
     count = re.search(r'^count=(\d+)\s*$', version, re.M)
@@ -346,6 +352,15 @@ def self_test():
         (repo / '.verify-exempt').write_text('pure docs repo: no feature to drive\n')
         assert result_of(check(repo, home, env), 'verify')['ok']
         assert check(repo, home, env)['ok']
+        # VSTA-393: a plan-pick subworker carries no board identity by design,
+        # while an owner chat with no token still fails board-login.
+        owner_env = {key: value for key, value in env.items() if key != 'HYPERTASKS_JWT_TOKEN'}
+        assert not result_of(check(repo, home, owner_env), 'board-login')['ok'], 'owner needs login'
+        worker_env = dict(owner_env, PLAN_PICK_WORKER='1')
+        worker = check(repo, home, worker_env)
+        assert result_of(worker, 'board-login')['ok'], 'subworker passes board-login'
+        assert result_of(worker, 'board-login')['detail'] == 'Subworker (no board identity by design)'
+        assert worker['ok'], 'subworker passes every item'
         # VSTA-390: fast-pr is the middle lane. It passes on the same five items
         # without cross-model verifier tooling, and still needs a real verify proof.
         original = ROOT
@@ -373,6 +388,7 @@ def self_test():
         (repo / '.ship-lane').write_text('fast\n')
         assert check(repo, home, env)['ok']
     print('ship-ready-check self-test: all 5 fail empty; all 5 pass configured; '
+          'a plan-pick subworker passes board-login with no token and an owner does not; '
           'fast-pr passes without cross-model verifier tooling and still needs verify; '
           'invalid lanes fail; pytest-only CI and a one-line stub fail verify; '
           'a real skill or .verify-exempt passes')

@@ -314,6 +314,25 @@ jobs:
         path.unlink()
         self.assertFalse(self.result('board-login')['ok'])
 
+    def test_plan_pick_subworker_passes_board_login_without_a_token(self):
+        # VSTA-393: plan-pick subworkers have no Hypertask board identity by
+        # design, so the readiness audit must not block them. An owner chat with
+        # no token still fails, because it owns a board identity.
+        self.configured()
+        del self.env['HYPERTASKS_JWT_TOKEN']
+        owner = self.result('board-login')
+        self.assertFalse(owner['ok'], 'an owner chat still needs its own login')
+        self.assertTrue(owner['fix'])
+        self.env['PLAN_PICK_WORKER'] = '1'
+        worker = self.result('board-login')
+        self.assertTrue(worker['ok'])
+        self.assertEqual(worker['detail'], 'Subworker (no board identity by design)')
+        self.assertTrue(READY.check(self.repo, self.home, self.env)['ok'])
+        self.env['PLAN_PICK_WORKER'] = '0'
+        self.assertFalse(self.result('board-login')['ok'], 'only the exact worker flag counts')
+        del self.env['PLAN_PICK_WORKER']
+        self.assertFalse(self.result('board-login')['ok'])
+
     def test_board_tab_lookup_uses_selected_home(self):
         self.env['MULTIPROMPT_TAB'] = 'tab-123'
         names = self.put('.local/state/multiprompt/chat-names.json',
