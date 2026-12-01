@@ -49,6 +49,13 @@ if [ ! -d "$SRC" ]; then
   exit 1
 fi
 
+# Git leaves a retired skill's __pycache__ behind, so the shared checkout kept
+# folders like skills/board-drain with only bytecode in them (VSTA-375). Clear
+# them before linking, so no dead folder or ghost hook bytecode lingers.
+if [ -f "$ROOT/scripts/prune-zombies" ]; then
+  python3 "$ROOT/scripts/prune-zombies" "$ROOT" || echo "vstack install: prune-zombies failed; retired folders may remain" >&2
+fi
+
 # One copy of the repo. The stable path points at this checkout.
 # pwd -P so a second run cannot replace that path with a link to itself.
 if [ "$ROOT" = "$SHARE" ]; then

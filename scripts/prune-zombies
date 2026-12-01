@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""Remove leftovers that git cannot remove after a skill, tool or hook retires.
+
+Git drops a retired file but leaves its untracked __pycache__ behind, so the
+shared checkout keeps folders such as skills/board-drain that hold nothing but
+bytecode. This removes bytecode whose source is gone, and folders under skills/
+and tools/ that hold no file outside __pycache__. Any real file keeps its folder.
+"""
+import argparse
+import importlib.util
+import os
+from pathlib import Path
+import shutil
+import sys
+
+BYTECODE_DIRS = ('hooks', 'scripts')
+FOLDER_PARENTS = ('skills', 'tools')
+
+
+def say(message):
+    print(f'vstack install: {message}', file=sys.stderr)
+
+
+def has_source(pyc):
+    try:
+        source = Path(importlib.util.source_from_cache(str(pyc)))
+    except ValueError:
+        return True
+    return source.exists() or source.with_suffix('').exists()
+
+
+def prune_bytecode(root):
+    removed = []
+    for folder in BYTECODE_DIRS:
+        cache = root / folder / '__pycache__'
+        if not cache.is_dir() or cache.is_symlink():
+            continue
+        for pyc in sorted(cache.glob('*.pyc')):
+            if not has_source(pyc):
+                pyc.unlink()
+                removed.append(pyc)
+                say(f'removed stale bytecode {pyc}')
+        if not any(cache.iterdir()):
+            cache.rmdir()
+    return removed
+
+
+def is_dead(folder):
+    for current, dirs, files in os.walk(folder, followlinks=False):
+        parts = Path(current).relative_to(folder).parts
+        if '__pycache__' in parts:
+            continue
+        if files or any((Path(current) / name).is_symlink() for name in dirs):
+            return False
+    return True
+
+
+def prune_dead_dirs(root):
+    removed = []
+    for parent in FOLDER_PARENTS:
+        base = root / parent
+        if not base.is_dir():
+            continue
+        for folder in sorted(base.iterdir()):
+            if folder.is_symlink() or not folder.is_dir() or not is_dead(folder):
+                continue
+            shutil.rmtree(folder)
+            removed.append(folder)
+            say(f'removed retired folder {folder}')
+    return removed
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('root', type=Path, help='vstack checkout to clean')
+    args = parser.parse_args(argv)
+    root = args.root.resolve()
+    prune_bytecode(root)
+    prune_dead_dirs(root)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
