@@ -13,6 +13,9 @@ import time
 
 TOKENS = '.config/hypertask-agents/credentials/sessions'
 STATE = '.local/state/reconcile-auto'
+# The Multibot store that names a session id, and the key a chat carries it in.
+METADATA = '.multibot/metadata.json'
+SESSION_ID = 'MULTIBOT_SESSION_ID'
 # The environment keys a chat's own process carries its Multibot tab in.
 TAB_KEYS = ('MULTIPROMPT_TAB', 'ZSB_SESSION', 'MULTIBOT_SESSION')
 TOKEN_FILE = 'HYPERTASK_AGENT_TOKEN_FILE'
@@ -130,6 +133,44 @@ def agent_name(path):
     return ' '.join(stem.replace('-', ' ').split())
 
 
+def metadata_path(home):
+    return Path(home) / METADATA
+
+
+def session_title(home, session_id):
+    """The Multibot title a session id carries, or '' when the store cannot name it.
+
+    A chat started in an Antigravity shell carries only its session id, so this
+    file is the one place its own agent name can come from. Missing, malformed
+    or unnamed is quiet: the caller falls through to its next lookup.
+    """
+    ident = str(session_id or '').strip()
+    if not ident:
+        return ''
+    try:
+        store = json.loads(metadata_path(home).read_text())
+    except (OSError, ValueError, AttributeError):
+        return ''
+    sessions = store.get('sessions') if isinstance(store, dict) else None
+    entry = sessions.get(ident) if isinstance(sessions, dict) else None
+    return str(entry.get('title') or '').strip() if isinstance(entry, dict) else ''
+
+
+def multibot_name(env, where):
+    """The agent name this chat's Multibot session id carries, or '' when it names no agent."""
+    name = session_title(where, env.get(SESSION_ID))
+    return '' if not name or is_person(name) else name
+
+
+def multibot_login(env, where):
+    """(name, path, source) for MULTIBOT_SESSION_ID when its token exists, else None."""
+    name = multibot_name(env, where)
+    if not name:
+        return None
+    path = token_path(where, name)
+    return (name, path, SESSION_ID) if path.is_file() else None
+
+
 def token_file_login(env, where):
     """(name, path, source) for HYPERTASK_AGENT_TOKEN_FILE, or None when it is unset.
 
@@ -174,7 +215,7 @@ def tab_login(env, where):
 
 
 def name_login(env=None):
-    """This chat's name from SHIP_SESSION_NAME or its tab, token file or not, or ''.
+    """This chat's name from SHIP_SESSION_NAME, its tab, or its Multibot session, or ''.
 
     The order matches `login`, and a person's name never resolves.
     """
@@ -185,7 +226,9 @@ def name_login(env=None):
         return name
     tab = str(env.get('MULTIPROMPT_TAB') or '').strip()
     name = session_name(where, tab) if tab else ''
-    return '' if is_person(name) else name
+    if name and not is_person(name):
+        return name
+    return multibot_name(env, where)
 
 
 def tab_chat_name(env=None):
@@ -225,14 +268,16 @@ def login(env=None):
     """(name, token path, source) for this chat's own login, or None when it has none.
 
     The order is HYPERTASK_AGENT_TOKEN_FILE, then SHIP_SESSION_NAME, then the tab
-    name; `source` names which one the path came from. A path may not exist yet:
-    the caller decides whether a missing token is its own setup gap (the hook) or
-    a reason to stay quiet (the lease).
+    name, then MULTIBOT_SESSION_ID; `source` names which one the path came from.
+    A path may not exist yet: the caller decides whether a missing token is its
+    own setup gap (the hook) or a reason to stay quiet (the lease). The Multibot
+    store is quieter still (VSTA-389): an unnamed or untokened session is simply
+    not a login, so a plain Antigravity shell never errors on it.
     """
     env = os.environ if env is None else env
     where = home(env)
     return (token_file_login(env, where) or ship_name_login(env, where)
-            or tab_login(env, where))
+            or tab_login(env, where) or multibot_login(env, where))
 
 
 def login_for_session(env=None):

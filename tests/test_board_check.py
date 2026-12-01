@@ -9,6 +9,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -68,6 +69,8 @@ class BoardCheckTest(unittest.TestCase):
         kwargs.setdefault('now', self.now)
         kwargs.setdefault('leases', self.leases)
         kwargs.setdefault('procs', self.procs)
+        # No host systemd in a test: units are seeded, never listed.
+        kwargs.setdefault('units', set())
         return m.check(1, 'agent-token', **kwargs)
 
     def lease(self, key, beat, pid=None):
@@ -80,7 +83,8 @@ class BoardCheckTest(unittest.TestCase):
         (entry / 'cmdline').write_bytes(b'\0'.join(part.encode() for part in argv) + b'\0')
 
     def run_main(self, argv, cards=()):
-        with mock.patch.object(m, 'fetch', lambda board, token, run=None: [card(*row) for row in cards]):
+        with mock.patch.object(m, 'fetch', lambda board, token, run=None: [card(*row) for row in cards]), \
+                mock.patch.object(m, 'running_units', set):
             out, err = io.StringIO(), io.StringIO()
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                 code = m.main(argv)
@@ -130,6 +134,39 @@ class BoardCheckTest(unittest.TestCase):
         self.assertEqual(len(self.found(cards)['stale_doing']), 1)
         self.proc(999997, ['/usr/bin/pi', 'work on VSTA-1'])
         self.assertEqual(self.found(cards)['stale_doing'], [])
+
+    def test_a_running_detached_unit_keeps_a_doing_card_live(self):
+        # VSTA-389: a systemd-run worker beats no lease and runs no agent argv of
+        # its own, so only its unit name says the card has somebody on it.
+        cards = [card('VSTA-380', 'Doing'), card('VSTA-381', 'Doing')]
+        units = {'plan-pick-VSTA-380-1796130515.service', 'unrelated.service'}
+        found = self.found(cards, units=units)
+        self.assertEqual([row['key'] for row in found['stale_doing']], ['VSTA-381'])
+        self.assertEqual(self.found(cards)['stale_doing'][0]['key'], 'VSTA-380')
+
+    def test_unit_names_need_the_key_at_a_token_boundary(self):
+        cases = [('vstack-vsta-380-123.service', True),
+                 ('plan-pick-vsta-380.service', True),
+                 ('plan-pick-VSTA-3800-1.service', False),
+                 ('plan-pick-VSTA-38-1.service', False),
+                 ('vsta-380-old.service', True)]
+        for name, live in cases:
+            with self.subTest(name=name):
+                self.assertEqual(m.unit_live('VSTA-380', {name}), live)
+
+    def test_systemd_unavailable_fails_open(self):
+        for error in (OSError('no systemctl'),
+                      subprocess.SubprocessError('timed out')):
+            with self.subTest(error=type(error).__name__):
+                with mock.patch.object(m.subprocess, 'run', side_effect=error):
+                    self.assertEqual(m.running_units(), set())
+        with mock.patch.object(m.subprocess, 'run',
+                               return_value=mock.Mock(returncode=1, stdout='')):
+            self.assertEqual(m.running_units(), set())
+        listed = mock.Mock(returncode=0, stdout='plan-pick-VSTA-380-1.service loaded running\n')
+        with mock.patch.object(m.subprocess, 'run', return_value=listed):
+            self.assertEqual(m.running_units(), {'plan-pick-VSTA-380-1.service'})
+            self.assertTrue(m.unit_live('VSTA-380'))
 
     def test_needs_review_and_todo(self):
         cards = [card('VSTA-1', 'AI Review'), card('VSTA-2', 'qa'),

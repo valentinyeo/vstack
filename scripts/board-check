@@ -105,8 +105,38 @@ def process_live(key, directory=None):
     return False
 
 
-def worker_live(key, now, leases=None, procs=None):
-    return live_lease(key, now, leases) or process_live(key, procs)
+def running_units():
+    """The running user systemd service units, empty when systemd answers nothing."""
+    try:
+        result = subprocess.run(['systemctl', '--user', 'list-units', '--type=service',
+                                 '--state=running', '--no-legend', '--plain'],
+                                capture_output=True, text=True, timeout=2, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    if result.returncode:
+        return set()
+    names = set()
+    for line in result.stdout.splitlines():
+        fields = line.split()
+        if fields:
+            names.add(fields[0])
+    return names
+
+
+def unit_live(key, units=None):
+    """A running detached worker unit whose name carries this ticket key.
+
+    `plan-pick-VSTA-380-1796130515.service` starts no agent process of its own
+    name and beats no lease, so only the unit name says the card has a worker
+    (VSTA-389). No systemd, no answer: the card falls back to the other checks.
+    """
+    needle = re.compile(r'(?<![A-Za-z0-9])' + re.escape(key) + r'(?![A-Za-z0-9])', re.I)
+    return any(needle.search(str(name)) for name in (running_units() if units is None else units))
+
+
+def worker_live(key, now, leases=None, procs=None, units=None):
+    return (live_lease(key, now, leases) or process_live(key, procs)
+            or unit_live(key, units))
 
 
 def section_name(task):
@@ -193,10 +223,12 @@ def fetch(board, token, run=None):
     return cards
 
 
-def check(board, token, include=(), exclude=(), run=None, now=None, leases=None, procs=None):
+def check(board, token, include=(), exclude=(), run=None, now=None, leases=None, procs=None,
+          units=None):
     """Group the actionable cards: stale doing, waiting review, and untouched backlog."""
     cards = fetch(board, token, run)
     now = time.time() if now is None else now
+    units = running_units() if units is None else units
     include, exclude = label_forms(include), label_forms(exclude)
     found = {'stale_doing': [], 'needs_review': [], 'todo': []}
     for task in cards:
@@ -206,7 +238,7 @@ def check(board, token, include=(), exclude=(), run=None, now=None, leases=None,
         column = section_name(task)
         kind = ('stale_doing' if column in STALE else 'needs_review' if column in REVIEW
                 else 'todo' if column in BACKLOG else None)
-        if kind and (kind == 'todo' or not worker_live(key, now, leases, procs)):
+        if kind and (kind == 'todo' or not worker_live(key, now, leases, procs, units)):
             found[kind].append({'key': key, 'title': str(task.get('title') or '').strip(),
                                 'section': column})
     for rows in found.values():

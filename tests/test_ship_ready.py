@@ -43,7 +43,8 @@ class ShipReady(unittest.TestCase):
         # Do not inherit a developer's real board identity or worker tools.
         self.env = {key: value for key, value in os.environ.items()
                     if key not in ('HYPERTASKS_JWT_TOKEN', 'HYPERTASK_AGENT_TOKEN_FILE',
-                                   'SHIP_SESSION_NAME', 'MULTIPROMPT_TAB', 'GIT_DIR', 'GIT_WORK_TREE')}
+                                   'SHIP_SESSION_NAME', 'MULTIPROMPT_TAB', 'MULTIBOT_SESSION_ID', 'GIT_DIR',
+                                   'GIT_WORK_TREE')}
         self.env.update(HOME=str(self.home), PATH='')
 
     def put(self, relative, text, home=False):
@@ -256,6 +257,25 @@ jobs:
         self.assertTrue(self.result('board-login')['ok'])
         names.write_text(json.dumps({'tab-123': {'name': 'Valentin Yeo'}}))
         self.put('.config/hypertask-agents/credentials/sessions/valentin-yeo-agent-token', 'owner-token', home=True)
+        self.assertFalse(self.result('board-login')['ok'])
+
+    def test_board_login_from_a_multibot_session_id(self):
+        # VSTA-389: a plain Antigravity shell sets no token and no name, only its
+        # Multibot session id; the store beside it names the chat's own login.
+        self.put('.multibot/metadata.json',
+                 json.dumps({'sessions': {'sess-1': {'title': 'Vstack Maintainer'}}}), home=True)
+        token = self.put('.config/hypertask-agents/credentials/sessions/'
+                         'vstack-maintainer-agent-token', '', home=True)
+        self.env['MULTIBOT_SESSION_ID'] = 'sess-1'
+        self.assertFalse(self.result('board-login')['ok'])
+        token.write_text('agent-token')
+        self.assertTrue(self.result('board-login')['ok'])
+        self.put('.multibot/metadata.json', 'not json', home=True)
+        self.assertFalse(self.result('board-login')['ok'])
+        self.put('.multibot/metadata.json',
+                 json.dumps({'sessions': {'sess-1': {'title': 'Valentin Yeo'}}}), home=True)
+        self.put('.config/hypertask-agents/credentials/sessions/valentin-yeo-agent-token',
+                 'owner-token', home=True)
         self.assertFalse(self.result('board-login')['ok'])
 
     def test_workers_version_and_permissions(self):

@@ -130,6 +130,77 @@ class LoginForSession(unittest.TestCase):
         self.assertEqual(session.name_login(self.env(MULTIPROMPT_TAB='live-test')), '')
 
 
+class MultibotSessionLogin(unittest.TestCase):
+    """VSTA-389: a plain Antigravity shell carries only its Multibot session id."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.home = Path(self.temp.name)
+
+    def env(self, **values):
+        return {'HOME': str(self.home), **values}
+
+    def token(self, name):
+        path = session.token_path(self.home, name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('secret\n')
+        return path
+
+    def metadata(self, text):
+        path = session.metadata_path(self.home)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        return path
+
+    def sessions(self, entries):
+        return self.metadata(json.dumps({'sessions': entries}))
+
+    def test_the_session_id_names_the_login(self):
+        self.sessions({'abc-123': {'title': 'Vstack Maintainer'}})
+        path = self.token('Vstack Maintainer')
+        found = session.login(self.env(MULTIBOT_SESSION_ID='abc-123'))
+        self.assertEqual(found, ('Vstack Maintainer', path, 'MULTIBOT_SESSION_ID'))
+        self.assertEqual(found[1].name, 'vstack-maintainer-agent-token')
+        self.assertEqual(session.login_for_session(self.env(MULTIBOT_SESSION_ID='abc-123')),
+                         ('Vstack Maintainer', path))
+        self.assertEqual(session.name_login(self.env(MULTIBOT_SESSION_ID='abc-123')),
+                         'Vstack Maintainer')
+
+    def test_an_unnamed_or_missing_store_is_quiet(self):
+        self.assertIsNone(session.login(self.env(MULTIBOT_SESSION_ID='abc-123')))
+        for text in ('not json', '[]', '{"sessions": 3}',
+                     json.dumps({'sessions': {'abc-123': 'Vstack Maintainer'}}),
+                     json.dumps({'sessions': {'other': {'title': 'Vstack Maintainer'}}})):
+            with self.subTest(text=text[:20]):
+                self.metadata(text)
+                self.token('Vstack Maintainer')
+                self.assertIsNone(session.login(self.env(MULTIBOT_SESSION_ID='abc-123')))
+
+    def test_a_session_with_no_token_file_is_no_login(self):
+        self.sessions({'abc-123': {'title': 'Vstack Maintainer'}})
+        self.assertIsNone(session.login(self.env(MULTIBOT_SESSION_ID='abc-123')))
+
+    def test_a_persons_session_title_never_names_a_login(self):
+        self.sessions({'abc-123': {'title': 'Valentin Yeo'}})
+        self.token('Valentin Yeo')
+        self.assertIsNone(session.login(self.env(MULTIBOT_SESSION_ID='abc-123')))
+
+    def test_a_stronger_login_still_wins(self):
+        self.sessions({'abc-123': {'title': 'Vstack Maintainer'}})
+        self.token('Vstack Maintainer')
+        ship_token = self.token('Mobile Designer')
+        self.assertEqual(session.login_for_session(
+            self.env(MULTIBOT_SESSION_ID='abc-123', SHIP_SESSION_NAME='Mobile Designer')),
+            ('Mobile Designer', ship_token))
+        path = session.chat_names_path(self.home)
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({'live-test': {'name': 'Test Chat', 'at': 100}}))
+        self.assertEqual(session.login_for_session(
+            self.env(MULTIBOT_SESSION_ID='abc-123', MULTIPROMPT_TAB='live-test')),
+            ('Test Chat', session.token_path(self.home, 'Test Chat')))
+
+
 class BorrowedLogin(unittest.TestCase):
     """VSTA-306: a chat never acts as a login the environment names for another chat."""
 
