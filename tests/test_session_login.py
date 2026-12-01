@@ -13,7 +13,7 @@ spec.loader.exec_module(session)
 
 
 class LoginForSession(unittest.TestCase):
-    """A temp HOME only: no real roster, chat-name file, token store or /proc."""
+    """A temp HOME only: no real chat-name file, token store or /proc."""
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -29,10 +29,10 @@ class LoginForSession(unittest.TestCase):
         path.write_text('secret\n')
         return path
 
-    def roster(self, tab, name):
-        path = session.roster_path(self.home)
+    def chat_name(self, tab, name):
+        path = session.chat_names_path(self.home)
         path.parent.mkdir(parents=True)
-        path.write_text(json.dumps({'rows': [{'tmux': tab, 'multibot': name}]}))
+        path.write_text(json.dumps({tab: {'name': name, 'at': 100}}))
 
     def test_no_tab_uses_ship_session_name_token(self):
         path = self.token('HT Test Agent')
@@ -47,7 +47,7 @@ class LoginForSession(unittest.TestCase):
                 self.assertIsNone(session.login_for_session(self.env(SHIP_SESSION_NAME=name)))
 
     def test_a_tab_does_not_beat_ship_session_name(self):
-        self.roster('live-test', 'HT Mobile Design')
+        self.chat_name('live-test', 'HT Mobile Design')
         self.token('HT Mobile Design')
         ship_token = self.token('Mobile Designer')
         login = session.login_for_session(
@@ -55,26 +55,26 @@ class LoginForSession(unittest.TestCase):
         self.assertEqual(login, ('Mobile Designer', ship_token))
 
     def test_a_tab_with_no_token_still_yields_to_ship_session_name(self):
-        self.roster('live-test', 'HT Mobile Design')
+        self.chat_name('live-test', 'HT Mobile Design')
         ship_token = self.token('Mobile Designer')
         login = session.login_for_session(
             self.env(MULTIPROMPT_TAB='live-test', SHIP_SESSION_NAME='Mobile Designer'))
         self.assertEqual(login, ('Mobile Designer', ship_token))
 
     def test_the_tab_names_the_login_when_ship_session_name_is_unset(self):
-        self.roster('live-test', 'Test Chat')
+        self.chat_name('live-test', 'Test Chat')
         tab_token = self.token('Test Chat')
         login = session.login_for_session(self.env(MULTIPROMPT_TAB='live-test'))
         self.assertEqual(login, ('Test Chat', tab_token))
 
     def test_a_tab_still_names_the_login_when_ship_session_name_is_a_persons(self):
-        self.roster('live-test', 'Test Chat')
+        self.chat_name('live-test', 'Test Chat')
         login = session.login_for_session(
             self.env(MULTIPROMPT_TAB='live-test', SHIP_SESSION_NAME='Valentins Claude Code'))
         self.assertEqual(login, ('Test Chat', session.token_path(self.home, 'Test Chat')))
 
     def test_a_token_file_wins_over_ship_session_name_and_the_tab(self):
-        self.roster('live-test', 'Test Chat')
+        self.chat_name('live-test', 'Test Chat')
         self.token('Test Chat')
         self.token('Mobile Designer')
         explicit = self.home / 'given-agent-token'
@@ -106,7 +106,7 @@ class LoginForSession(unittest.TestCase):
         path = self.token('HT Test Agent')
         self.assertEqual(session.login(self.env(SHIP_SESSION_NAME='HT Test Agent')),
                          ('HT Test Agent', path, 'SHIP_SESSION_NAME'))
-        self.roster('live-test', 'Test Chat')
+        self.chat_name('live-test', 'Test Chat')
         self.assertEqual(session.login(self.env(MULTIPROMPT_TAB='live-test'))[2], 'MULTIPROMPT_TAB')
         self.assertIsNone(session.login(self.env()))
 
@@ -120,13 +120,13 @@ class LoginForSession(unittest.TestCase):
     def test_name_login_names_a_chat_with_no_token(self):
         self.assertEqual(session.name_login(self.env(SHIP_SESSION_NAME='No Token Chat')),
                          'No Token Chat')
-        self.roster('live-test', 'Test Chat')
+        self.chat_name('live-test', 'Test Chat')
         self.assertEqual(session.name_login(self.env(MULTIPROMPT_TAB='live-test')), 'Test Chat')
         self.assertEqual(session.name_login(self.env()), '')
 
     def test_name_login_never_names_a_person(self):
         self.assertEqual(session.name_login(self.env(SHIP_SESSION_NAME='Valentin Yeo')), '')
-        self.roster('live-test', 'Valentins Claude Code')
+        self.chat_name('live-test', 'Valentins Claude Code')
         self.assertEqual(session.name_login(self.env(MULTIPROMPT_TAB='live-test')), '')
 
 
@@ -137,9 +137,9 @@ class BorrowedLogin(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.home = Path(self.temp.name)
-        path = session.roster_path(self.home)
+        path = session.chat_names_path(self.home)
         path.parent.mkdir(parents=True)
-        path.write_text(json.dumps({'rows': [{'tmux': 'live-htf', 'multibot': 'HT Features'}]}))
+        path.write_text(json.dumps({'live-htf': {'name': 'HT Features', 'at': 100}}))
 
     def env(self, **values):
         return {'HOME': str(self.home), **values}

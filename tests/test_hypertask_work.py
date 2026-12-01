@@ -2756,11 +2756,11 @@ class LeaseTest(unittest.TestCase):
             self.assertFalse(lease.sync_card('SOFT-1', 'start', {'HOME': str(self.directory)}))
 
     def tab_home(self, tab, chat):
-        """A HOME with one roster row: this `tab` is this `chat`."""
+        """A HOME with one chat-name entry: this `tab` is this `chat`."""
         home = self.directory / 'home'
-        roster = lease.session.roster_path(home)
-        roster.parent.mkdir(parents=True, exist_ok=True)
-        roster.write_text(json.dumps({'rows': [{'tmux': tab, 'multibot': chat}]}))
+        names = lease.session.chat_names_path(home)
+        names.parent.mkdir(parents=True, exist_ok=True)
+        names.write_text(json.dumps({tab: {'name': chat, 'at': 100}}))
         return home
 
     def add_token(self, home, name):
