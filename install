@@ -184,12 +184,6 @@ link_one ship-ready-check "$ROOT/skills/ship-ready/ship-ready-check" "$HOME/.loc
 link_one vps-state "$ROOT/skills/vps-state/vps-state" "$HOME/.local/bin"
 link_one excalidraw-share "$ROOT/skills/excalidraw/excalidraw-share" "$HOME/.local/bin"
 link_one ci-key-set "$ROOT/tools/ci-key-set" "$HOME/.local/bin"
-# /usr/bin/gh prints both of these in a budget warning. In the shared checkout they already
-# sit at $SHARE/tools/gh-wrapper, so a scratch install links them and a self-link is skipped.
-if [ "$ROOT" != "$SHARE_REAL" ]; then
-  link_one USING-GITHUB.md "$ROOT/tools/gh-wrapper/USING-GITHUB.md" "$SHARE/tools/gh-wrapper"
-  link_one wait-checks "$ROOT/tools/gh-wrapper/wait-checks" "$SHARE/tools/gh-wrapper"
-fi
 link_one board-reconcile "$ROOT/scripts/board-reconcile" "$HOME/.local/bin"
 link_one host-tidy "$ROOT/scripts/host-tidy" "$HOME/.local/bin"
 link_one agent-loop "$ROOT/scripts/agent-loop" "$HOME/.local/bin"
