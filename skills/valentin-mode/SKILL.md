@@ -47,7 +47,8 @@ hooks:
 
 ## Designing
 
-Design work follows [designing.md](designing.md).
+- **Proven UX only:** never invent novel or clever UX patterns (such as a manual update button in a sidebar). Every proposed UI or interaction must use common, empirically proven, tried-and-tested UX that people already know; the older and more familiar, the better. Anchor every proposal on a mainstream, widely used product that already ships that exact pattern (for example macOS, iOS, Chrome, Slack, Linear, VS Code, or a massive benchmark tool like Superhuman); never pitch invented controls that lack real-world precedent.
+- Design work follows [designing.md](designing.md).
 
 ## Changing the rules
 
