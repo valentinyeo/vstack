@@ -84,6 +84,68 @@ class CiKeySetTests(unittest.TestCase):
         self.assertFalse((self.root / "received").exists())
         self.assertFalse(any(call[:2] == ["secret", "set"] for call in self.calls()))
 
+    def test_empty_and_whitespace_values_refused_before_gh(self):
+        for name, value in (("empty", ""), ("newline only", "\n"),
+                            ("whitespace only", "   \n"),
+                            ("tabs and newlines", "\t\n \n\t")):
+            with self.subTest(case=name):
+                result = self.run_tool("valentinyeo/vstack", "OPENCODE_API_KEY",
+                                       login=value)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("empty or whitespace-only", result.stderr)
+                self.assert_not_set(result)
+                self.assertEqual(self.calls(), [])
+
+    def test_short_value_refused_before_gh(self):
+        for value in ("abc", "1234567", "  ab12  \n"):
+            with self.subTest(value=value):
+                result = self.run_tool("valentinyeo/vstack", "OPENCODE_API_KEY",
+                                       login=value)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("shorter than 8 non-whitespace characters", result.stderr)
+                self.assertIn("--allow-short", result.stderr)
+                self.assert_not_set(result)
+                self.assertEqual(self.calls(), [])
+
+    def test_allow_short_permits_an_intended_short_value(self):
+        result = self.run_tool("valentinyeo/vstack", "OPENCODE_API_KEY",
+                               "--allow-short", login="abc")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / "received").read_bytes(), b"abc")
+        self.assertEqual(self.calls()[-1],
+                         ["secret", "set", "OPENCODE_API_KEY", "--repo", "valentinyeo/vstack"])
+
+    def test_allow_short_still_refuses_an_empty_value(self):
+        for value in ("", "\n", "   \n"):
+            with self.subTest(value=value):
+                result = self.run_tool("valentinyeo/vstack", "OPENCODE_API_KEY",
+                                       "--allow-short", login=value)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("empty or whitespace-only", result.stderr)
+                self.assert_not_set(result)
+                self.assertEqual(self.calls(), [])
+
+    def test_normal_value_reaches_gh_unchanged(self):
+        secret = "fake-plan-login-99887766\n{\"token\":\"not-real\"}\n"
+        result = self.run_tool("valentinyeo/vstack", "OPENCODE_API_KEY", login=secret)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / "received").read_bytes(), secret.encode())
+        self.assertEqual(self.calls()[-1],
+                         ["secret", "set", "OPENCODE_API_KEY", "--repo", "valentinyeo/vstack"])
+
+    def test_from_file_empty_or_short_is_refused_without_gh(self):
+        for content in ("", "\n", "   \n", "abc"):
+            with self.subTest(content=content):
+                path = self.root / "login"
+                path.write_text(content)
+                result = self.run_tool("valentinyeo/vstack", "OPENCODE_API_KEY",
+                                       "--from-file", str(path))
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assert_not_set(result)
+                self.assertEqual(self.calls(), [])
+                self.assertEqual(path.read_text(), content)
+
     def test_stdin_each_allowed_name_and_owner(self):
         for owner in ("valentinyeo", "hypertask-ai"):
             for name in ("PSTACK_OPENCODE_API_KEY", "OPENCODE_API_KEY", "AI_GATEWAY_API_KEY"):

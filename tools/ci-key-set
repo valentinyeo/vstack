@@ -2,17 +2,29 @@
 set +x +v
 set -euo pipefail
 
-if [[ $# != 2 && $# != 4 ]]; then
-  echo 'Usage: ci-key-set <owner/repo> <SECRET_NAME> [--from-file PATH]' >&2
+usage() {
+  echo 'Usage: ci-key-set <owner/repo> <SECRET_NAME> [--from-file PATH] [--allow-short]' >&2
   exit 2
+}
+
+positional=()
+allow_short=0
+for arg in "$@"; do
+  if [[ $arg == --allow-short ]]; then
+    allow_short=1
+  else
+    positional+=("$arg")
+  fi
+done
+if [[ ${#positional[@]} != 2 && ${#positional[@]} != 4 ]]; then
+  usage
 fi
-if [[ $# == 4 && $3 != --from-file ]]; then
-  echo 'Usage: ci-key-set <owner/repo> <SECRET_NAME> [--from-file PATH]' >&2
-  exit 2
+if [[ ${#positional[@]} == 4 && ${positional[2]} != --from-file ]]; then
+  usage
 fi
 
-repo=${1,,}
-name=$2
+repo=${positional[0],,}
+name=${positional[1]}
 case "$name" in
   PSTACK_OPENCODE_API_KEY|OPENCODE_API_KEY|AI_GATEWAY_API_KEY) ;;
   *)
@@ -24,13 +36,33 @@ if [[ ! $repo =~ ^(valentinyeo|hypertask-ai)/[a-z0-9_.-]+$ ]]; then
   echo 'ci-key-set: repository must be under valentinyeo/ or hypertask-ai/.' >&2
   exit 2
 fi
-if [[ $# == 4 ]]; then
-  if [[ ! -f $4 || ! -r $4 ]]; then
+if [[ ${#positional[@]} == 4 ]]; then
+  file=${positional[3]}
+  if [[ ! -f $file || ! -r $file ]]; then
     echo 'ci-key-set: --from-file needs a readable file.' >&2
     exit 2
   fi
 elif [[ -t 0 ]]; then
   echo 'ci-key-set: pipe the login on stdin or use --from-file; see ~/.claude/reference/keys.md.' >&2
+  exit 2
+fi
+
+# Read the value once, before touching gh, so an empty or truncated upstream
+# read is refused instead of overwriting a live secret with nothing.
+# The trailing sentinel keeps every newline the caller piped in.
+if [[ ${#positional[@]} == 4 ]]; then
+  value=$(cat -- "$file"; printf x)
+else
+  value=$(cat; printf x)
+fi
+value=${value%x}
+nonspace=${value//[[:space:]]/}
+if [[ -z $nonspace ]]; then
+  echo 'ci-key-set: refused an empty or whitespace-only value; no secret was set. A vault read probably failed upstream, so check it and pipe the login again.' >&2
+  exit 2
+fi
+if [[ $allow_short == 0 && ${#nonspace} -lt 8 ]]; then
+  echo 'ci-key-set: refused a value shorter than 8 non-whitespace characters, which usually means a failed upstream read; no secret was set. Pass --allow-short if this short value is intended.' >&2
   exit 2
 fi
 
@@ -40,20 +72,13 @@ if ! metadata=$(gh api --method GET "repos/$repo" --jq \
   echo 'ci-key-set: could not check the repository; no secret was set.' >&2
   exit 1
 fi
-if [[ ${metadata,,} != "$repo"$'\tallowed' ]]; then
+if [[ ${metadata,,} != "$repo"$'\t'allowed ]]; then
   echo 'ci-key-set: repository check refused a public-repository fork or an unexpected repository; no secret was set.' >&2
   exit 1
 fi
 
-if [[ $# == 4 ]]; then
-  if ! gh secret set "$name" --repo "$repo" >/dev/null 2>&1 < "$4"; then
-    echo 'ci-key-set: GitHub could not set the secret.' >&2
-    exit 1
-  fi
-else
-  if ! gh secret set "$name" --repo "$repo" >/dev/null 2>&1; then
-    echo 'ci-key-set: GitHub could not set the secret.' >&2
-    exit 1
-  fi
+if ! printf '%s' "$value" | gh secret set "$name" --repo "$repo" >/dev/null 2>&1; then
+  echo 'ci-key-set: GitHub could not set the secret.' >&2
+  exit 1
 fi
 printf 'ci-key-set: repository secret set.\n'
