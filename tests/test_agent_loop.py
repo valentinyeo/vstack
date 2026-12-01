@@ -1,4 +1,7 @@
 """agent-loop: one session's own self-wake loop, driven through its CLI in a scratch HOME."""
+import argparse
+import importlib.machinery
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -6,9 +9,18 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 ROOT = Path(__file__).resolve().parents[1]
 COMMAND = ROOT / 'scripts/agent-loop'
+
+
+def load_loop_module():
+    loader = importlib.machinery.SourceFileLoader('agent_loop_under_test', str(COMMAND))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
 
 MULTIBOTD = '''#!/bin/sh
 if [ "$1 $2" = "sessions list" ]; then
@@ -18,6 +30,8 @@ if [ "$1 $2" = "sessions list" ]; then
 fi
 if [ "$1 $2" = "sessions send" ]; then
   printf '%s\\n%s\\n---\\n' "$3" "$4" >> "$HOME/sent.log"
+  printf '%s\\n' "${MULTIBOT_SESSION_ID-unset}" >> "$HOME/send-env.log"
+  if [ -e "$HOME/send-fail" ]; then exit 1; fi
   exit 0
 fi
 exit 1
@@ -128,6 +142,53 @@ class AgentLoop(unittest.TestCase):
         self.assertEqual(len(self.sent()), 1)
         self.assertFalse(any(path.exists() for path in self.files('pr-watch')))
         self.assert_no_systemctl()
+
+    def test_once_removes_its_own_loop_even_when_send_fails(self):
+        self.start('pr-watch', 'echo done', '--once')
+        (self.home / 'send-fail').touch()
+        result = self.run_loop('tick', '--name', 'pr-watch')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(any(path.exists() for path in self.files('pr-watch')))
+        self.assert_no_systemctl()
+
+    def test_once_removes_its_own_loop_even_when_send_times_out(self):
+        self.start('pr-watch', 'echo done', '--once')
+        module = load_loop_module()
+        real_run = subprocess.run
+
+        def fake_run(command, *args, **kwargs):
+            if list(command[1:3]) == ['sessions', 'send']:
+                raise subprocess.TimeoutExpired(command, kwargs.get('timeout', 30))
+            return real_run(command, *args, **kwargs)
+
+        with unittest.mock.patch.dict(os.environ, self.env, clear=True), \
+                unittest.mock.patch.object(module.subprocess, 'run', side_effect=fake_run):
+            self.assertEqual(module.tick(argparse.Namespace(name='pr-watch', dry_run=False)), 0)
+        self.assertFalse(any(path.exists() for path in self.files('pr-watch')))
+        self.assert_no_systemctl()
+
+    def test_once_never_fires_a_second_time_after_a_seeded_wake(self):
+        self.start('pr-watch', 'echo done', '--once')
+        state = self.state / 'pr-watch.json'
+        config = json.loads(state.read_text())
+        config['last_wake_at'] = 1.0
+        state.write_text(json.dumps(config, sort_keys=True) + '\n')
+        self.assertEqual(self.run_loop('tick', '--name', 'pr-watch').returncode, 0)
+        self.assertEqual(self.sent(), [])
+        self.assertFalse(any(path.exists() for path in self.files('pr-watch')))
+
+    def test_send_never_inherits_our_own_session_id(self):
+        self.env['MULTIBOT_SESSION_ID'] = 'mb-1'
+        self.start()
+        self.run_loop('tick', '--name', 'pr-watch')
+        self.assertEqual(len(self.sent()), 1)
+        self.assertEqual((self.home / 'send-env.log').read_text().splitlines(), ['unset'])
+
+    def test_recurring_loop_survives_a_failed_send(self):
+        self.start('pr-watch', 'echo done', '--cooldown', '3600')
+        (self.home / 'send-fail').touch()
+        self.assertEqual(self.run_loop('tick', '--name', 'pr-watch').returncode, 0)
+        self.assertTrue(all(path.exists() for path in self.files('pr-watch')))
 
     def test_stop_is_idempotent_and_list_shows_loops(self):
         self.start()

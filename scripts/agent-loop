@@ -48,8 +48,10 @@ def systemctl(*args):
                                 text=True, timeout=30, check=False)
         if result.returncode:
             print(f'agent-loop: systemctl {" ".join(args)} failed: {result.stderr.strip()}')
+        return result.returncode == 0
     except (OSError, subprocess.SubprocessError) as error:
         print(f'agent-loop: systemctl unavailable: {error}')
+        return False
 
 
 def multibot_bin():
@@ -95,11 +97,11 @@ def start(args):
 
 
 def remove(name, use_systemctl):
-    """Delete state first, then stop only the timer: a --once tick runs inside the service."""
+    """Delete state first, then stop and disable the timer: a --once tick runs inside the service."""
     (state_dir() / f'{name}.json').unlink(missing_ok=True)
     timer_path, service_path = unit_paths(name)
-    if use_systemctl:
-        systemctl('disable', '--now', timer_path.name)
+    if use_systemctl and not systemctl('disable', '--now', timer_path.name):
+        systemctl('stop', timer_path.name)
     timer_path.unlink(missing_ok=True)
     service_path.unlink(missing_ok=True)
     if use_systemctl:
@@ -110,6 +112,10 @@ def tick(args):
     path = state_dir() / f'{args.name}.json'
     try:
         config = json.loads(path.read_text())
+        # A --once wake that already fired, then crashed or timed out, must never fire again.
+        if config.get('once') and config.get('last_wake_at', 0) > 0:
+            remove(args.name, config.get('systemd', True))
+            return 0
         binary = multibot_bin()
         if not binary or session_status(binary, config['session']) != 'idle':
             return 0
@@ -125,10 +131,15 @@ def tick(args):
             return 0
         config['last_wake_at'] = now
         write_atomic(path, json.dumps(config, sort_keys=True) + '\n')
-        subprocess.run([binary, 'sessions', 'send', config['session'], message],
-                       timeout=15, check=True)
-        if config.get('once'):
-            remove(args.name, config.get('systemd', True))
+        # multibotd refuses to message the session that sends, so never pass our own id along.
+        env = {key: value for key, value in os.environ.items() if key != 'MULTIBOT_SESSION_ID'}
+        try:
+            subprocess.run([binary, 'sessions', 'send', config['session'], message],
+                           env=env, timeout=30, check=True)
+        finally:
+            # Even a timed-out or failed send may already have queued the wake, so disarm first.
+            if config.get('once'):
+                remove(args.name, config.get('systemd', True))
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         print(f'agent-loop {args.name}: skipped: {error}')
     return 0
