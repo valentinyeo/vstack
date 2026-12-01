@@ -1,8 +1,9 @@
-"""The fast shipping lane is a pstack project playbook, not new prose in a skill.
+"""The fast shipping lanes are a pstack project playbook, not new prose in a skill.
 
 VSTA-381 anchors one change on pstack shipping.md step 1 so a fast-lane repo
 skips pull requests, and install links every playbook into ~/.agents/playbooks
-where pstack reads it. tests/install.sh runs install in a throwaway HOME and
+where pstack reads it. VSTA-390 adds the middle `fast-pr` lane to the same
+authoritative anchor. tests/install.sh runs install in a throwaway HOME and
 asserts the link; this file checks the playbook itself and the install wiring.
 The full suite runs on GitHub-hosted CI.
 """
@@ -41,6 +42,30 @@ class FastShippingPlaybook(unittest.TestCase):
         front = frontmatter(PLAYBOOK.read_text())
         self.assertRegex(front, r'(?m)^extends: shipping$')
         self.assertRegex(front, r'(?m)^when: \S')
+        # VSTA-390: one playbook covers three lanes; `fast-pr` must be named.
+        when = re.search(r'(?m)^when: (.+)$', front)[1]
+        for lane in ('fast', 'fast-pr', 'protected'):
+            with self.subTest(lane=lane):
+                self.assertIn(lane, when)
+
+    def test_the_one_step_covers_both_pull_request_lanes(self):
+        body = PLAYBOOK.read_text()
+        changes = [line for line in body.splitlines() if CHANGE.match(line)]
+        self.assertEqual(len(changes), 1, 'keep one anchored step, not a second playbook')
+        step = changes[0]
+        for marker in (
+                'push small verified commits straight to `main`',
+                'under 20 minutes',
+                'branch-protected',
+                '`--no-fail-fast`',
+                'gh pr merge --squash --auto',
+                '`MERGED`',
+                'live proof on the Hypertask ticket before Done',
+                'skip the mandatory independent second-AI pre-merge verifier',
+                'continue with step 1',
+        ):
+            with self.subTest(marker=marker):
+                self.assertIn(marker, step)
 
     def test_change_anchors_on_shipping_step_one(self):
         anchors = [match.group(1) for line in PLAYBOOK.read_text().splitlines()

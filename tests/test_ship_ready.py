@@ -92,6 +92,20 @@ class ShipReady(unittest.TestCase):
         self.assertEqual(READY.check(self.repo, self.home, self.env)['lane'], 'protected')
         self.put('CLAUDE.md', 'Ship lane: FAST\n')
         self.assertEqual(READY.check(self.repo, self.home, self.env)['lane'], 'fast')
+        self.put('CLAUDE.md', 'Ship lane: fast-pr\n')
+        self.assertEqual(READY.check(self.repo, self.home, self.env)['lane'], 'fast-pr')
+        self.put('CLAUDE.md', 'Ship lane: FAST-PR\n')
+        self.assertEqual(READY.check(self.repo, self.home, self.env)['lane'], 'fast-pr')
+        # `fast` must not swallow a file that says `fastpr`.
+        (self.repo / 'AGENTS.md').unlink()
+        self.put('CLAUDE.md', 'Ship lane: fastpr\n')
+        self.assertFalse(self.result('lane')['ok'])
+
+    def test_fast_pr_lane_status(self):
+        self.put('.ship-lane', 'fast-pr\n')
+        self.assertEqual(READY.check(self.repo, self.home, self.env)['lane'], 'fast-pr')
+        self.put('.ship-lane', 'fast-pr\nfast\n')
+        self.assertEqual(READY.check(self.repo, self.home, self.env)['lane'], 'fast-pr')
 
     def test_workflow_push_variants(self):
         for trigger in ('on: push', 'on: [push, workflow_dispatch]',
@@ -224,6 +238,59 @@ jobs:
         self.put('.local/share/vstack/scripts/run-verifier', '#!/usr/bin/env python3\n', home=True)
         self.assertTrue(self.result('verify')['ok'])
 
+    def test_fast_pr_lane_passes_without_cross_model_verifier_tooling(self):
+        # VSTA-390: the middle lane keeps fast's proof bar and drops protected's
+        # second-AI tooling requirement, because workers ship their own PRs.
+        self.configured()
+        self.put('.ship-lane', 'fast-pr\n')
+        self.put('.claude/skills/verify/SKILL.md', REAL_SKILL)
+        self.assertTrue(READY.check(self.repo, self.home, self.env)['ok'])
+        original = READY.ROOT
+        READY.ROOT = self.base / 'vstack'
+        self.addCleanup(setattr, READY, 'ROOT', original)
+        result = self.result('verify')
+        self.assertTrue(result['ok'], 'fast-pr needs no verifier tooling')
+        self.assertIn('no cross-model verifier tooling', result['detail'])
+        self.assertFalse((self.base / 'vstack/scripts').exists())
+        self.assertTrue(READY.check(self.repo, self.home, self.env)['ok'])
+
+    def test_fast_pr_lane_still_needs_every_other_item(self):
+        self.configured()
+        self.put('.ship-lane', 'fast-pr\n')
+        self.put('.claude/skills/verify/SKILL.md', REAL_SKILL)
+        self.assertTrue(READY.check(self.repo, self.home, self.env)['ok'])
+        (self.repo / '.claude/skills/verify/SKILL.md').unlink()
+        (self.repo / '.verify-exempt').unlink()
+        missing = self.result('verify')
+        self.assertFalse(missing['ok'], 'fast-pr still needs a verify skill')
+        self.put('.claude/skills/verify/SKILL.md', REAL_SKILL)
+        self.put('.github/workflows/release.yml', WORKFLOW.replace('ubuntu-latest', 'self-hosted'))
+        self.assertFalse(self.result('ci-release')['ok'])
+        self.put('.github/workflows/release.yml', WORKFLOW.replace('10', '30'))
+        self.assertFalse(self.result('ci-release')['ok'])
+        self.put('.github/workflows/release.yml', WORKFLOW)
+        self.assertTrue(READY.check(self.repo, self.home, self.env)['ok'])
+
+    def test_fast_pr_workflow_on_pull_request_and_push_passes(self):
+        self.put('.ship-lane', 'fast-pr\n')
+        for trigger in ('on: [pull_request, push]', 'on:\n  push:\n    branches: [main]\n  pull_request:',
+                        'on:\n  pull_request:\n  release:\n    types: [published]'):
+            with self.subTest(trigger=trigger):
+                self.put('.github/workflows/release.yml',
+                         trigger + '\n' + WORKFLOW[WORKFLOW.index('jobs:'):])
+                self.assertTrue(self.result('ci-release')['ok'], trigger)
+        self.put('.github/workflows/release.yml',
+                 'on: pull_request\n' + WORKFLOW[WORKFLOW.index('jobs:'):])
+        self.assertFalse(self.result('ci-release')['ok'],
+                         'a pull_request-only workflow never releases')
+
+    def test_invalid_lanes_still_fail(self):
+        for lane in ('fastpr', 'fast pr', 'protected-pr', 'middle', 'FAST-PR2'):
+            with self.subTest(lane=lane):
+                self.put('.ship-lane', lane + '\n')
+                self.assertFalse(self.result('lane')['ok'])
+                self.assertIsNone(READY.check(self.repo, self.home, self.env)['lane'])
+
     def test_board_check_is_required_beside_the_other_worker_tools(self):
         self.configured()
         self.assertTrue(self.result('valentin-mode-workers')['ok'])
@@ -349,6 +416,8 @@ jobs:
         result = self.cli('--self-test')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('all 5 fail empty; all 5 pass configured', result.stdout)
+        self.assertIn('fast-pr passes without cross-model verifier tooling', result.stdout)
+        self.assertIn('invalid lanes fail', result.stdout)
         self.assertIn('fail verify', result.stdout)
         self.assertEqual(list(self.repo.iterdir()), [])
         self.assertEqual(list(self.home.iterdir()), [])

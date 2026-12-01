@@ -13,6 +13,9 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 
 
+LANES = ('fast', 'fast-pr', 'protected')
+
+
 def read(path):
     try:
         return path.read_text()
@@ -238,19 +241,23 @@ def check(repo, home, env):
     lane = next((line.strip() for line in read(lane_file).splitlines() if line.strip()), '')
     if not lane_file.exists():
         for name in ('CLAUDE.md', 'AGENTS.md'):
-            match = re.search(r'^\s*Ship lane:\s*(fast|protected)\s*$', read(repo / name), re.I | re.M)
+            match = re.search(r'^\s*Ship lane:\s*(fast-pr|fast|protected)\s*$',
+                              read(repo / name), re.I | re.M)
             if match:
                 lane = match[1].lower()
                 break
-    lane = lane if lane in ('fast', 'protected') else None
+    lane = lane if lane in LANES else None
     add('lane', lane is not None, lane or 'Shipping lane missing or invalid',
-        'Set .ship-lane: fast for single-user tools with CI-gated release artifacts; protected for customer-facing apps with live data, auth, or billing.')
+        'Set .ship-lane: fast for single-user tools with CI-gated release artifacts; '
+        'fast-pr for compiled single-user tools with parallel workers and no local builds; '
+        'protected for customer-facing apps with live data, auth, or billing.')
     flows = workflows(repo)
     self_hosted = any(key == 'runs-on' and re.search(r'\bself-hosted\b', value, re.I)
                       for _, rows in flows for _, key, value in rows)
     ci_ok = not self_hosted and any(trigger(rows) and hosted_fast(rows) for _, rows in flows)
     add('ci-release', ci_ok, 'Hosted, bounded release/checks workflow found' if ci_ok else 'No proven fast GitHub-hosted push/release workflow',
-        'Add GitHub-hosted CI on push to main/master or release/publish; keep release/checks and their dependencies under 20 minutes, heavy suites nightly. Never self-hosted.')
+        'Add GitHub-hosted CI on push to main/master or release/publish (a fast-pr repo also runs it on pull_request); '
+        'keep release/checks and their dependencies under 20 minutes, heavy suites nightly. Never self-hosted.')
     # CI that runs pytest is not proof a user-driving check exists: it went green
     # while every ticket shipped unverified (VSTA-386). Only a real skill counts.
     paths = [path for folder in ('.claude/skills', '.agents/skills')
@@ -270,6 +277,8 @@ def check(repo, home, env):
         detail = 'No real verification skill under .claude/skills/verify*/ and no .verify-exempt'
     if lane == 'protected' and not tooling:
         detail += '; cross-model verifier tooling (pick-verifier-model, run-verifier) missing'
+    elif lane == 'fast-pr':
+        detail += '; fast-pr needs no cross-model verifier tooling'
     add('verify', verify and needed, detail, VERIFY_FIX)
     login = board_login(home, env)
     add('board-login', login, 'Own board login found' if login else 'Own board login missing or empty',
@@ -296,6 +305,7 @@ def result_of(result, name):
 
 
 def self_test():
+    global ROOT
     with tempfile.TemporaryDirectory(prefix='ship-ready-') as temp:
         base = Path(temp)
         repo, home = base / 'repo', base / 'home'
@@ -336,8 +346,36 @@ def self_test():
         (repo / '.verify-exempt').write_text('pure docs repo: no feature to drive\n')
         assert result_of(check(repo, home, env), 'verify')['ok']
         assert check(repo, home, env)['ok']
+        # VSTA-390: fast-pr is the middle lane. It passes on the same five items
+        # without cross-model verifier tooling, and still needs a real verify proof.
+        original = ROOT
+        try:
+            ROOT = base / 'vstack'
+            # vstack ships no verifier tooling here: fast-pr must still pass.
+            (repo / '.ship-lane').write_text('fast-pr\n')
+            result = check(repo, home, env)
+            assert result['lane'] == 'fast-pr', result['lane']
+            assert result['ok'], result
+            assert 'no cross-model verifier tooling' in result_of(result, 'verify')['detail']
+            (repo / 'CLAUDE.md').write_text('# repo\n\nSHIP LANE: Fast-PR\n')
+            (repo / '.ship-lane').unlink()
+            assert check(repo, home, env)['lane'] == 'fast-pr', 'fallback lane'
+            (repo / '.verify-exempt').unlink()
+            assert not result_of(check(repo, home, env), 'verify')['ok'], 'fast-pr needs verify'
+            (repo / '.claude/skills/verify/SKILL.md').write_text(
+                '---\nname: verify\ndescription: Drive the app.\n---\n' + 'run the app\n' * 10)
+            assert check(repo, home, env)['ok']
+        finally:
+            ROOT = original
+        for lane in ('fastpr', 'fast pr', 'protected-pr', 'middle'):
+            (repo / '.ship-lane').write_text(lane + '\n')
+            assert result_of(check(repo, home, env), 'lane')['ok'] is False, lane
+        (repo / '.ship-lane').write_text('fast\n')
+        assert check(repo, home, env)['ok']
     print('ship-ready-check self-test: all 5 fail empty; all 5 pass configured; '
-          'pytest-only CI and a one-line stub fail verify; a real skill or .verify-exempt passes')
+          'fast-pr passes without cross-model verifier tooling and still needs verify; '
+          'invalid lanes fail; pytest-only CI and a one-line stub fail verify; '
+          'a real skill or .verify-exempt passes')
 
 
 def main():
