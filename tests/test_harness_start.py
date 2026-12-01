@@ -200,6 +200,93 @@ class HarnessStart(unittest.TestCase):
         self.assertIn('poteto-mode', text)
         self.assertNotIn('harness-start.py', text)
 
+    def daemon(self, sessions, body=None, name='fake-multibotd'):
+        """A stand-in multibotd in this scratch HOME. The real daemon never runs."""
+        script = self.home / name
+        script.write_text(body if body is not None
+                          else '#!/bin/sh\ncat <<\'EOF\'\n' + json.dumps(sessions) + '\nEOF\n')
+        script.chmod(0o755)
+        return script
+
+    def test_a_duplicate_live_session_warns_on_turn_one(self):
+        repo = self.repo()
+        (repo / 'nested').mkdir()
+        sessions = [
+            {'id': 'mine', 'title': 'Fix the widget', 'cwd': str(repo),
+             'agent': 'claude', 'working': True},
+            {'id': 'twin', 'title': 'fix the WIDGET', 'cwd': str(self.home / 'elsewhere'),
+             'agent': 'claude', 'working': True},
+            {'id': 'sibling', 'title': 'Other work', 'cwd': str(repo / 'nested'),
+             'agent': 'codex', 'working': True},
+            {'id': 'archived', 'title': 'Fix the widget', 'cwd': str(self.home),
+             'agent': 'claude', 'working': True, 'archived': True},
+            {'id': 'idle', 'title': 'Fix the widget', 'cwd': str(self.home),
+             'agent': 'claude', 'working': False},
+            {'id': 'shell', 'title': 'Fix the widget', 'cwd': str(self.home),
+             'agent': 'shell', 'working': True},
+            {'id': 'term-4', 'title': 'Fix the widget', 'cwd': str(self.home),
+             'agent': 'claude', 'working': True},
+            {'id': 'mine', 'title': 'Fix the widget', 'cwd': str(repo),
+             'agent': 'claude', 'working': True},
+        ]
+        daemon = self.daemon(sessions)
+        env = {**os.environ, 'HOME': str(self.home),
+               'MULTIBOT_SESSION_ID': 'mine', 'MULTIBOT_BIN': str(daemon)}
+        result = subprocess.run(
+            [sys.executable, str(HOOK), '--harness', 'codex', '--event', 'start'],
+            input=json.dumps({'session_id': 'dup', 'cwd': str(repo)}),
+            capture_output=True, text=True, timeout=10, env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        text = (json.loads(result.stdout)['hookSpecificOutput']['additionalContext'])
+        self.assertIn('WARNING: Duplicate live session detected: ', text)
+        self.assertIn('"fix the WIDGET" (twin, claude in ', text)
+        self.assertIn('(sibling, codex in ', text)
+        self.assertIn('Stop, do not edit shared files, and alert Valentin immediately.', text)
+        for ignored in ('archived', 'idle', 'shell', 'term-4'):
+            self.assertNotIn(f'({ignored},', text)
+        self.assertLess(text.index('before your first reply'), text.index('Duplicate live session'))
+        # Turn one only: the marker exists, so a second turn adds nothing.
+        again = subprocess.run(
+            [sys.executable, str(HOOK), '--harness', 'codex', '--event', 'start'],
+            input=json.dumps({'session_id': 'dup', 'cwd': str(repo)}),
+            capture_output=True, text=True, timeout=10, env=env)
+        self.assertEqual(json.loads(again.stdout), {})
+
+    def test_a_duplicate_check_stays_silent_without_a_session_or_daemon(self):
+        repo = self.repo()
+        sessions = [{'id': 'mine', 'title': 'Fix the widget', 'cwd': str(repo),
+                     'agent': 'claude', 'working': True},
+                    {'id': 'twin', 'title': 'Fix the widget', 'cwd': str(repo),
+                     'agent': 'claude', 'working': True}]
+        daemon = self.daemon(sessions)
+
+        def start(session_id, binary, tag):
+            env = {key: value for key, value in os.environ.items()
+                   if key not in ('MULTIBOT_SESSION_ID', 'MULTIBOT_BIN')}
+            env.update(HOME=str(self.home), MULTIBOT_BIN=str(binary))
+            if session_id is not None:
+                env['MULTIBOT_SESSION_ID'] = session_id
+            finished = subprocess.run(
+                [sys.executable, str(HOOK), '--harness', 'codex', '--event', 'start'],
+                input=json.dumps({'session_id': tag, 'cwd': str(repo)}),
+                capture_output=True, text=True, timeout=10, env=env)
+            self.assertEqual(finished.returncode, 0, finished.stderr)
+            return json.loads(finished.stdout)['hookSpecificOutput']['additionalContext']
+
+        # No MULTIBOT_SESSION_ID: nothing changes for a chat outside Multibot.
+        self.assertNotIn('Duplicate live session', start(None, daemon, 'no-id'))
+        self.assertNotIn('Duplicate live session', start('  ', daemon, 'blank-id'))
+        # A missing daemon, a failing one, and non-JSON output all stay quiet.
+        self.assertNotIn('Duplicate live session', start('mine', self.home / 'gone', 'missing'))
+        broken = self.daemon(None, body='#!/bin/sh\nexit 3\n', name='broken-multibotd')
+        self.assertNotIn('Duplicate live session', start('mine', broken, 'failing'))
+        garbled = self.daemon(None, body='#!/bin/sh\necho not-json\n', name='garbled-multibotd')
+        self.assertNotIn('Duplicate live session', start('mine', garbled, 'garbled'))
+        object_json = self.daemon(None, body='#!/bin/sh\necho "{}"\n', name='object-multibotd')
+        self.assertNotIn('Duplicate live session', start('mine', object_json, 'object'))
+        # The real daemon is never needed: this one warns again with a fresh chat.
+        self.assertIn('Duplicate live session', start('mine', daemon, 'real'))
+
 
 if __name__ == '__main__':
     unittest.main()

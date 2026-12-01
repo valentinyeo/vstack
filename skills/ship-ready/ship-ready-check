@@ -254,8 +254,15 @@ def check(repo, home, env):
     flows = workflows(repo)
     self_hosted = any(key == 'runs-on' and re.search(r'\bself-hosted\b', value, re.I)
                       for _, rows in flows for _, key, value in rows)
+    self_hosted_files = [path.name for path, rows in flows
+                         if any(key == 'runs-on' and re.search(r'\bself-hosted\b', value, re.I)
+                                for _, key, value in rows)]
     ci_ok = not self_hosted and any(trigger(rows) and hosted_fast(rows) for _, rows in flows)
-    add('ci-release', ci_ok, 'Hosted, bounded release/checks workflow found' if ci_ok else 'No proven fast GitHub-hosted push/release workflow',
+    if self_hosted_files:
+        ci_detail = f"Self-hosted runner found in {', '.join(self_hosted_files)}; GitHub-hosted runners only"
+    else:
+        ci_detail = 'Hosted, bounded release/checks workflow found' if ci_ok else 'No proven fast GitHub-hosted push/release workflow'
+    add('ci-release', ci_ok, ci_detail,
         'Add GitHub-hosted CI on push to main/master or release/publish (a fast-pr repo also runs it on pull_request); '
         'keep release/checks and their dependencies under 20 minutes, heavy suites nightly. Never self-hosted.')
     # CI that runs pytest is not proof a user-driving check exists: it went green
@@ -387,11 +394,21 @@ def self_test():
             assert result_of(check(repo, home, env), 'lane')['ok'] is False, lane
         (repo / '.ship-lane').write_text('fast\n')
         assert check(repo, home, env)['ok']
+        # VSTA-396: name the workflow files that still use a self-hosted runner.
+        nightly = repo / '.github/workflows/go-test.yml'
+        nightly.write_text('on: push\njobs:\n  go:\n    runs-on: [self-hosted, triage]\n'
+                          '    timeout-minutes: 10\n    steps:\n      - run: go test ./...\n')
+        named = result_of(check(repo, home, env), 'ci-release')
+        assert not named['ok'], named
+        assert 'Self-hosted runner found in go-test.yml' in named['detail'], named
+        assert 'GitHub-hosted runners only' in named['detail'], named
+        nightly.unlink()
+        assert check(repo, home, env)['ok'], 'removing it restores ci-release'
     print('ship-ready-check self-test: all 5 fail empty; all 5 pass configured; '
           'a plan-pick subworker passes board-login with no token and an owner does not; '
           'fast-pr passes without cross-model verifier tooling and still needs verify; '
           'invalid lanes fail; pytest-only CI and a one-line stub fail verify; '
-          'a real skill or .verify-exempt passes')
+          'a real skill or .verify-exempt passes; a self-hosted workflow fails ci-release by name')
 
 
 def main():

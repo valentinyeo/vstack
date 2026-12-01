@@ -65,6 +65,7 @@ Hypertask board: 13556, label: Vstack Maintainer
 | Only a `protected` lane needs cross-model verifier tooling; `fast` and `fast-pr` do not | `skills/ship-ready/ship-ready-check`, `tests/test_ship_ready.py` |
 | The `verify` readiness item needs a real user-driving verification skill or a reasoned `.verify-exempt`; passing unit tests in CI never satisfies it | `skills/ship-ready/ship-ready-check`, `tests/test_ship_ready.py`, `.agents/skills/verify/SKILL.md` |
 | Harness startup runs the readiness audit on turn one inside a git repo and adds one red line plus a coding gate; a green or unknown repo stays quiet, and repeat turns never re-audit | `hooks/harness-start.py`, `tests/test_harness_start.py` |
+| Harness startup warns on turn one when another live session shares this session's title or git repo, and `ci-release` names every workflow file still using a self-hosted runner | `hooks/harness-start.py`, `skills/ship-ready/ship-ready-check`, `tests/test_harness_start.py`, `tests/test_ship_ready.py` |
 | `/valentin-mode` mandates pstack `poteto-mode` first and forwards `MULTIBOT_SESSION_ID` to detached workers | `skills/valentin-mode/SKILL.md`, `hooks/harness-start.py`, `tests/test_line_ceiling.py` |
 | Protected-lane verification uses another model family | `scripts/pick-verifier-model`, `scripts/run-verifier` |
 | Every tracked source file stays at or under 1,000 lines, without exceptions | `tests/test_line_ceiling.py` |

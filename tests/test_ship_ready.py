@@ -140,6 +140,27 @@ class ShipReady(unittest.TestCase):
         self.put('.github/workflows/other.yml', WORKFLOW)
         self.assertFalse(self.result('ci-release')['ok'])
 
+    def test_a_self_hosted_workflow_fails_ci_release_by_name(self):
+        self.put('.github/workflows/release.yml', WORKFLOW)
+        self.assertTrue(self.result('ci-release')['ok'])
+        self.put('.github/workflows/go-test.yml', '''on: push
+jobs:
+  go:
+    runs-on: [self-hosted, triage]
+    timeout-minutes: 10
+    steps:
+      - run: go test ./...
+''')
+        row = self.result('ci-release')
+        self.assertFalse(row['ok'])
+        self.assertIn('go-test.yml', row['detail'])
+        self.assertIn('GitHub-hosted runners only', row['detail'])
+        self.assertNotIn('No proven fast GitHub-hosted', row['detail'])
+        # A commented runner line names nothing.
+        (self.repo / '.github/workflows/go-test.yml').unlink()
+        self.put('.github/workflows/release.yml', WORKFLOW + '# runs-on: self-hosted\n')
+        self.assertTrue(self.result('ci-release')['ok'])
+
     def test_comments_scripts_and_env_do_not_fake_ci(self):
         self.put('.github/workflows/release.yml', '''# on: push
 on: pull_request

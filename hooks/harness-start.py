@@ -95,6 +95,69 @@ def readiness_text(cwd, home):
     return ''
 
 
+def git_root(path_str):
+    """The repo root above a directory, by parent walk. No subprocess at all."""
+    try:
+        start = Path(path_str).expanduser().resolve()
+    except (OSError, ValueError):
+        return None
+    path = start
+    while True:
+        if (path / '.git').exists():
+            return path
+        if path.parent == path:
+            break
+        path = path.parent
+    return start if start.is_dir() else None
+
+
+DUPLICATE_TAIL = '. Stop, do not edit shared files, and alert Valentin immediately.'
+
+
+def duplicate_session_text(cwd, home, env=None):
+    """Warn when another live session shares this title or this git repo."""
+    env = env if env is not None else os.environ
+    my_id = env.get('MULTIBOT_SESSION_ID', '').strip()
+    if not my_id:
+        return ''
+    multibotd = Path(env.get('MULTIBOT_BIN') or home / '.multibot/multibotd')
+    if not multibotd.is_file():
+        return ''
+    try:
+        result = subprocess.run([str(multibotd), 'sessions', 'list', '--json'],
+                                capture_output=True, text=True, timeout=2)
+        sessions = json.loads(result.stdout or '[]')
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return ''
+    if not isinstance(sessions, list):
+        return ''
+    me = next((item for item in sessions
+               if isinstance(item, dict) and item.get('id') == my_id), None)
+    my_title = (me.get('title') or '').strip().lower() if me else ''
+    my_cwd = ((me.get('cwd') if me else None)
+              or (cwd if isinstance(cwd, str) and cwd.strip() else ''))
+    my_root = git_root(my_cwd) if my_cwd else None
+    conflicts = []
+    for other in sessions:
+        if not isinstance(other, dict) or other.get('id') == my_id:
+            continue
+        if other.get('archived') or other.get('working') is not True:
+            continue
+        if other.get('agent') == 'shell' or str(other.get('id', '')).startswith('term-'):
+            continue
+        similar = bool(my_title) and (other.get('title') or '').strip().lower() == my_title
+        if not similar and my_root is not None and other.get('cwd'):
+            similar = git_root(other.get('cwd')) == my_root
+        if similar:
+            conflicts.append(other)
+    if not conflicts:
+        return ''
+    listed = '; '.join(
+        f'"{(item.get("title") or "").strip()}" ({item.get("id")}, '
+        f'{item.get("agent") or "?"} in {item.get("cwd") or "?"})' for item in conflicts)
+    return '\n\nWARNING: Duplicate live session detected: ' + listed + DUPLICATE_TAIL
+
+
 def update_text(seen, current, path):
     if seen:
         return f'Valentin mode updated from {seen} to {current}. Re-read {path} before continuing.'
@@ -133,6 +196,7 @@ def answer(payload, home, harness, event='start'):
         else:
             # Turn one only: the audit never runs again once the marker exists.
             text += readiness_text(payload.get('cwd'), home)
+            text += duplicate_session_text(payload.get('cwd'), home)
         write_marker(mark, current)
     if harness == 'agy':
         return {'injectSteps': [{'systemMessage': {'systemMessage': text}}],
@@ -186,6 +250,60 @@ def self_test():
         assert 'Ship readiness: verify' in audited, audited
         repeat = json.dumps(answer({'session_id': 'audit', 'cwd': str(repo)}, home, 'codex'))
         assert repeat == '{}', 'the audit runs on turn one only'
+        # Duplicate live session: a fake daemon, never the real one.
+        other = home / 'other'
+        (repo / 'sub').mkdir()
+        (other / '.git').mkdir(parents=True)
+        daemon = home / 'fake-multibotd'
+        sessions = [
+            {'id': 'me', 'title': 'Fix the widget', 'cwd': str(repo), 'working': True},
+            {'id': 'twin', 'title': 'fix the WIDGET', 'cwd': str(home / 'elsewhere'),
+             'agent': 'claude', 'working': True},
+            {'id': 'sibling', 'title': 'Something else', 'cwd': str(repo / 'sub'),
+             'agent': 'codex', 'working': True},
+            {'id': 'archived', 'title': 'Fix the widget', 'cwd': str(home), 'archived': True,
+             'agent': 'claude', 'working': True},
+            {'id': 'idle', 'title': 'Fix the widget', 'cwd': str(home), 'agent': 'claude',
+             'working': False},
+            {'id': 'shell', 'title': 'Fix the widget', 'cwd': str(home), 'agent': 'shell',
+             'working': True},
+            {'id': 'term-7', 'title': 'Fix the widget', 'cwd': str(home), 'agent': 'claude',
+             'working': True},
+            {'id': 'me', 'title': 'Fix the widget', 'cwd': str(repo), 'working': True},
+            {'id': 'far', 'title': 'Unrelated', 'cwd': str(other), 'agent': 'claude',
+             'working': True},
+        ]
+        daemon.write_text('#!/bin/sh\ncat <<\'EOF\'\n' + json.dumps(sessions) + '\nEOF\n')
+        daemon.chmod(0o755)
+        dup_env = {'MULTIBOT_SESSION_ID': 'me', 'MULTIBOT_BIN': str(daemon)}
+        warned = duplicate_session_text(str(repo), home, dup_env)
+        assert warned.startswith('\n\nWARNING: Duplicate live session detected: '), warned
+        assert '"fix the WIDGET" (twin, claude in ' in warned, warned
+        assert '(sibling, codex in ' in warned, warned
+        assert warned.endswith(DUPLICATE_TAIL), warned
+        assert 'archived' not in warned and 'idle' not in warned, warned
+        assert 'shell' not in warned and 'term-7' not in warned, warned
+        assert 'far' not in warned and 'Unrelated' not in warned, warned
+        # A title alone or a repo alone each flag; no session id means no check.
+        assert duplicate_session_text(str(repo), home, {}) == '', 'unset id stays silent'
+        assert duplicate_session_text(str(repo), home, {'MULTIBOT_SESSION_ID': ''}) == ''
+        assert duplicate_session_text(str(repo), home, {'MULTIBOT_SESSION_ID': 'me',
+                                                        'MULTIBOT_BIN': str(home / 'gone')}) == ''
+        daemon.write_text('#!/bin/sh\nexit 3\n')
+        assert duplicate_session_text(str(repo), home, dup_env) == '', 'a failing daemon is silent'
+        daemon.write_text('#!/bin/sh\necho not-json\n')
+        assert duplicate_session_text(str(repo), home, dup_env) == '', 'bad JSON is silent'
+        daemon.write_text('#!/bin/sh\necho "{}"\n')
+        assert duplicate_session_text(str(repo), home, dup_env) == '', 'non-list JSON is silent'
+        daemon.write_text('#!/bin/sh\ncat <<\'EOF\'\n' + json.dumps(sessions) + '\nEOF\n')
+        os.environ.update(dup_env)
+        try:
+            once = json.dumps(answer({'session_id': 'dup', 'cwd': str(repo)}, home, 'codex'))
+            assert 'Duplicate live session detected' in once, once
+            assert answer({'session_id': 'dup', 'cwd': str(repo)}, home, 'codex') == {}, 'turn one only'
+        finally:
+            for key in dup_env:
+                del os.environ[key]
     print('harness-start self-test ok')
     return 0
 
