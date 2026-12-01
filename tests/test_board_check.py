@@ -1,0 +1,188 @@
+"""board-check reads one board and reports the cards nobody started (VSTA-383).
+
+Every case here is a mock or a temp dir: no board call, no live host state.
+"""
+import contextlib
+import importlib.machinery
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+SOURCE = ROOT / 'scripts/board-check'
+
+
+def load():
+    loader = importlib.machinery.SourceFileLoader('board_check', str(SOURCE))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+m = load()
+
+
+def card(key, section, **fields):
+    row = {'ticketNumber': key, 'title': f'{key} title', 'section': section,
+           'status': 'Normal', 'sectionIsDone': False, 'waitingOnUserId': None,
+           'blockingTasks': [], 'labels': []}
+    row.update(fields)
+    return row
+
+
+def fetcher(cards):
+    """A stand-in for the hypertask CLI: one JSON page per offset."""
+    calls = []
+
+    def run(argv):
+        limit = int(argv[argv.index('--limit') + 1])
+        offset = int(argv[argv.index('--offset') + 1])
+        calls.append((limit, offset))
+        return json.dumps({'success': True, 'tasks': cards[offset:offset + limit]})
+
+    run.calls = calls
+    return run
+
+
+class BoardCheckTest(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.home = Path(scratch.name)
+        self.leases = self.home / 'leases'
+        self.procs = self.home / 'proc'
+        self.leases.mkdir()
+        self.procs.mkdir()
+        self.token = self.home / 'agent-token'
+        self.token.write_text('agent-token\n')
+        self.now = 1_000_000.0
+
+    def found(self, cards, **kwargs):
+        kwargs.setdefault('run', fetcher(cards))
+        kwargs.setdefault('now', self.now)
+        kwargs.setdefault('leases', self.leases)
+        kwargs.setdefault('procs', self.procs)
+        return m.check(1, 'agent-token', **kwargs)
+
+    def lease(self, key, beat, pid=None):
+        (self.leases / f'{key}.json').write_text(json.dumps(
+            {'last_beat': beat, 'started': beat, 'pid': os.getpid() if pid is None else pid}))
+
+    def proc(self, pid, argv):
+        entry = self.procs / str(pid)
+        entry.mkdir()
+        (entry / 'cmdline').write_bytes(b'\0'.join(part.encode() for part in argv) + b'\0')
+
+    def run_main(self, argv, cards=()):
+        with mock.patch.object(m, 'fetch', lambda board, token, run=None: [card(*row) for row in cards]):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = m.main(argv)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_reads_the_board_in_pages_of_fifty(self):
+        cards = [card(f'VSTA-{n}', 'Todo') for n in range(60)]
+        runner = fetcher(cards)
+        found = self.found(cards, run=runner)
+        self.assertEqual(len(found['todo']), 60)
+        self.assertEqual(runner.calls, [(50, 0), (50, 50)])
+
+    def test_label_include_and_exclude(self):
+        cards = [card('VSTA-1', 'Todo', labels=[{'name': 'Area:UI'}]),
+                 card('VSTA-2', 'Todo', labels=[{'name': 'backend'}]),
+                 card('VSTA-3', 'Todo')]
+        kept = self.found(cards, include=['ui'])
+        self.assertEqual([row['key'] for row in kept['todo']], ['VSTA-1'])
+        dropped = self.found(cards, exclude=['BACKEND'])
+        self.assertEqual([row['key'] for row in dropped['todo']], ['VSTA-1', 'VSTA-3'])
+
+    def test_skips_done_waiting_and_blocked_cards(self):
+        cards = [card('VSTA-1', 'Doing', sectionIsDone=True),
+                 card('VSTA-2', 'Doing', status='Question'),
+                 card('VSTA-3', 'Doing', waitingOnUserId=7),
+                 card('VSTA-4', 'Doing', blockingTasks=[{'ticketNumber': 'VSTA-9',
+                                                         'sectionIsDone': False, 'status': 'Normal'}]),
+                 card('VSTA-5', 'Doing', blockingTasks=[{'ticketNumber': 'VSTA-8',
+                                                         'sectionIsDone': True, 'status': 'Normal'}]),
+                 card('VSTA-6', 'Doing')]
+        found = self.found(cards)
+        self.assertEqual([row['key'] for row in found['stale_doing']], ['VSTA-5', 'VSTA-6'])
+
+    def test_stale_doing_needs_a_live_worker(self):
+        cards = [card('VSTA-1', 'Doing'), card('VSTA-2', 'Building')]
+        self.assertEqual(len(self.found(cards)['stale_doing']), 2)
+        self.lease('VSTA-1', self.now - 60)
+        self.proc(4242, ['/usr/bin/codex', 'fix VSTA-2 now'])
+        self.assertEqual(self.found(cards)['stale_doing'], [])
+        self.lease('VSTA-1', self.now - 1000)
+        self.assertEqual([row['key'] for row in self.found(cards)['stale_doing']], ['VSTA-1'])
+
+    def test_process_scan_ignores_itself_and_greps(self):
+        cards = [card('VSTA-1', 'Doing')]
+        self.proc(999999, ['/usr/bin/grep', '-r', 'VSTA-1', '.'])
+        self.proc(999998, ['/usr/bin/claude', 'board-check VSTA-1'])
+        self.assertEqual(len(self.found(cards)['stale_doing']), 1)
+        self.proc(999997, ['/usr/bin/pi', 'work on VSTA-1'])
+        self.assertEqual(self.found(cards)['stale_doing'], [])
+
+    def test_needs_review_and_todo(self):
+        cards = [card('VSTA-1', 'AI Review'), card('VSTA-2', 'qa'),
+                 card('VSTA-3', 'Backlog'), card('VSTA-4', 'Valentin Review')]
+        found = self.found(cards)
+        self.assertEqual([row['key'] for row in found['needs_review']], ['VSTA-1', 'VSTA-2'])
+        self.assertEqual([row['key'] for row in found['todo']], ['VSTA-3'])
+        self.assertEqual(found['stale_doing'], [])
+
+    def test_clean_board_exits_one_and_says_nothing(self):
+        code, out, err = self.run_main(['--board', '1', '--token-file', str(self.token)],
+                                       cards=[('VSTA-1', 'Done')])
+        self.assertEqual((code, out, err), (1, '', ''))
+
+    def test_actionable_board_exits_zero(self):
+        code, out, _ = self.run_main(['--board', '1', '--token-file', str(self.token)],
+                                     cards=[('VSTA-1', 'Todo')])
+        self.assertEqual(code, 0)
+        self.assertIn('todo VSTA-1: VSTA-1 title', out)
+
+    def test_missing_token_exits_two(self):
+        with mock.patch.dict(os.environ, {'HYPERTASKS_JWT_TOKEN': ''}):
+            code, out, err = self.run_main(['--board', '1'], cards=[('VSTA-1', 'Todo')])
+        self.assertEqual((code, out), (2, ''))
+        self.assertIn('no board token', err)
+
+    def test_cli_error_exits_two(self):
+        with mock.patch.object(m, 'fetch', side_effect=m.CheckError('Hypertask sent no JSON')):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = m.main(['--board', '1', '--token-file', str(self.token)])
+        self.assertEqual(code, 2)
+        self.assertEqual(out.getvalue(), '')
+        self.assertIn('Hypertask sent no JSON', err.getvalue())
+        with self.assertRaises(m.CheckError):
+            m.fetch(1, 'agent-token', lambda argv: 'not json')
+
+    def test_json_output(self):
+        code, out, _ = self.run_main(['--board', '1', '--json',
+                                      '--token-file', str(self.token)],
+                                     cards=[('VSTA-1', 'Todo'), ('VSTA-2', 'Doing')])
+        payload = json.loads(out)
+        self.assertEqual(code, 0)
+        self.assertEqual(payload['board'], '1')
+        self.assertEqual(payload['count'], 2)
+        self.assertEqual([row['key'] for row in payload['items']['todo']], ['VSTA-1'])
+        self.assertEqual([row['key'] for row in payload['items']['stale_doing']], ['VSTA-2'])
+
+    def test_unreadable_token_file_exits_two(self):
+        code, _, err = self.run_main(['--board', '1', '--token-file', str(self.home / 'missing')])
+        self.assertEqual(code, 2)
+        self.assertIn('cannot read token file', err)
+
+
+if __name__ == '__main__':
+    unittest.main()

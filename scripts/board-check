@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+"""One board's read-only drift check: which open cards have nobody on them.
+
+Every board owner runs this from its own `agent-loop` tick. Exit 0 means there
+is work to pick up, so the loop wakes the chat. Exit 1 means the board is clean.
+Exit 2 means the check could not read the board, so nothing wakes. Nothing here
+writes: no board, no file, no daemon of its own (VSTA-383).
+"""
+import argparse
+from datetime import datetime
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+PAGE = 50
+MAX_CARDS = 500
+LEASE_WINDOW = 900
+STALE = {'doing', 'building', 'in progress'}
+REVIEW = {'checks', 'ai review', 'verifier', 'qa'}
+BACKLOG = {'todo', 'backlog'}
+AGENTS = {'claude', 'codex', 'pi', 'hax', 'opencode', 'gemini', 'cursor-agent'}
+NOISE = ('board-check', 'grep')
+
+
+class CheckError(Exception):
+    """The board could not be read, so nothing should wake."""
+
+
+def leases_dir():
+    return Path(os.environ.get('FLEET_LEASE_DIR') or Path.home() / '.local/state/fleet/leases')
+
+
+def proc_dir():
+    return Path(os.environ.get('FLEET_PROC_DIR') or '/proc')
+
+
+def stamp(value):
+    """One timestamp as epoch seconds, from a number or an ISO string."""
+    if isinstance(value, (int, float)):
+        return float(value)
+    return datetime.fromisoformat(str(value).replace('Z', '+00:00')).timestamp()
+
+
+def pid_alive(pid, proc=None):
+    """A live, non-zombie process. Zombies answer kill(0) but run nothing."""
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    try:
+        fields = ((proc or proc_dir()) / str(pid) / 'stat').read_text().rsplit(')', 1)[1].split()
+        return fields[0] != 'Z'
+    except (OSError, IndexError):
+        return True
+
+
+def live_lease(key, now, directory=None):
+    """A lease beaten in the last 15 minutes whose PID still runs on this host."""
+    try:
+        lease = json.loads(((directory or leases_dir()) / f'{key}.json').read_text())
+    except (OSError, ValueError):
+        return False
+    if not isinstance(lease, dict):
+        return False
+    beat = lease.get('last_beat') or lease.get('started')
+    try:
+        moment = stamp(beat)
+    except (TypeError, ValueError):
+        return False
+    return abs(now - moment) < LEASE_WINDOW and pid_alive(lease.get('pid'))
+
+
+def process_live(key, directory=None):
+    """A running agent whose command line names this ticket key."""
+    needle = re.compile(r'(?<![A-Za-z0-9])' + re.escape(key) + r'(?![A-Za-z0-9])', re.I)
+    root = Path(directory or proc_dir())
+    try:
+        entries = list(root.iterdir())
+    except OSError:
+        return False
+    for entry in entries:
+        if not entry.name.isdigit() or int(entry.name) == os.getpid():
+            continue
+        try:
+            argv = [part.decode('utf-8', 'replace')
+                    for part in (entry / 'cmdline').read_bytes().split(b'\0') if part]
+        except OSError:
+            continue
+        if not any(Path(arg.split()[0]).name in AGENTS for arg in argv if arg.strip()):
+            continue
+        text = ' '.join(argv)
+        if any(name in argv[0] or name in text for name in NOISE):
+            continue
+        if needle.search(text):
+            return True
+    return False
+
+
+def worker_live(key, now, leases=None, procs=None):
+    return live_lease(key, now, leases) or process_live(key, procs)
+
+
+def section_name(task):
+    return re.sub(r'\s+', ' ', str(task.get('section') or '').strip()).casefold()
+
+
+def label_forms(names):
+    """Casefolded label names, with any `prefix:name` form reduced to its bare name."""
+    forms = set()
+    for label in names or ():
+        if isinstance(label, dict):
+            label = label.get('name') or label.get('label') or label.get('title')
+        text = str(label or '').strip().casefold()
+        if text:
+            forms.update({text, text.rsplit(':', 1)[-1]})
+    return forms
+
+
+def selected(task, include, exclude):
+    names = label_forms(task.get('labels'))
+    if include and not names & include:
+        return False
+    return not (exclude and names & exclude)
+
+
+def open_blocker(row):
+    """`task list` sends only open blockers; a done or blocked row still counts as shut."""
+    return isinstance(row, dict) and not row.get('sectionIsDone') and row.get('status') in (None, '', 'Normal')
+
+
+def skip(task):
+    if task.get('sectionIsDone') or task.get('status') != 'Normal' or task.get('waitingOnUserId'):
+        return True
+    return any(open_blocker(row) for row in task.get('blockingTasks') or ())
+
+
+def run_cli(argv, token):
+    binary = os.environ.get('HYPERTASK_BIN') or shutil.which('hypertask') or 'hypertask'
+    env = dict(os.environ, HYPERTASKS_JWT_TOKEN=token)
+    try:
+        result = subprocess.run([binary, *argv], capture_output=True, text=True,
+                                timeout=60, check=False, env=env)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise CheckError(f'cannot run {binary}: {error}')
+    if result.returncode:
+        detail = (result.stderr or result.stdout).strip().splitlines() or [f'exit {result.returncode}']
+        raise CheckError(f'hypertask task list failed: {detail[0]}')
+    return result.stdout
+
+
+def fetch(board, token, run=None):
+    """Every card on the board, in pages of 50, capped at 500."""
+    run = run or (lambda argv: run_cli(argv, token))
+    cards, seen, offset = [], set(), 0
+    while offset < MAX_CARDS:
+        raw = run(['--json', 'task', 'list', '--project', str(board),
+                   '--limit', str(PAGE), '--offset', str(offset)])
+        try:
+            payload = json.loads(raw)
+        except ValueError:
+            raise CheckError('Hypertask sent no JSON')
+        if not isinstance(payload, dict) or payload.get('success') is False:
+            raise CheckError('Hypertask refused the task list')
+        rows = [row for row in payload.get('tasks') or () if isinstance(row, dict)]
+        for row in rows:
+            ident = row.get('ticketNumber') or row.get('id')
+            if ident and ident not in seen:
+                seen.add(ident)
+                cards.append(row)
+        if len(rows) < PAGE:
+            break
+        offset += PAGE
+    return cards
+
+
+def check(board, token, include=(), exclude=(), run=None, now=None, leases=None, procs=None):
+    """Group the actionable cards: stale doing, waiting review, and untouched backlog."""
+    cards = fetch(board, token, run)
+    now = time.time() if now is None else now
+    include, exclude = label_forms(include), label_forms(exclude)
+    found = {'stale_doing': [], 'needs_review': [], 'todo': []}
+    for task in cards:
+        key = str(task.get('ticketNumber') or '').strip()
+        if not key or skip(task) or not selected(task, include, exclude):
+            continue
+        column = section_name(task)
+        kind = ('stale_doing' if column in STALE else 'needs_review' if column in REVIEW
+                else 'todo' if column in BACKLOG else None)
+        if kind and (kind == 'todo' or not worker_live(key, now, leases, procs)):
+            found[kind].append({'key': key, 'title': str(task.get('title') or '').strip(),
+                                'section': column})
+    for rows in found.values():
+        rows.sort(key=lambda row: row['key'])
+    return found
+
+
+def load_token(args, env=None):
+    env = os.environ if env is None else env
+    if args.token_file:
+        try:
+            token = Path(args.token_file).expanduser().read_text().strip()
+        except OSError as error:
+            raise CheckError(f'cannot read token file: {error}')
+    else:
+        token = str(env.get('HYPERTASKS_JWT_TOKEN') or '').strip()
+    if not token:
+        raise CheckError('no board token: pass --token-file <path> or set HYPERTASKS_JWT_TOKEN')
+    return token
+
+
+def report(board, found, as_json):
+    count = sum(len(rows) for rows in found.values())
+    if as_json:
+        print(json.dumps({'board': board, 'count': count, 'items': found}, indent=2))
+        return
+    for kind, rows in found.items():
+        for row in rows:
+            print(f"{kind} {row['key']}: {row['title'] or row['section']}")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description='Read one Hypertask board and report work nobody started.')
+    parser.add_argument('--board', required=True, help='Hypertask board (project) id')
+    parser.add_argument('--label', action='append', default=[], help='keep only cards with this label')
+    parser.add_argument('--exclude-label', action='append', default=[], help='drop cards with this label')
+    parser.add_argument('--token-file', help='file holding a board JWT')
+    parser.add_argument('--json', action='store_true', help='machine-readable output')
+    args = parser.parse_args(argv)
+    try:
+        found = check(args.board, load_token(args), args.label, args.exclude_label)
+    except CheckError as error:
+        print(f'board-check: {error}', file=sys.stderr)
+        return 2
+    report(args.board, found, args.json)
+    return 0 if any(found.values()) else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())
