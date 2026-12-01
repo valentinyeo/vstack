@@ -59,8 +59,8 @@ class BudgetGuidanceTests(unittest.TestCase):
 
     def test_install_links_both_paths_where_the_wrapper_looks(self):
         text = (ROOT / "install").read_text(encoding="utf-8")
-        self.assertIn('SHARE="$HOME/.local/share/vstack"', text)
-        self.assertIn('ln -s "$ROOT" "$SHARE"', text,
+        self.assertIn('SHARE=${VSTACK_DIR:-$HOME/.local/share/vstack}', text)
+        self.assertIn('ln -sfn "$ROOT" "$SHARE"', text,
                       "install no longer exposes %s via the shared checkout link" % INSTALLED)
 
 
