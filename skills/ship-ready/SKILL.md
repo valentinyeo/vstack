@@ -9,7 +9,7 @@ disable-model-invocation: true
 Choose by blast radius, not team size:
 
 - **fast:** non-compiled single-user tools with CI-gated release artifacts. Skip pull requests. Push small verified commits straight to `main`, auto-release on green CI under 20 minutes, and revert on break.
-- **fast-pr:** compiled single-user tools that run parallel workers with no local builds, such as Multi Bot Desktop, Postbox, and Multiprompt Android. Keep small one-ticket worker pull requests against a branch-protected `main`, with required GitHub-hosted status checks on the exact head so `--auto` can never land red code. Watch checks green with `--no-fail-fast` under 20 minutes, arm `gh pr merge --squash --auto`, read the PR back as `MERGED`, wait for the auto-release under 20 minutes, and post live proof on the ticket before Done. Skip the mandatory second-AI pre-merge verifier.
+- **fast-pr:** compiled single-user tools that run parallel workers with no local builds, such as Multi Bot Desktop, Postbox, and Multiprompt Android. Keep small one-ticket worker pull requests against a branch-protected `main`, with required GitHub-hosted status checks on the exact head so `--auto` can never land red code. Watch checks green with `--no-fail-fast` under 20 minutes, arm `gh pr merge --squash --auto`, read the PR back as `MERGED`, wait for the auto-release under 20 minutes, and post live proof on the ticket before closing. Skip the mandatory second-AI pre-merge verifier.
 - **protected:** customer-facing apps with live data, auth, or billing, such as Hypertask. Keep pull requests, fast green CI, an independent cross-model verifier, and auto-merge. Move heavy suites to nightly.
 
 ## Setup
