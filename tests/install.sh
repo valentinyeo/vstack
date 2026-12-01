@@ -81,6 +81,7 @@ for run in 1 2; do
     [ -x "$TEST_HOME/.local/bin/$name" ]
   done
   [ -x "$TEST_HOME/.claude/skills/hypertask-work/reconcile" ]
+  [ "$(readlink -f "$TEST_HOME/.agents/playbooks/fast-shipping.md")" = "$ROOT/playbooks/fast-shipping.md" ]
   [ -e "$TEST_HOME/.claude/skills/hypertask-work/labels.py" ]
   [ -e "$TEST_HOME/.config/systemd/user/vstack-update.timer" ]
   for unit in board-reconcile vps-tidy; do
