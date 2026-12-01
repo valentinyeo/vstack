@@ -15,19 +15,23 @@ import sys
 from urllib.parse import unquote, urlsplit
 
 BUILTIN_COMMANDS = frozenset({"/clear", "/rename", "/compact", "/loop"})
+PSTACK_COMMANDS = frozenset({"/create-verification-skill", "/poteto-mode"})
 PSTACK_HOME = Path.home() / ".claude/plugins/cache/cursor-plugins/pstack"
 
 
 def newest_pstack_skills(home: Path | None = None) -> Path | None:
+    base = home or Path.home()
     root = (home / ".claude/plugins/cache/cursor-plugins/pstack") if home else PSTACK_HOME
-    if not root.is_dir():
-        return None
-    versions = [
-        (tuple(int(n) for n in p.name.split(".") if n.isdigit()), p / "skills")
-        for p in root.iterdir()
-        if p.is_dir() and (p / "skills").is_dir()
-    ]
-    return max(versions)[1] if versions else None
+    if root.is_dir():
+        versions = [
+            (tuple(int(n) for n in p.name.split(".") if n.isdigit()), p / "skills")
+            for p in root.iterdir()
+            if p.is_dir() and (p / "skills").is_dir()
+        ]
+        if versions:
+            return max(versions)[1]
+    agy_skills = base / ".gemini/config/plugins/pstack/skills"
+    return agy_skills if agy_skills.is_dir() else None
 
 
 def parse_frontmatter(text: str) -> tuple[dict[str, str], str, int]:
@@ -102,6 +106,8 @@ def reference_exists(target: str, skill_file: Path, root: Path, pstack_skills: P
     if any(ch in target for ch in "<>{}$*"):
         return True
     if target in BUILTIN_COMMANDS:
+        return True
+    if pstack_skills is None and target in PSTACK_COMMANDS:
         return True
     if target.startswith("/pstack:"):
         if pstack_skills is None:
