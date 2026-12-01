@@ -36,6 +36,9 @@ class PacerHarness(unittest.TestCase):
             self.assertEqual(data['hooks']['SessionStart'], [{'hooks': [foreign]}])
             self.assertEqual(data['hooks']['PreToolUse'],
                              json.loads((ROOT / 'config/codex-hooks.json').read_text())['hooks']['PreToolUse'])
+            # The version check now runs on each prompt, not at session start.
+            self.assertEqual(data['hooks']['UserPromptSubmit'], json.loads(
+                (ROOT / 'config/codex-hooks.json').read_text())['hooks']['UserPromptSubmit'])
             self.assertEqual(target.stat().st_mode & 0o777, 0o600)
             data = json.loads(agy.read_text())
             self.assertEqual(data['other'], {'Stop': []})

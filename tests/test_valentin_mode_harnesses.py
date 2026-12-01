@@ -161,6 +161,31 @@ class ValentinModeHarnesses(unittest.TestCase):
             '--harness codex --event start', {'session_id': 'codex-test-1'})
         context = json.loads(result.stdout)['hookSpecificOutput']['additionalContext']
         self.assertIn('valentin-mode/SKILL.md', context)
+        # Codex re-checks the version on every prompt, not only at session start.
+        prompts = [hook['command'] for group in config['hooks']['UserPromptSubmit']
+                   for hook in group['hooks']]
+        self.assertTrue(any('harness-start.py" --harness codex --event prompt' in command
+                            for command in prompts), prompts)
+        prompt = {'session_id': 'codex-test-2'}
+        command = config['hooks']['UserPromptSubmit'][0]['hooks'][0]['command']
+        first = json.loads(self.run_command(command, prompt).stdout)['hookSpecificOutput']
+        self.assertEqual(first['hookEventName'], 'UserPromptSubmit')
+        self.assertIn('valentin-mode/SKILL.md', first['additionalContext'])
+        self.assertEqual(json.loads(self.run_command(command, prompt).stdout), {})
+
+    def test_claude_prompt_hook_is_wired_beside_unrelated_hooks(self):
+        settings = json.loads((self.home / '.claude/settings.json').read_text())
+        commands = [hook['command'] for group in settings['hooks']['UserPromptSubmit']
+                    for hook in group['hooks']]
+        wired = [command for command in commands
+                 if 'harness-start.py" --harness claude --event prompt' in command]
+        self.assertEqual(len(wired), 1)
+        self.assertNotIn('rules-changed-hook', json.dumps(settings))
+        first = json.loads(self.run_command(wired[0], {'session_id': 'claude-2'}).stdout)
+        output = first['hookSpecificOutput']
+        self.assertEqual(output['hookEventName'], 'UserPromptSubmit')
+        self.assertIn('~/.claude/skills/valentin-mode/SKILL.md', output['additionalContext'])
+        self.assertEqual(json.loads(self.run_command(wired[0], {'session_id': 'claude-2'}).stdout), {})
 
     def test_antigravity_startup_guard_and_stop(self):
         config = json.loads((self.home / '.gemini/config/hooks.json').read_text())

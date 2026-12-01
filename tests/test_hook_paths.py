@@ -168,7 +168,12 @@ class HookPaths(unittest.TestCase):
                 (staged / 'context.py').symlink_to('/retired/context.py')
         self.assertFalse((staged / 'context.py').is_symlink())
         self.assertEqual(settings.stat().st_mode & 0o777, 0o600)
-        self.assertEqual(json.loads(settings.read_text())['hooks']['UserPromptSubmit'], [])
+        # The retired skill-update entry goes; the version check on each prompt stays (VSTA-384).
+        prompts = [hook['command'] for group in
+                   json.loads(settings.read_text())['hooks']['UserPromptSubmit']
+                   for hook in group['hooks']]
+        self.assertEqual(len(prompts), 1, prompts)
+        self.assertIn('harness-start.py" --harness claude --event prompt', prompts[0])
         self.assertEqual(local.read_bytes(), unrelated)
         self.assertEqual((ROOT / 'skills/valentin-mode/SKILL.md').read_bytes(), source)
         skill = self.home / '.claude/skills/valentin-mode'

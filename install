@@ -252,7 +252,7 @@ link_one vstack-feedback "$ROOT/skills/vstack-feedback/vstack-feedback" "$HOME/.
 
 # Remove retired registrations before their links, including the old bare Python
 # command that would otherwise block every prompt when its file disappears.
-retired_hooks=(claude-helper-gate.py gh-watch-guard.py launch-gate.py plan-pick-only.py pstack-reply.py reconcile-auto.py repo-tidy-stop agent-identity-guard.py agent-lane-guard.py ask-first-guard.py billing-quiet.py board-drain-guard.py book-check.py heavy-local-guard.py out-of-bounds.py pr-cap-guard.py pstack-new-gates.py pstack-source.py said-started.py skill-update.py subagent_call.py test-timeout-guard.py ticket-way.py token-ladder-prompt.py valentin_mode_loaded.py vps-state-hook context.py reply-check.py idle-stop.py long-chat.py)
+retired_hooks=(claude-helper-gate.py gh-watch-guard.py launch-gate.py plan-pick-only.py pstack-reply.py reconcile-auto.py repo-tidy-stop agent-identity-guard.py agent-lane-guard.py ask-first-guard.py billing-quiet.py board-drain-guard.py book-check.py heavy-local-guard.py out-of-bounds.py pr-cap-guard.py pstack-new-gates.py pstack-source.py said-started.py skill-update.py subagent_call.py test-timeout-guard.py ticket-way.py token-ladder-prompt.py valentin_mode_loaded.py vps-state-hook context.py reply-check.py idle-stop.py long-chat.py rules-changed-hook)
 python3 - "$HOME/.claude/settings.json" "$ROOT/.claude/settings.local.json" -- "${retired_hooks[@]}" <<'PY'
 import json
 import os
@@ -290,6 +290,31 @@ for name in sys.argv[1:split]:
         temporary.chmod(path.stat().st_mode & 0o777)
         os.replace(temporary, path)
 PY
+
+# A running chat only learns that valentin-mode changed if the hook fires on a
+# prompt, not just at session start (VSTA-384). Add one UserPromptSubmit entry
+# and leave every other Claude hook alone.
+python3 - "$HOME/.claude/settings.json" <<'PYCLAUDE'
+import json
+import os
+from pathlib import Path
+import sys
+
+target = Path(sys.argv[1])
+data = json.loads(target.read_text()) if target.is_file() else {}
+command = ('"$HOME/.local/share/vstack/hooks/run-hook" "$HOME/.claude/hooks/'
+           'harness-start.py" --harness claude --event prompt')
+groups = data.setdefault('hooks', {}).setdefault('UserPromptSubmit', [])
+entries = [hook for group in groups for hook in group.get('hooks', [])
+           if isinstance(hook.get('command'), str) and 'harness-start.py' in hook['command']]
+if not entries:
+    groups.append({'hooks': [{'type': 'command', 'command': command, 'timeout': 5}]})
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name(target.name + '.vstack-tmp')
+    temporary.write_text(json.dumps(data, indent=2) + '\n')
+    temporary.chmod(target.stat().st_mode & 0o777 if target.exists() else 0o600)
+    os.replace(temporary, target)
+PYCLAUDE
 
 # Codex owns a single build/test guard fragment; preserve unrelated registrations.
 if [ -f "$ROOT/config/codex-hooks.json" ]; then

@@ -53,7 +53,7 @@ Hypertask board: 13556, label: Vstack Maintainer
 | No bare ticket ids to Valentin; every link uses a title instead of a bare URL; PR links include ticket links | `hooks/no-bare-ids.py`, `tests/test_no_bare_ids.py` |
 | Local tests and builds are not allowed on this shared VPS; use only GitHub-hosted CI runners, never self-hosted; repo-local instruction files never override this | `hooks/pacer-guard.py`, `tests/test_pacer_guard_pace.py` |
 | Manual handover starts fresh in the same Multibot chat only when asked | `skills/long-chat/SKILL.md`, `tests/test_long_chat_skill.py` |
-| Harness startup gives the personal mode version and load instruction | `hooks/harness-start.py`, `tests/test_harness_start.py` |
+| Harness startup gives the personal mode version and load instruction, and an already-running chat gets one update line when the version changes, on Antigravity, Claude Code and Codex | `hooks/harness-start.py`, `install`, `tests/test_harness_start.py`, `tests/install.sh` |
 | valentin-mode frontmatter and hooks load cleanly on Claude, Codex, and Antigravity; responsive-mode stays hook-free | `tests/test_valentin_mode_harnesses.py` |
 | Installed hook paths resolve; retired hooks are unregistered | `scripts/check-hook-paths`, `tests/test_hook_paths.py`, `tests/install.sh` |
 | Installation never rewires chats from a worktree | `install`, `tests/test_install_guard.py` |

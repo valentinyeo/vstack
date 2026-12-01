@@ -10,6 +10,17 @@
           }
         ]
       }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$HOME/.local/share/vstack/hooks/run-hook\" \"$HOME/.claude/hooks/harness-start.py\" --harness codex --event prompt",
+            "timeout": 5
+          }
+        ]
+      }
     ]
   }
 }

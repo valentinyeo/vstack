@@ -44,8 +44,11 @@ long_chat = [
      '"$HOME/.local/share/vstack/hooks/run-hook" "$HOME/.claude/hooks/long-chat.py"'},
 ]
 kept = {'type': 'command', 'command': 'echo unrelated', 'timeout': 7}
+# A retired house-rules entry that sat next to live hooks (VSTA-384).
+retired_rules = {'type': 'command', 'command':
+                 '"$HOME/.local/share/vstack/hooks/run-hook" "$HOME/.local/share/house-rules/bin/rules-changed-hook"'}
 path.write_text(json.dumps({'env': {'KEEP': 'yes'}, 'hooks': {
-    'UserPromptSubmit': [{'hooks': retired + long_chat + [kept]}],
+    'UserPromptSubmit': [{'hooks': retired + long_chat + [retired_rules, kept]}],
     'PreToolUse': [{'matcher': '*', 'hooks': [retired[0], kept]}],
     'Stop': [{'hooks': long_chat + [kept]}],
     'PreCompact': [{'matcher': 'auto', 'hooks': long_chat + [kept]}]
@@ -114,7 +117,11 @@ home = Path(sys.argv[1])
 settings = home / '.claude/settings.json'
 kept = {'type': 'command', 'command': 'echo unrelated', 'timeout': 7}
 assert json.loads(settings.read_text()) == {'env': {'KEEP': 'yes'}, 'hooks': {
-    'UserPromptSubmit': [{'hooks': [kept]}],
+    'UserPromptSubmit': [{'hooks': [kept]}, {'hooks': [{
+        'type': 'command',
+        'command': '"$HOME/.local/share/vstack/hooks/run-hook" '
+                   '"$HOME/.claude/hooks/harness-start.py" --harness claude --event prompt',
+        'timeout': 5}]}],
     'PreToolUse': [{'matcher': '*', 'hooks': [kept]}],
     'Stop': [{'hooks': [kept]}],
     'PreCompact': [{'matcher': 'auto', 'hooks': [kept]}]
@@ -141,9 +148,24 @@ else:
     assert front['hooks']['Stop'][0]['hooks'][0]['command'] == (
         '"$HOME/.local/share/vstack/hooks/run-hook" "$CLAUDE_PLUGIN_ROOT/no-bare-ids.py"')
 assert 'no-bare-ids.py' in json.dumps(agy['Stop'])
+
+
+def commands(groups):
+    return [hook.get('command', '') for group in groups for hook in group.get('hooks', [])]
+
+
 codex = json.loads((home / '.codex/hooks.json').read_text())
-assert set(codex['hooks']) == {'PreToolUse'}
+assert set(codex['hooks']) == {'PreToolUse', 'UserPromptSubmit'}
 assert json.dumps(codex).count('pacer-guard.py') == 1
+# All three runtimes carry the version-aware startup/update hook (VSTA-384).
+assert any('harness-start.py" --harness codex --event prompt' in command
+           for command in commands(codex['hooks']['UserPromptSubmit']))
+assert any('harness-start.py" --harness agy --event start' in handler['command']
+           for handler in agy['PreInvocation'])
+claude_commands = commands(json.loads(settings.read_text())['hooks']['UserPromptSubmit'])
+assert any('harness-start.py" --harness claude --event prompt' in command
+           for command in claude_commands)
+assert not any('rules-changed-hook' in command for command in claude_commands)
 # The retired pacer-rule block is gone from every instruction file, and the lines
 # that surrounded it are untouched (VSTA-378).
 for name in ('.gemini/GEMINI.md', '.claude/CLAUDE.md', '.codex/AGENTS.md'):
