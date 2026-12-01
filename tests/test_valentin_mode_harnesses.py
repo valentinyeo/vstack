@@ -118,6 +118,17 @@ class ValentinModeHarnesses(unittest.TestCase):
         self.assertNotRegex(text, r'(?m)^\s*hooks:')
         self.assertLess(len(body.splitlines()), 35)
 
+    def test_pstack_seams_are_wired(self):
+        """VSTA-381: the three seams stay in place."""
+        body = (ROOT / 'skills/valentin-mode/SKILL.md').read_text()
+        self.assertIn('quick read-only lookups and reviews use pstack native subagents', body)
+        self.assertIn('code-writing workers and long jobs go through `plan-pick`', body)
+        playbook = (ROOT / 'playbooks/fast-shipping.md').read_text()
+        self.assertRegex(playbook, r'(?m)^extends: shipping$')
+        self.assertRegex(playbook, r'(?m)^when: \S')
+        ship_ready = (ROOT / 'skills/ship-ready/SKILL.md').read_text()
+        self.assertIn('/create-verification-skill', ship_ready)
+
     def test_claude_stop_and_command_guard(self):
         command = self.stop_command(self.home / '.claude/skills/valentin-mode')
         result = self.run_command(command, {'last_assistant_message': 'See https://example.com'})
