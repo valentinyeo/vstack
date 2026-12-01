@@ -51,7 +51,8 @@ class PacerHarness(unittest.TestCase):
                     self.assertNotIn('hooks', handler)
             self.assertTrue(block['PreToolUse'])
             for group in block['PreToolUse']:
-                self.assertEqual(group['matcher'], 'run_command')
+                self.assertEqual(group['matcher'],
+                                 'run_command|edit_file|write_file|invoke_subagent')
                 self.assertTrue(group['hooks'])
                 for handler in group['hooks']:
                     self.assertIn('command', handler)

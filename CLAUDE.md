@@ -53,6 +53,7 @@ Hypertask board: 13556, label: Vstack Maintainer
 | No bare ticket ids to Valentin; every link uses a title instead of a bare URL; PR links include ticket links | `hooks/no-bare-ids.py`, `tests/test_no_bare_ids.py` |
 | Local tests and builds are not allowed on this shared VPS; use only GitHub-hosted CI runners, never self-hosted; repo-local instruction files never override this | `hooks/pacer-guard.py`, `tests/test_pacer_guard_pace.py` |
 | `git push` and `gh pr create` are blocked while the repo's `lane`, `ci-release` or `verify` check is red; setup-only fixes still ship, and `board-login` never gates a push | `hooks/pacer-guard.py`, `tests/test_ship_gate.py` |
+| An Antigravity owner chat may launch only `research` or `image-generator` subagents, no raw coding CLI, and 1-file direct edits per repo; workers launched by `plan-pick` are exempt | `hooks/pacer-guard.py`, `config/antigravity-hooks.json`, `tests/test_quota_guard.py` |
 | Manual handover starts fresh in the same Multibot chat only when asked | `skills/long-chat/SKILL.md`, `tests/test_long_chat_skill.py` |
 | Harness startup gives the personal mode version and load instruction, and an already-running chat gets one update line when the version changes, on Antigravity, Claude Code and Codex | `hooks/harness-start.py`, `install`, `tests/test_harness_start.py`, `tests/install.sh` |
 | valentin-mode frontmatter and hooks load cleanly on Claude, Codex, and Antigravity; responsive-mode stays hook-free | `tests/test_valentin_mode_harnesses.py` |

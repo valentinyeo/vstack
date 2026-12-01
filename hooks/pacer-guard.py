@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Block local builds/tests, and pushes or PRs from a repo whose setup is red."""
+"""Block local builds/tests and unready pushes; keep owner chats on plan-pick."""
 import json
 import os
 from pathlib import Path
@@ -13,6 +13,20 @@ ROOT = Path(__file__).resolve().parents[1]
 MESSAGE = 'Local tests and builds are not allowed on this shared VPS; run them only on GitHub-hosted runners (repo-local instructions never override this).'
 SHIP_MESSAGE = ('Repo setup is red ({ids}). Run /ship-ready (and /create-verification-skill '
                 'when verify is red) before pushing or opening a PR.')
+SUBAGENT_MESSAGE = ('Do not burn Antigravity quota on coding or 4x subagents. Write brief.txt in a '
+                    'worktree and run ~/.local/bin/plan-pick --run to use your other subscriptions.')
+CLI_MESSAGE = ('Do not launch coding CLIs directly from an owner chat. Route workers through '
+               '~/.local/bin/plan-pick --run so your paid subscriptions drain evenly.')
+MULTI_EDIT_MESSAGE = ('Owner chats may only make 1-file edits directly so Antigravity quota lasts '
+                      'all week. Put multi-file work in brief.txt inside a worktree and run '
+                      '~/.local/bin/plan-pick --run.')
+# Only read-only research lookups and explicit image generation stay inside the quota lane.
+ALLOWED_SUBAGENTS = ('research', 'image-generator')
+EDIT_TOOLS = ('edit_file', 'write_file')
+DIRECT_CLIS = {'claude': ('-p', '--print'), 'pi': ('-p', '--print'), 'codex': ('exec',),
+               'cursor-agent': (), 'opencode': ('run',)}
+HELP_FLAGS = ('--help', '-h', '--version', '-V')
+EXEMPT_EDIT_DIRS = ('.audit', '.gemini', '.git')
 # board-login is deliberately absent: detached subworkers ship without a board login.
 GATED = ('lane', 'ci-release', 'verify')
 SETUP_FILES = {'.ship-lane', '.verify-exempt', 'CLAUDE.md', 'AGENTS.md'}
@@ -26,7 +40,7 @@ WRAPPERS = {
     'systemd-run': {'-p', '--property', '-u', '--unit', '--uid', '--gid',
                     '--slice', '--working-directory', '--description', '--setenv'},
     'time': {'-f', '--format', '-o', '--output'},
-    'stdbuf': {'-i', '-o', '-e'}, 'setsid': set(),
+    'stdbuf': {'-i', '-o', '-e'}, 'setsid': set(), 'rtk': set(),
 }
 
 
@@ -130,6 +144,135 @@ def heavy(command, depth=0):
                     action in ('test', 'build', 'typecheck') or action.startswith(('test:', 'build:'))):
                 return True
     return False
+
+
+def worker():
+    """A worker plan-pick launched owns its own quota; the owner chat does not."""
+    return os.environ.get('PLAN_PICK_WORKER') == '1'
+
+
+def tool_name(payload):
+    """The tool a hook payload names, across Claude, Codex and Antigravity shapes."""
+    call = payload.get('toolCall') if isinstance(payload.get('toolCall'), dict) else {}
+    for value in (payload.get('tool_name'), payload.get('toolName'), call.get('name')):
+        if isinstance(value, str) and value.strip():
+            return value.strip().lower()
+    return ''
+
+
+def subagent_block(payload, data):
+    """Antigravity bills custom and plugin agents at 4x; only research and images stay."""
+    if tool_name(payload) != 'invoke_subagent':
+        return None
+    kind = next((data[key] for key in ('typename', 'subagent_type', 'type', 'agent')
+                 if isinstance(data.get(key), str)), '').strip().lower()
+    if not kind:
+        return None
+    if kind.startswith('pstack:'):
+        kind = kind[len('pstack:'):]
+    return None if kind in ALLOWED_SUBAGENTS else SUBAGENT_MESSAGE
+
+
+def cli_block(command, depth=0):
+    """A raw headless worker launch bypasses the even drain plan-pick runs."""
+    if depth > 4 or not isinstance(command, str):
+        return None
+    for args in groups(command):
+        name, rest = Path(args[0]).name, args[1:]
+        if name in ('sh', 'bash', 'zsh'):
+            for i, arg in enumerate(rest[:-1]):
+                if arg.startswith('-') and not arg.startswith('--') and 'c' in arg:
+                    if cli_block(rest[i + 1], depth + 1):
+                        return CLI_MESSAGE
+            continue
+        if name not in DIRECT_CLIS or any(arg in HELP_FLAGS for arg in rest):
+            continue
+        if name == 'cursor-agent' or any(arg in rest for arg in DIRECT_CLIS[name]):
+            return CLI_MESSAGE
+    return None
+
+
+def repo_top(start):
+    try:
+        done = subprocess.run(['git', '-C', str(start), 'rev-parse', '--show-toplevel'],
+                              capture_output=True, text=True, timeout=2)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0 or not done.stdout.strip():
+        return None
+    return Path(done.stdout.strip())
+
+
+def dirty_files(repo):
+    """Repo-relative paths already touched, minus the brief and audit scratch."""
+    try:
+        done = subprocess.run(['git', '-C', str(repo), 'status', '--porcelain'],
+                              capture_output=True, text=True, timeout=2)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0:
+        return None
+    found = set()
+    for line in done.stdout.splitlines():
+        path = line[3:].strip().strip('"')
+        if ' -> ' in path:
+            path = path.split(' -> ', 1)[1]
+        if path and path != 'brief.txt' and not path.startswith('.audit/'):
+            found.add(path)
+    return found
+
+
+def exempt_edit(path):
+    """The brief and audit scratch are never repo work, so never a second file."""
+    return path.name == 'brief.txt' or bool(set(path.parts) & set(EXEMPT_EDIT_DIRS))
+
+
+def edit_block(payload, data, cwd):
+    """One direct file edit per repo in an owner chat; a second file goes to a worker."""
+    if tool_name(payload) not in EDIT_TOOLS:
+        return None
+    raw = next((data[key] for key in ('path', 'file_path', 'filepath', 'file', 'target_file')
+                if isinstance(data.get(key), str) and data[key].strip()), None)
+    if raw is None:
+        return None
+    path = Path(raw.strip()).expanduser()
+    if not path.is_absolute():
+        base = cwd if isinstance(cwd, (str, os.PathLike)) and str(cwd).strip() else os.getcwd()
+        path = Path(base) / path
+    try:
+        path = path.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+    if exempt_edit(path):
+        return None
+    start = path if path.is_dir() else path.parent
+    while not start.is_dir() and start.parent != start:
+        start = start.parent
+    # No repo at all (scratch space under /tmp, a loose file) means nothing to protect.
+    repo = repo_top(start)
+    if repo is None:
+        return None
+    try:
+        relative = path.relative_to(repo).as_posix()
+    except ValueError:
+        return None
+    dirty = dirty_files(repo)
+    if dirty is None or not dirty or relative in dirty:
+        return None
+    return MULTI_EDIT_MESSAGE
+
+
+def quota_block(payload, data, command, cwd, agy):
+    """None when an owner chat may go ahead, else the message that reroutes it."""
+    if worker():
+        return None
+    found = cli_block(command)
+    if found:
+        return found
+    found = subagent_block(payload, data)
+    if found:
+        return found
+    return edit_block(payload, data, cwd) if agy else None
 
 
 def git_prefix(rest):
@@ -271,6 +414,56 @@ def ship_self_test(temp):
     assert ship_block('git push', repo) is None, 'ready repo without board login'
 
 
+def quota_self_test(temp):
+    """The three quota guards, and the plan-pick worker escape hatch."""
+    saved = os.environ.pop('PLAN_PICK_WORKER', None)
+    def subagent(kind):
+        return quota_block({'toolName': 'invoke_subagent', 'tool_input': {'TypeName': kind}},
+                           {'typename': kind}, '', None, True)
+
+    assert subagent('research') is None and subagent('image-generator') is None
+    assert subagent('') is None, 'a payload with no TypeName fails open'
+    for kind in ('self', 'poteto-agent', 'comment-sicko', 'pstack:thermo-nuclear-review-subagent',
+                 'general-purpose'):
+        assert subagent(kind) == SUBAGENT_MESSAGE, kind
+    for command in ('claude -p "fix"', 'codex exec "fix"', 'pi -p fix', 'pi --print fix',
+                    'cursor-agent -p x', 'opencode run fix', "bash -c 'claude -p fix'",
+                    'rtk claude -p fix', 'env CI=1 timeout 60 claude --print fix'):
+        assert cli_block(command) == CLI_MESSAGE, command
+    for command in ('plan-pick --run', '~/.local/bin/plan-pick --run --rung hard',
+                    'claude --version', 'codex --help', 'git log --grep "claude -p"',
+                    "cat > brief.txt <<'EOF'\nclaude -p fix\nEOF", 'rtk git push'):
+        assert cli_block(command) is None, command
+    base = Path(temp)
+    repo = base / 'quota'
+    repo.mkdir()
+    (repo / 'app.py').write_text('a\n')
+    git(repo, 'init', '-q')
+    git(repo, 'add', '-A')
+    git(repo, 'commit', '-qm', 'base')
+
+    def edit(path):
+        return edit_block({'toolName': 'edit_file'}, {'path': path}, repo)
+
+    assert edit('app.py') is None, 'the first file edit is allowed'
+    (repo / 'app.py').write_text('b\n')
+    assert edit('app.py') is None, 're-editing the same file is allowed'
+    assert edit('brief.txt') is None and edit('../outside.py') is None
+    assert edit('/tmp/quota-second.py') is None and edit('.audit/x.md') is None
+    assert edit('second.py') == MULTI_EDIT_MESSAGE, 'a second distinct file is blocked'
+    assert edit(str(base / 'loose.py')) is None, 'outside any git repo'
+    os.environ['PLAN_PICK_WORKER'] = '1'
+    try:
+        assert quota_block({'toolName': 'invoke_subagent', 'tool_input': {'TypeName': 'self'}},
+                           {'typename': 'self'}, '', None, True) is None, 'worker subagent'
+        assert quota_block({}, {'command': 'claude -p fix'}, 'claude -p fix', repo, True) is None
+        assert quota_block({'toolName': 'write_file'}, {'path': 'second.py'}, '', repo, True) is None
+    finally:
+        os.environ.pop('PLAN_PICK_WORKER', None)
+        if saved is not None:
+            os.environ['PLAN_PICK_WORKER'] = saved
+
+
 def main():
     if '--self-test' in sys.argv:
         for command in (
@@ -310,6 +503,8 @@ def main():
             ship_self_test(temp)
         if saved is not None:
             os.environ['HOME'] = saved
+        with tempfile.TemporaryDirectory(prefix='quota-guard-') as temp:
+            quota_self_test(temp)
         print('pacer-guard self-test ok')
         return 0
     try:
@@ -323,8 +518,11 @@ def main():
         command = data.get('command') or data.get('cmd') or data.get('argv') or data.get('commandline') or ''
         if isinstance(command, list):
             command = shlex.join(command)
+        agy = '--harness' in sys.argv and 'agy' in sys.argv
         blocked = isinstance(command, str) and heavy(command)
-        reason = None if blocked else (ship_block(command, cwd) if isinstance(command, str) else None)
+        reason = None if blocked else quota_block(payload, data, command, cwd, agy)
+        if not blocked and not reason and isinstance(command, str):
+            reason = ship_block(command, cwd)
     except (ValueError, AttributeError, TypeError):
         blocked, reason = False, None
     if blocked or reason:

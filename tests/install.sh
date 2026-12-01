@@ -134,7 +134,8 @@ for event in ('PreInvocation', 'Stop'):
     assert all('command' in handler and 'hooks' not in handler for handler in agy[event])
 assert agy['PreToolUse']
 for group in agy['PreToolUse']:
-    assert group['matcher'] == 'run_command' and group['hooks']
+    assert group['matcher'] == ('run_command|edit_file|write_file|invoke_subagent')
+    assert group['hooks']
     assert all('command' in handler for handler in group['hooks'])
 assert 'pacer-guard.py" --harness agy' in agy['PreToolUse'][0]['hooks'][0]['command']
 installed = (home / '.claude/skills/valentin-mode/SKILL.md').read_text()
