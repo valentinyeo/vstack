@@ -7,7 +7,9 @@ removals, behind four gates on every item:
   shipped      its work landed: tip is an ancestor of the base branch, or a
                merged PR carries exactly this tip, or its PR closed unmerged
                more than 14 days ago and the commit is on the remote
-  clean        no tracked edit and no untracked file that is not gitignored
+  clean        no tracked edit, no untracked file, and no gitignored file that a
+               rebuild would not recreate: a .env or a scratch note blocks the
+               removal, build output does not
   not in use   no live process cwd or open file under it, no tmux pane, no
                file touched in the last 2 hours, no lease file naming it
   restorable   not a detached HEAD holding commits on no remote ref
@@ -88,10 +90,19 @@ SHARE_REPOS = [".local/share/vstack", ".local/share/house-rules"]
 FORBIDDEN = ".local/state/vcc-evidence"
 SKIP_DIRS = {".git", "node_modules"}
 
+# Past this many files one folder's idleness is not proven, so it is held.
+SCAN_CAP = 200000
+
 # Hygiene: disk, not git. Nothing here reads a PR, so it answers in seconds.
 IDLE_SECONDS = 48 * 60 * 60
 TMP_AGE_SECONDS = 48 * 60 * 60
 BUILD_OUTPUT_DIRS = ("target", "node_modules", ".next", "dist", ".turbo")
+
+# A gitignored path that a rebuild recreates, so its folder may still go. Kept
+# narrow on purpose: anything not listed holds the folder it sits in.
+IGNORED_BUILD_DIRS = set(BUILD_OUTPUT_DIRS) | {"__pycache__", ".pytest_cache",
+                                               ".mypy_cache", ".ruff_cache"}
+IGNORED_BUILD_FILES = {"next-env.d.ts", "tsconfig.tsbuildinfo"}
 DEFAULT_TIME_BUDGET = 20
 
 
@@ -643,17 +654,26 @@ class Live:
         return None
 
 
-def recently_touched(path, cutoff):
-    """The newest file in the top two levels, or None."""
+def recently_touched(path, cutoff, budget=None, cap=SCAN_CAP):
+    """A file written after `cutoff` anywhere in the folder, or None.
+
+    Every level is read, because work sits where the author put it: a scratch file
+    three folders down is as recent as one at the top, and the removal does not care
+    where it is. Build output and git admin are skipped, since a build or a fetch is
+    not a person working. Past `cap` entries the folder's idleness is not proven,
+    and this returns the folder itself, so the caller holds it.
+    """
+    seen = 0
     try:
         for dirpath, dirnames, filenames in os.walk(str(path)):
-            rel = os.path.relpath(dirpath, str(path))
-            depth = 0 if rel == "." else rel.count(os.sep) + 1
-            if depth >= 1:
-                dirnames[:] = []
-            else:
-                dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+            if budget is not None and budget.spent():
+                return str(path)
+            dirnames[:] = [d for d in dirnames
+                           if d not in SKIP_DIRS and d not in BUILD_OUTPUT_DIRS]
             for name in filenames:
+                seen += 1
+                if seen > cap:
+                    return str(path)
                 if name in SKIP_DIRS:
                     continue
                 filename = os.path.join(dirpath, name)
@@ -676,19 +696,69 @@ def audit_in_progress(git_dir):
 
 
 def worktree_status(path):
-    """(tracked edits, untracked files), or None when git cannot answer."""
+    """(tracked edits, untracked files, ignored paths), or None when git cannot answer.
+
+    Ignored files are read too: a gitignored secret, a scratch note or a local .env
+    is work like any other, and `git worktree remove --force` takes it with the
+    folder. The caller keeps an ignored path unless it is build output.
+    """
     code, out, err = git(["--no-optional-locks", "-C", str(path), "status",
-                          "--porcelain", "--untracked-files=all"], timeout=GIT_TIMEOUT)
+                          "--porcelain", "--untracked-files=all",
+                          "--ignored=matching"], timeout=GIT_TIMEOUT)
     if code != 0:
         return None, err
     tracked = []
     untracked = []
+    ignored = []
     for line in out.splitlines():
         if line.startswith("?? "):
             untracked.append(line[3:].strip())
+        elif line.startswith("!! "):
+            ignored.append(line[3:].strip())
         elif line.strip():
             tracked.append(line)
-    return (tracked, untracked), ""
+    return (tracked, untracked, ignored), ""
+
+
+def ignored_work(ignored):
+    """The ignored paths that are not rebuildable build output.
+
+    Only a gitignored build directory may go with its folder. Anything else that is
+    ignored is somebody's file, and a path that is not plainly inside a build output
+    directory is safer kept than deleted.
+    """
+    work = []
+    for entry in ignored:
+        parts = [part for part in entry.strip("/").split("/") if part]
+        if not parts:
+            continue
+        if any(part in IGNORED_BUILD_DIRS for part in parts):
+            continue
+        if parts[-1] in IGNORED_BUILD_FILES:
+            continue
+        work.append(entry)
+    return work
+
+
+def dirty_detail(status):
+    """The one sentence a hold gives for a folder git reports as not clean."""
+    tracked, untracked, ignored = status
+    work = ignored_work(ignored)
+    if tracked:
+        return "%d tracked file(s) edited" % len(tracked)
+    if untracked:
+        return "untracked: %s" % shown_list(untracked)
+    return "ignored: %s" % shown_list(work)
+
+
+def shown_list(paths):
+    shown = ", ".join(paths[:5])
+    return shown if len(paths) <= 5 else shown + " (+%d more)" % (len(paths) - 5)
+
+
+def has_work(status):
+    """True when a folder holds anything a removal would destroy."""
+    return bool(status[0] or status[1] or ignored_work(status[2]))
 
 
 class RepoRun:
@@ -888,10 +958,9 @@ class RepoRun:
         if str(Path.home() / FORBIDDEN) in str(target.resolve()):
             return False, "refused: vcc evidence"
         status, err = worktree_status(path)
-        if status is None or status[0] or status[1]:
-            return False, "changed since the scan: " + (
-                (err or "").strip() or "%d tracked, %d untracked" % (
-                    len(status[0]), len(status[1])))
+        if status is None or has_work(status):
+            return False, "changed since the scan: " + ((err or "").strip()
+                                                         or dirty_detail(status))
         use = self.live.in_use(path) or recently_touched(path, self._slice_cutoff)
         if use:
             return False, "started using it since the scan: " + str(use)
@@ -953,10 +1022,9 @@ class RepoRun:
             # Last look before the destructive call: the scan above took a
             # while, and another session may have started in here since.
             status, err = worktree_status(path)
-            if status is None or status[0] or status[1]:
-                detail = "changed since the scan: " + (
-                    (err or "").strip() or "%d tracked, %d untracked" % (
-                        len(status[0]), len(status[1])))
+            if status is None or has_work(status):
+                detail = "changed since the scan: " + ((err or "").strip()
+                                                        or dirty_detail(status))
                 self.result["worktrees"]["held"].append(
                     {"path": path, "reason": "wip", "detail": detail})
                 self.note("HOLD", "worktree", path, "wip: " + detail)
@@ -1000,13 +1068,13 @@ class RepoRun:
         status, err = worktree_status(path)
         if status is None:
             return "hold", ("unreadable", "git status failed: " + (err or "").strip())
-        tracked, untracked = status
-        if tracked:
-            return "hold", ("wip", "%d tracked file(s) edited" % len(tracked))
-        if untracked:
-            shown = ", ".join(untracked[:5])
-            more = "" if len(untracked) <= 5 else " (+%d more)" % (len(untracked) - 5)
-            return "hold", ("scratch", "untracked: %s%s" % (shown, more))
+        tracked, untracked, ignored = status
+        if has_work(status):
+            if tracked:
+                return "hold", ("wip", "%d tracked file(s) edited" % len(tracked))
+            if untracked:
+                return "hold", ("scratch", "untracked: " + shown_list(untracked))
+            return "hold", ("scratch", "ignored: " + shown_list(ignored_work(ignored)))
 
         shipped = None
         if head and head in base_set:
@@ -1354,7 +1422,7 @@ def local_owed(repo, opts, live, seen, cutoff):
         if entry.get("head") not in seen:
             continue
         status, _ = worktree_status(path)
-        if status is None or status[0] or status[1]:
+        if status is None or has_work(status):
             continue
         if live.in_use(path) or recently_touched(path, cutoff):
             continue
@@ -1378,7 +1446,7 @@ def slice_owed(repo, opts, live, seen, cutoff):
         if row.get("head") not in seen:
             continue
         status, _ = worktree_status(path)
-        if status is None or status[0] or status[1]:
+        if status is None or has_work(status):
             continue
         if live.in_use(path) or recently_touched(path, cutoff):
             continue

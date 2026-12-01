@@ -4,7 +4,9 @@
 
 ## Sub-features
 
-- `worktrees`: exactly the four shipped and idle sandbox worktrees go (`merged-clean`, `squash-clean`, `ignored-clean`, `closed-stale`). Ten others stay: wip edit, untracked scratch, unpushed commit, open PR, merged PR whose tip is not the worktree HEAD, closed PR three days old, a live process, a file touched now, a lease file, and a detached HEAD whose commit is on no remote ref.
+- `worktrees`: exactly the four shipped and idle sandbox worktrees go (`merged-clean`, `squash-clean`, `ignored-clean`, `closed-stale`). Ten others stay: wip edit, untracked scratch, unpushed commit, open PR, merged PR whose tip is not the worktree HEAD, closed PR three days old, a live process, a file touched now, a lease file, and a detached HEAD whose commit is on no remote ref. `ignored-clean` carries gitignored build output only, so it still goes.
+- `ignored-work`: a gitignored file that a rebuild would not recreate holds its folder. `tests/test_repo_tidy.py` (`TestIgnoredWorkIsWork`) covers a `.env`, a scratch note, gitignored build output going anyway, and an untouched shipped folder still going.
+- `recent-depth`: a file touched in the last 2 hours holds its folder at any depth. `tests/test_repo_tidy.py` (`TestRecentWorkBelowTheTop`) covers a tracked file whose content still matches HEAD three folders down, and a freshly built `node_modules` that does not hold.
 - `outside`: a worktree outside the projects root is reported, never removed.
 - `slices`: the project's own sibling folders go by the same four gates. A clone sitting on main and a clone whose tip a merged PR carries are removed; a clone with an uncommitted edit, an unpushed commit, a lease, another project's origin, a worktree folder git no longer registers, and a grouping folder holding its own copy all stay. `--mine` never reaches any of them, and `--project .` reads this project alone.
 - `main-worktree`: the main checkout is always still there.

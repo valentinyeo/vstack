@@ -38,11 +38,18 @@ An item goes only when all four hold. One miss means it stays and gets a line.
 - Shipped. Its tip is already in the base branch, or a merged PR carries exactly
   that commit (squash merges), or its PR closed unmerged more than 14 days ago
   and the commit is on the remote.
-- Clean. No tracked edit. Untracked files block it unless every one is
-  gitignored build output.
+- Clean. No tracked edit, no untracked file, and no gitignored file that a
+  rebuild would not recreate. A `.env`, a scratch note or a local state folder
+  blocks the removal, because `git worktree remove --force` takes it with the
+  folder. Only gitignored build output (`node_modules/`, `dist/`, `target/`,
+  `__pycache__/`, `.pytest_cache/`, `.next/`, `.turbo/` and the like) lets a
+  folder go.
 - Not in use. No process has its cwd or an open file under it, no tmux pane
-  sits in it, no file in it was touched in the last 2 hours, and no lease file
-  in the local state directory names it.
+  sits in it, no file anywhere in it was touched in the last 2 hours, and no
+  lease file in the local state directory names it. Every level is read: a
+  generated file three folders down whose content still matches HEAD counts as
+  recently touched. A folder with more than 200,000 files is held, because its
+  idleness cannot be proven in the time one run may take.
 - Restorable. A detached HEAD whose commit is on no remote ref stays.
 
 Branches follow the same rule. A local branch survives while a worktree still

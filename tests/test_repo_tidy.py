@@ -8,6 +8,7 @@ PR data and records every write.
 Run: python3 -m unittest discover -s tests -p 'test_*.py'
 """
 
+import importlib.machinery
 import importlib.util
 import json
 import os
@@ -400,6 +401,170 @@ class TestMine(SandboxCase):
         result = tidy(self.world, "--apply", "--mine", str(outside), "--branch", "mine")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), "")
+
+
+class FreshWorldCase(unittest.TestCase):
+    """Each test builds its own world: these cases change files the shared one keeps."""
+
+    def setUp(self):
+        root = Path(tempfile.mkdtemp(prefix="repo-tidy-fresh-"))
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        self.world = sandbox.Sandbox(root)
+        self.world.build()
+
+    def push_ignore_rules(self, lines):
+        """Add ignore rules to main, so the worktrees made next all carry them."""
+        main = self.world.repo
+        (main / ".gitignore").write_text("dist/\n" + lines)
+        self.world.git(["add", "-A"], cwd=main)
+        self.world.git(["commit", "-qm", "ignore rules"], cwd=main)
+        self.world.git(["push", "-q", "origin", "HEAD:main"], cwd=main)
+
+    def shipped_worktree(self, name, branch):
+        """A clean worktree whose tip is already in main: shipped, so only work holds it."""
+        path = self.world.wt(name, branch, base="main")
+        self.world.age_worktrees()
+        return path
+
+    def apply_all(self):
+        result = tidy(self.world, "--apply", "--all")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result
+
+    def names(self):
+        return sandbox.snapshot(self.world.root)["names"]
+
+
+class TestIgnoredWorkIsWork(FreshWorldCase):
+    """A gitignored file is work: `worktree remove --force` takes it with the folder.
+
+    SKILL.md: untracked files block a removal "unless every one is gitignored build
+    output". Every one: a .env is not build output.
+    """
+
+    def test_a_gitignored_env_file_holds_the_worktree(self):
+        self.push_ignore_rules(".env*\n")
+        worktree = self.shipped_worktree("env", "env-branch")
+        secret = worktree / "apps/web/.env.local"
+        secret.parent.mkdir(parents=True)
+        secret.write_text("STRIPE_KEY=sk_live_do_not_lose_me\n")
+        os.utime(secret, None)
+        result = self.apply_all()
+        self.assertIn("env", self.names(), result.stdout)
+        self.assertEqual(secret.read_text(), "STRIPE_KEY=sk_live_do_not_lose_me\n")
+        self.assertIn("ignored: apps/web/.env.local", result.stdout)
+
+    def test_a_gitignored_scratch_note_holds_the_worktree(self):
+        self.push_ignore_rules("notes.md\n")
+        worktree = self.shipped_worktree("note", "note-branch")
+        note = worktree / "notes.md"
+        note.write_text("what I meant to do next\n")
+        os.utime(note, None)
+        result = self.apply_all()
+        self.assertIn("note", self.names(), result.stdout)
+        self.assertTrue(note.exists(), result.stdout)
+        self.assertIn("ignored: notes.md", result.stdout)
+
+    def test_gitignored_build_output_still_lets_the_folder_go(self):
+        self.push_ignore_rules("node_modules/\n__pycache__/\ntarget/\n"
+                               "*.tsbuildinfo\nnext-env.d.ts\n")
+        worktree = self.shipped_worktree("output", "output-branch")
+        for name in ("node_modules", "dist", "__pycache__", "target"):
+            folder = worktree / name
+            folder.mkdir()
+            (folder / "artifact.js").write_text("build output\n")
+        (worktree / "tsconfig.tsbuildinfo").write_text("{}\n")
+        (worktree / "next-env.d.ts").write_text("/// reference\n")
+        self.world.age_worktrees()
+        result = self.apply_all()
+        self.assertNotIn("output", self.names(), result.stdout)
+
+    def test_a_gitignored_file_at_the_top_is_not_build_output(self):
+        """The default is to keep: only a listed build path may go with its folder."""
+        self.push_ignore_rules("*.log\n")
+        worktree = self.shipped_worktree("logfile", "logfile-branch")
+        run_log = worktree / "run.log"
+        run_log.write_text("what happened in this chat\n")
+        os.utime(run_log, None)
+        result = self.apply_all()
+        self.assertIn("logfile", self.names(), result.stdout)
+        self.assertTrue(run_log.exists(), result.stdout)
+        self.assertIn("ignored: run.log", result.stdout)
+
+    def test_a_shipped_worktree_with_nothing_ignored_still_goes(self):
+        self.shipped_worktree("plain", "plain-branch")
+        result = self.apply_all()
+        self.assertNotIn("plain", self.names(), result.stdout)
+
+
+class TestRecentWorkBelowTheTop(FreshWorldCase):
+    """Work sits where the author put it, not only at the top of the folder."""
+
+    def test_a_file_three_levels_down_holds_the_worktree(self):
+        """Git reports the deep file as clean; only the mtime shows somebody is in there.
+
+        The rule is "no file in it was touched in the last 2 hours", with no depth
+        limit, so a tracked file whose content still matches HEAD counts.
+        """
+        worktree = self.shipped_worktree("deep", "deep-branch")
+        tracked = worktree / "src/lib/flags/definitions/index.generated.ts"
+        tracked.parent.mkdir(parents=True)
+        tracked.write_text("export const flags = {};\n")
+        self.world.git(["add", "-A"], cwd=worktree)
+        self.world.git(["commit", "-qm", "generated flags"], cwd=worktree)
+        self.world.git(["push", "-q", "origin", "deep-branch"], cwd=worktree)
+        self.world.git(["-C", str(self.world.repo), "fetch", "-q", "origin"])
+        self.world.git(["-C", str(self.world.repo), "merge", "-q", "--ff-only",
+                        "origin/deep-branch"])
+        self.world.git(["-C", str(self.world.repo), "push", "-q", "origin", "main"])
+        self.world.age_worktrees()
+        os.utime(tracked, None)
+        result = self.apply_all()
+        self.assertIn("deep", self.names(), result.stdout)
+        self.assertTrue(tracked.exists(), result.stdout)
+
+    def test_a_fresh_build_output_folder_does_not_hold_the_worktree(self):
+        self.push_ignore_rules("node_modules/\n")
+        worktree = self.shipped_worktree("building", "building-branch")
+        cache = worktree / "node_modules/.cache/eslint/quick-check"
+        cache.parent.mkdir(parents=True)
+        cache.write_text("built now\n")
+        self.world.age_worktrees()
+        os.utime(cache, None)
+        result = self.apply_all()
+        self.assertNotIn("building", self.names(), result.stdout)
+
+
+class TestDeepScanCost(unittest.TestCase):
+    """Reading every level must not turn a sweep into a build-sized job."""
+
+    def test_a_folder_of_many_files_is_held_in_seconds(self):
+        root = Path(tempfile.mkdtemp(prefix="repo-tidy-deepscan-"))
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        folder = root / "folder"
+        folder.mkdir()
+        for index in range(60):
+            deep = folder / ("a%d/b/c" % index)
+            deep.mkdir(parents=True)
+            for name in range(20):
+                (deep / ("f%d.txt" % name)).write_text("x\n")
+        loader = importlib.machinery.SourceFileLoader("repo_tidy_scan", str(TIDY))
+        spec = importlib.util.spec_from_loader("repo_tidy_scan", loader)
+        module = importlib.util.module_from_spec(spec)
+        loader.exec_module(module)
+        old = time.time() - 3 * 3600
+        for path in folder.rglob("*"):
+            if path.is_file():
+                os.utime(path, (old, old))
+        started = time.time()
+        found = module.recently_touched(folder, time.time() - 7200)
+        elapsed = time.time() - started
+        self.assertLess(elapsed, 5, "deep scan took %.1fs" % elapsed)
+        self.assertFalse(found, "a stale tree was reported as recently touched")
+        started = time.time()
+        found = module.recently_touched(folder, time.time() - 7200, cap=100)
+        self.assertLess(time.time() - started, 5)
+        self.assertEqual(found, str(folder), "past the cap the folder is held, not removed")
 
 
 class TestScale(unittest.TestCase):
