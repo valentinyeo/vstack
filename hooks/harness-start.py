@@ -55,6 +55,46 @@ def start_text(line, path):
         'Name the valentin-mode version in that reply.')
 
 
+READINESS_GATE = (
+    'You may answer pure questions immediately, but before editing code, committing, '
+    'pushing, or opening a PR, run /ship-ready and fix every failing item '
+    '(run /create-verification-skill when verify is red).')
+
+
+def in_git_repo(start):
+    """A plain parent walk, so a chat outside git costs no subprocess at all."""
+    path = start
+    while True:
+        if (path / '.git').exists():
+            return True
+        if path.parent == path:
+            return False
+        path = path.parent
+
+
+def readiness_text(cwd, home):
+    """Turn-one readiness audit: a red line when red, nothing when green or unknown."""
+    try:
+        start = Path(cwd if isinstance(cwd, str) and cwd.strip() else os.getcwd()).expanduser()
+        start = start.resolve()
+        if not start.is_dir() or not in_git_repo(start):
+            return ''
+        for command in (home / '.local/bin/ship-ready-check',
+                        ROOT / 'skills/ship-ready/ship-ready-check'):
+            if not command.is_file():
+                continue
+            result = subprocess.run([sys.executable, str(command), '--repo', str(start),
+                                     '--quiet-ok'], capture_output=True, text=True,
+                                    timeout=2, env={**os.environ, 'HOME': str(home)})
+            line = result.stdout.strip()
+            if result.returncode != 0 and line:
+                return '\n\n' + line + '\n' + READINESS_GATE
+            return ''
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return ''
+    return ''
+
+
 def update_text(seen, current, path):
     if seen:
         return f'Valentin mode updated from {seen} to {current}. Re-read {path} before continuing.'
@@ -90,6 +130,9 @@ def answer(payload, home, harness, event='start'):
             return {}
         if seen is not None:
             text = update_text(seen, current, path)
+        else:
+            # Turn one only: the audit never runs again once the marker exists.
+            text += readiness_text(payload.get('cwd'), home)
         write_marker(mark, current)
     if harness == 'agy':
         return {'injectSteps': [{'systemMessage': {'systemMessage': text}}],
@@ -127,6 +170,22 @@ def self_test():
         assert 'Valentin mode updated to v1000.' in first, first
         assert mark.read_text().strip() == 'v1000'
         assert answer(legacy, home, 'codex', 'prompt') == {}
+        # Turn-one readiness audit: red inside an unready repo, silent when green.
+        repo = home / 'repo'
+        (repo / '.git').mkdir(parents=True)
+        check = home / '.local/bin/ship-ready-check'
+        check.parent.mkdir(parents=True, exist_ok=True)
+        check.write_text('import sys\nsys.exit(0)\n')
+        assert readiness_text(str(repo), home) == ''
+        check.write_text('print("Ship readiness: verify; run /ship-ready")\nraise SystemExit(1)\n')
+        red = readiness_text(str(repo), home)
+        assert 'Ship readiness: verify' in red and 'before editing code' in red, red
+        assert readiness_text(str(home), home) == '', 'a directory outside git costs nothing'
+        assert readiness_text(str(home / 'missing'), home) == ''
+        audited = json.dumps(answer({'session_id': 'audit', 'cwd': str(repo)}, home, 'codex'))
+        assert 'Ship readiness: verify' in audited, audited
+        repeat = json.dumps(answer({'session_id': 'audit', 'cwd': str(repo)}, home, 'codex'))
+        assert repeat == '{}', 'the audit runs on turn one only'
     print('harness-start self-test ok')
     return 0
 

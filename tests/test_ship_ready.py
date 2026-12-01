@@ -27,6 +27,9 @@ jobs:
         run: ./scripts/smoke && ./scripts/release
 '''
 
+REAL_SKILL = ('---\nname: verify\ndescription: Drive the shipped app.\n---\n'
+              + '\n'.join(f'{step}. Drive step {step}.' for step in range(1, 12)) + '\n')
+
 
 class ShipReady(unittest.TestCase):
     def setUp(self):
@@ -56,8 +59,9 @@ class ShipReady(unittest.TestCase):
         self.put('.ship-lane', 'fast\n')
         self.put('.github/workflows/release.yml', WORKFLOW)
         self.put('.local/state/vstack/skills/valentin-mode/VERSION', 'count=2\nlatest=2\n', home=True)
-        for name in ('plan-pick', 'vps-state', 'agent-loop'):
+        for name in ('plan-pick', 'vps-state', 'agent-loop', 'board-check'):
             self.put('.local/bin/' + name, '#!/bin/sh\nexit 0\n', home=True).chmod(0o755)
+        self.put('.verify-exempt', 'pure tooling repo: no user-driving UI\n')
         self.env['HYPERTASKS_JWT_TOKEN'] = 'agent-token'
 
     def cli(self, *args, cwd=None):
@@ -157,20 +161,76 @@ jobs:
         self.assertTrue(self.result('ci-release')['ok'])
 
     def test_verify_file_variants(self):
-        for relative in ('.claude/skills/verify-app/SKILL.md', '.agents/skills/verify/SKILL.md',
-                         'scripts/app-verify', 'scripts/smoke.sh', 'tools/verify.py', 'tools/smoke'):
+        for relative in ('.claude/skills/verify-app/SKILL.md', '.agents/skills/verify/SKILL.md'):
+            with self.subTest(relative=relative):
+                path = self.put(relative, REAL_SKILL)
+                self.assertTrue(self.result('verify')['ok'])
+                path.unlink()
+        # A script or a folder named verify is not a user-driving skill.
+        for relative in ('scripts/app-verify', 'scripts/smoke.sh', 'tools/verify.py', 'tools/smoke'):
             with self.subTest(relative=relative):
                 path = self.put(relative, 'real verification')
-                self.assertTrue(self.result('verify')['ok'])
+                self.assertFalse(self.result('verify')['ok'])
                 path.unlink()
         (self.repo / 'scripts/verify-directory').mkdir()
         self.assertFalse(self.result('verify')['ok'])
 
-    def test_verify_workflow_steps(self):
-        self.put('.github/workflows/release.yml', WORKFLOW)
-        self.assertTrue(self.result('verify')['ok'])
-        self.put('.github/workflows/release.yml', WORKFLOW.replace('Smoke test', 'Publish').replace('smoke', 'build'))
+    def test_pytest_in_ci_does_not_pass_verify(self):
+        # The past fake green (VSTA-386): a pytest step in a workflow passed
+        # verify while nothing drove the shipped feature.
+        for keyword in ('pytest -q', 'python -m unittest discover', 'npm test',
+                        'verify', 'smoke', 'launch'):
+            with self.subTest(keyword=keyword):
+                self.put('.github/workflows/ci.yml',
+                         'on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n'
+                         '    timeout-minutes: 10\n    steps:\n      - run: ' + keyword + '\n')
+                self.assertFalse(self.result('verify')['ok'])
+
+    def test_a_stub_verification_skill_does_not_pass(self):
+        stub = '---\nname: verify\ndescription: verify the app\n---\nrun the app\n'
+        path = self.put('.claude/skills/verify/SKILL.md', stub)
         self.assertFalse(self.result('verify')['ok'])
+        for broken in ('run the app\n' * 10, '---\nname: verify\n---\n' + 'run the app\n' * 10,
+                       '---\ndescription: verify\n---\n' + 'run the app\n' * 10):
+            with self.subTest(broken=broken[:24]):
+                path.write_text(broken)
+                self.assertFalse(self.result('verify')['ok'])
+        path.write_text(REAL_SKILL)
+        self.assertTrue(self.result('verify')['ok'])
+
+    def test_a_reasoned_exemption_passes_and_an_empty_one_does_not(self):
+        exempt = self.put('.verify-exempt', '\n\n')
+        self.assertFalse(self.result('verify')['ok'])
+        exempt.write_text('pure docs repo: nothing to drive\n')
+        result = self.result('verify')
+        self.assertTrue(result['ok'])
+        self.assertIn('pure docs repo', result['detail'])
+
+    def test_protected_lane_needs_cross_model_verifier_tooling(self):
+        self.configured()
+        self.put('.ship-lane', 'protected\n')
+        self.assertTrue(self.result('verify')['ok'], 'vstack ships the tooling itself')
+        original = READY.ROOT
+        READY.ROOT = self.base / 'vstack'
+        self.addCleanup(setattr, READY, 'ROOT', original)
+        missing = self.result('verify')
+        self.assertFalse(missing['ok'])
+        self.assertIn('pick-verifier-model', missing['detail'])
+        self.assertIn('run-verifier', missing['detail'])
+        self.put('scripts/pick-verifier-model', '#!/usr/bin/env python3\n')
+        self.assertTrue(self.result('verify')['ok'])
+        (self.repo / 'scripts/pick-verifier-model').unlink()
+        self.put('.local/share/vstack/scripts/run-verifier', '#!/usr/bin/env python3\n', home=True)
+        self.assertTrue(self.result('verify')['ok'])
+
+    def test_board_check_is_required_beside_the_other_worker_tools(self):
+        self.configured()
+        self.assertTrue(self.result('valentin-mode-workers')['ok'])
+        (self.home / '.local/bin/board-check').unlink()
+        result = self.result('valentin-mode-workers')
+        self.assertFalse(result['ok'])
+        self.assertIn('missing executable board-check', result['detail'])
+        self.assertIn('board-check', result['fix'])
 
     def test_board_environment_token_and_file(self):
         self.env['HYPERTASKS_JWT_TOKEN'] = ' '
@@ -269,6 +329,7 @@ jobs:
         result = self.cli('--self-test')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('all 5 fail empty; all 5 pass configured', result.stdout)
+        self.assertIn('fail verify', result.stdout)
         self.assertEqual(list(self.repo.iterdir()), [])
         self.assertEqual(list(self.home.iterdir()), [])
 

@@ -62,6 +62,8 @@ Hypertask board: 13556, label: Vstack Maintainer
 | Each board owner keeps its own board current from its own agent-loop; no central board daemon, no built-in board id | `scripts/board-check`, `tests/test_board_check.py` |
 | pstack owns loops and workflows; vstack ships thin primitives (`agent-loop`), never centralized watch registries | `tests/test_pstack_first.py`, `tests/test_agent_loop.py`, `tests/test_valentin_mode_harnesses.py` |
 | Shipping lane and five local readiness prerequisites | `skills/ship-ready/ship-ready-check`, `tests/test_ship_ready.py` |
+| The `verify` readiness item needs a real user-driving verification skill or a reasoned `.verify-exempt`; passing unit tests in CI never satisfies it | `skills/ship-ready/ship-ready-check`, `tests/test_ship_ready.py`, `.agents/skills/verify/SKILL.md` |
+| Harness startup runs the readiness audit on turn one inside a git repo and adds one red line plus a coding gate; a green or unknown repo stays quiet, and repeat turns never re-audit | `hooks/harness-start.py`, `tests/test_harness_start.py` |
 | Protected-lane verification uses another model family | `scripts/pick-verifier-model`, `scripts/run-verifier` |
 | `/valentin-mode` mandates pstack `poteto-mode` first and forwards `MULTIBOT_SESSION_ID` to detached workers | `skills/valentin-mode/SKILL.md`, `hooks/harness-start.py`, `tests/test_line_ceiling.py` |
 | Every tracked source file stays at or under 1,000 lines, with only dated ticket-tagged exceptions | `tests/test_line_ceiling.py` |

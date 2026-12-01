@@ -127,4 +127,6 @@ the fast regression job. Protected-lane repos reuse `pick-verifier-model`,
 
 Scratch-install journeys live in `.claude/skills/verify-vstack/`; the retained
 reconcile model is checked by `.claude/skills/verify-reconcile-formal/`.
+The repo's own user-driving check is `.agents/skills/verify/SKILL.md`, which is
+also what `ship-ready-check` requires from any repo before `verify` goes green.
 Server facts live in `docs/servers.md` and `config/servers.json`.

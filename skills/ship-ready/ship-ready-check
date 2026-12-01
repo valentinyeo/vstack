@@ -175,6 +175,38 @@ def hosted_fast(rows):
     return bool(bounded) and (len(bounded) == len(jobs) or bool(bounded & release))
 
 
+def real_skill(path):
+    """A real verification skill, not a one-line stub.
+
+    Unit tests prove the code runs somewhere. Only a skill names the steps a
+    person or chat takes against the shipped artifact, so only a skill counts.
+    """
+    lines = read(path).splitlines()
+    if not lines or lines[0].strip() != '---':
+        return False
+    end = next((i for i in range(1, len(lines)) if lines[i].strip() == '---'), None)
+    if end is None:
+        return False
+    head = '\n'.join(lines[1:end])
+    if not (re.search(r'^name:\s*\S', head, re.M) and re.search(r'^description:\s*\S', head, re.M)):
+        return False
+    return sum(1 for line in lines[end + 1:] if line.strip()) >= 10
+
+
+VERIFY_FIX = ('Add a real user-driving verification skill with pstack /create-verification-skill '
+              '(a SKILL.md under .claude/skills/verify*/ with frontmatter and the steps that prove '
+              'the shipped feature works), or, for a pure docs or config repo, add .verify-exempt '
+              'with one line saying why no user-driving check applies. Unit tests in CI do not count.')
+VERIFIERS = ('pick-verifier-model', 'run-verifier')
+
+
+def cross_model(repo, home):
+    """Verifier tooling ships with vstack; a protected repo must have it installed."""
+    return any((base / name).is_file() for base in (repo / 'scripts', ROOT / 'scripts',
+                                                    home / '.local/share/vstack/scripts')
+               for name in VERIFIERS)
+
+
 def board_login(home, env):
     if env.get('HYPERTASKS_JWT_TOKEN', '').strip():
         return True
@@ -219,14 +251,26 @@ def check(repo, home, env):
     ci_ok = not self_hosted and any(trigger(rows) and hosted_fast(rows) for _, rows in flows)
     add('ci-release', ci_ok, 'Hosted, bounded release/checks workflow found' if ci_ok else 'No proven fast GitHub-hosted push/release workflow',
         'Add GitHub-hosted CI on push to main/master or release/publish; keep release/checks and their dependencies under 20 minutes, heavy suites nightly. Never self-hosted.')
-    paths = [*repo.glob('.claude/skills/verify*/SKILL.md'), *repo.glob('.agents/skills/verify*/SKILL.md')]
-    paths += [path for folder in ('scripts', 'tools') for pattern in ('*verify*', '*smoke*')
-              for path in (repo / folder).glob(pattern)]
-    verify = any(path.is_file() for path in paths) or any(
-        re.search(r'\b(verify|smoke|launch|tests?|pytest|unittest)\b', value, re.I)
-        for _, rows in flows for value in step_values(rows))
-    add('verify', verify, 'Verification check found' if verify else 'No verification check found',
-        'Add a verify skill or a real launch/smoke/test check in GitHub-hosted CI.')
+    # CI that runs pytest is not proof a user-driving check exists: it went green
+    # while every ticket shipped unverified (VSTA-386). Only a real skill counts.
+    paths = [path for folder in ('.claude/skills', '.agents/skills')
+             for path in repo.glob(folder + '/verify*/SKILL.md')]
+    skill = any(path.is_file() and real_skill(path) for path in paths)
+    exempt = read(repo / '.verify-exempt').strip()
+    verify = skill or bool(exempt)
+    tooling = cross_model(repo, home)
+    needed = lane != 'protected' or tooling
+    if skill and exempt:
+        detail = 'Real verification skill and .verify-exempt found'
+    elif skill:
+        detail = 'Real verification skill found'
+    elif exempt:
+        detail = '.verify-exempt found: ' + exempt.splitlines()[0].strip()[:80]
+    else:
+        detail = 'No real verification skill under .claude/skills/verify*/ and no .verify-exempt'
+    if lane == 'protected' and not tooling:
+        detail += '; cross-model verifier tooling (pick-verifier-model, run-verifier) missing'
+    add('verify', verify and needed, detail, VERIFY_FIX)
     login = board_login(home, env)
     add('board-login', login, 'Own board login found' if login else 'Own board login missing or empty',
         'Get your own agent login via /hypertask references/identity.md, never Valentin\'s login.')
@@ -234,7 +278,7 @@ def check(repo, home, env):
     count = re.search(r'^count=(\d+)\s*$', version, re.M)
     latest = re.search(r'^latest=(\d+)\s*$', version, re.M)
     current = bool(count and latest and int(count[1]) > 0 and int(count[1]) >= int(latest[1]))
-    missing = [name for name in ('plan-pick', 'vps-state', 'agent-loop')
+    missing = [name for name in ('plan-pick', 'vps-state', 'agent-loop', 'board-check')
                if not ((home / '.local/bin' / name).is_file() and os.access(home / '.local/bin' / name, os.X_OK))
                and not shutil.which(name, path=env.get('PATH', ''))]
     hook_off = pstack_hook_off(home)
@@ -242,9 +286,13 @@ def check(repo, home, env):
         ('valentin-mode version current' if current else 'valentin-mode VERSION missing or stale')
         + ('; missing executable ' + ', '.join(missing) if missing else '; worker tools executable')
         + ('; ~/.gemini/config/pstack-models.md sets session hook: off' if hook_off else ''),
-        'Run ~/.local/share/vstack/install and confirm plan-pick, vps-state and agent-loop are executable. '
+        'Run ~/.local/share/vstack/install and confirm plan-pick, vps-state, agent-loop and board-check are executable. '
         'Set session hook: on in ~/.gemini/config/pstack-models.md so Antigravity keeps pstack\'s SessionStart hook.')
     return dict(ok=all(row['ok'] for row in checks), lane=lane, checks=checks)
+
+
+def result_of(result, name):
+    return next(row for row in result['checks'] if row['id'] == name)
 
 
 def self_test():
@@ -263,14 +311,33 @@ def self_test():
         for path, content in fixtures.items():
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content)
-        for name in ('plan-pick', 'vps-state', 'agent-loop'):
+        for name in ('plan-pick', 'vps-state', 'agent-loop', 'board-check'):
             path = home / '.local/bin' / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text('#!/bin/sh\nexit 0\n')
             path.chmod(0o755)
         env['HYPERTASKS_JWT_TOKEN'] = 'isolated-agent-token'
+        # A repo whose only proof is pytest in CI must not pass: that was the
+        # fake green (VSTA-386).
+        ci_only = {
+            repo / '.github/workflows/ci.yml': 'on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - run: pytest -q\n',
+        }
+        for path, content in ci_only.items():
+            path.write_text(content)
+        assert not result_of(check(repo, home, env), 'verify')['ok']
+        skill = repo / '.claude/skills/verify/SKILL.md'
+        skill.parent.mkdir(parents=True, exist_ok=True)
+        skill.write_text('---\nname: verify\ndescription: Drive the app.\n---\n'
+                         + 'run the app\n' * 10)
+        assert result_of(check(repo, home, env), 'verify')['ok']
+        skill.write_text('---\nname: verify\ndescription: Drive the app.\n---\nrun the app\n')
+        assert not result_of(check(repo, home, env), 'verify')['ok']
+        skill.unlink()
+        (repo / '.verify-exempt').write_text('pure docs repo: no feature to drive\n')
+        assert result_of(check(repo, home, env), 'verify')['ok']
         assert check(repo, home, env)['ok']
-    print('ship-ready-check self-test: all 5 fail empty; all 5 pass configured')
+    print('ship-ready-check self-test: all 5 fail empty; all 5 pass configured; '
+          'pytest-only CI and a one-line stub fail verify; a real skill or .verify-exempt passes')
 
 
 def main():

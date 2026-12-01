@@ -38,6 +38,18 @@ class HarnessStart(unittest.TestCase):
             input=json.dumps(payload), capture_output=True, text=True, timeout=10,
             env={**os.environ, 'HOME': str(self.home)})
 
+    def readiness(self, exit_code, line='Ship readiness: verify, board-login; run /ship-ready'):
+        """A chat's own ready-check stand-in: this session writes it, nothing runs it."""
+        script = self.home / '.local/bin/ship-ready-check'
+        script.parent.mkdir(parents=True, exist_ok=True)
+        script.write_text(f'print({line!r})\nraise SystemExit({exit_code})\n')
+        return script
+
+    def repo(self, name='repo'):
+        path = self.home / name
+        (path / '.git').mkdir(parents=True)
+        return path
+
     def text(self, payload, harness='codex', event='start'):
         """The context a harness shows the chat, whatever its output shape."""
         result = self.run_hook(payload, harness, event)
@@ -125,6 +137,55 @@ class HarnessStart(unittest.TestCase):
     def test_missing_session_does_not_suppress_future_chats(self):
         for _ in range(2):
             self.assertIn('hookSpecificOutput', json.loads(self.run_hook({}).stdout))
+
+    def test_turn_one_in_an_unready_repo_adds_the_red_line_and_coding_gate(self):
+        self.readiness(1)
+        text = self.text({'session_id': 'red', 'cwd': str(self.repo())})
+        self.assertIn('valentin-mode v999 (latest)', text)
+        self.assertIn('Ship readiness: verify, board-login; run /ship-ready', text)
+        self.assertIn('You may answer pure questions immediately', text)
+        self.assertIn('/create-verification-skill when verify is red', text)
+        self.assertLess(text.index('before your first reply'), text.index('Ship readiness:'))
+
+    def test_turn_one_stays_quiet_when_the_repo_is_ready(self):
+        self.readiness(0)
+        text = self.text({'session_id': 'green', 'cwd': str(self.repo())})
+        self.assertIn('valentin-mode v999 (latest)', text)
+        self.assertNotIn('Ship readiness', text)
+        self.assertNotIn('before editing code', text)
+
+    def test_turn_one_stays_quiet_and_costs_nothing_outside_a_git_repo(self):
+        self.readiness(1)
+        outside = self.home / 'scratch'
+        outside.mkdir()
+        text = self.text({'session_id': 'outside', 'cwd': str(outside)})
+        self.assertNotIn('Ship readiness', text)
+        # A ready-check that would hang proves the audit never started it.
+        slow = self.home / '.local/bin/ship-ready-check'
+        slow.write_text('import time\ntime.sleep(30)\nraise SystemExit(1)\n')
+        self.assertEqual(self.text({'session_id': 'outside-two', 'cwd': str(outside)}).count('scratch'), 0)
+        self.assertNotIn('Ship readiness', self.text({'session_id': 'outside-three', 'cwd': str(self.home / 'gone')}))
+
+    def test_turn_one_falls_back_to_the_checkout_and_fails_open(self):
+        # Without ~/.local/bin the audit uses the checkout's own copy, which has
+        # no lane or login for this scratch HOME, so the line stays red.
+        text = self.text({'session_id': 'fallback', 'cwd': str(self.repo())})
+        self.assertIn('Ship readiness:', text)
+        broken = self.readiness(1)
+        broken.write_text('raise RuntimeError("boom")\n')
+        text = self.text({'session_id': 'broken', 'cwd': str(self.repo('repo-two'))})
+        self.assertIn('valentin-mode v999 (latest)', text)
+        self.assertNotIn('Ship readiness', text)
+        self.assertEqual(self.marker('broken').read_text().strip(), 'v999')
+
+    def test_the_audit_never_runs_on_a_repeat_unchanged_turn(self):
+        self.readiness(1)
+        repo = self.repo()
+        first = self.text({'session_id': 'repeat', 'cwd': str(repo)})
+        self.assertIn('Ship readiness', first)
+        self.assertEqual(self.raw({'session_id': 'repeat', 'cwd': str(repo)}), {})
+        self.assertEqual(self.raw({'session_id': 'repeat', 'cwd': str(repo)}, 'claude', 'prompt'), {})
+        self.assertEqual(self.raw({'session_id': 'repeat', 'cwd': str(repo)}, 'agy', 'start'), {})
 
     def test_malformed_input_fails_open(self):
         result = subprocess.run([sys.executable, str(HOOK)], input='bad json', text=True,
