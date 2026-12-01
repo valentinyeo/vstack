@@ -70,6 +70,7 @@ Hypertask board: 13556, label: Vstack Maintainer
 | `/valentin-mode` mandates pstack `poteto-mode` first and forwards `MULTIBOT_SESSION_ID` to detached workers | `skills/valentin-mode/SKILL.md`, `hooks/harness-start.py`, `tests/test_line_ceiling.py` |
 | Every tracked source file stays at or under 1,000 lines, with only dated ticket-tagged exceptions | `tests/test_line_ceiling.py` |
 | A retired pacer-rule block is stripped from harness instruction files on install | `install`, `tests/install.sh` |
+| The two paths `/usr/bin/gh` prints in a budget warning resolve, and `wait-checks` stays executable | `tools/gh-wrapper/USING-GITHUB.md`, `tools/gh-wrapper/wait-checks`, `tests/test_gh_budget_guidance.py` |
 
 ## Verification
 

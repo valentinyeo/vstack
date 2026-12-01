@@ -99,6 +99,9 @@ for run in 1 2; do
     [ -x "$TEST_HOME/.local/bin/$name" ]
   done
   [ -x "$TEST_HOME/.claude/skills/hypertask-work/reconcile" ]
+  # The two paths /usr/bin/gh prints in a budget warning must resolve after an install (VSTA-382).
+  [ -s "$TEST_HOME/.local/share/vstack/tools/gh-wrapper/USING-GITHUB.md" ]
+  [ -x "$TEST_HOME/.local/share/vstack/tools/gh-wrapper/wait-checks" ]
   [ "$(readlink -f "$TEST_HOME/.agents/playbooks/fast-shipping.md")" = "$ROOT/playbooks/fast-shipping.md" ]
   [ -e "$TEST_HOME/.claude/skills/hypertask-work/labels.py" ]
   [ -e "$TEST_HOME/.config/systemd/user/vstack-update.timer" ]
