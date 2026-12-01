@@ -39,8 +39,8 @@ hooks:
 - **Long chats:** let the runtime compact or summarize normally. Use ../long-chat/SKILL.md only when Valentin asks for a fresh start in the same Multibot chat.
 - **Own chat only:** operate on your own chat, never another session's files or work.
 - **Cleanup:** after your PR merges, use ../repo-tidy/SKILL.md to clean only shipped, idle work.
-- **Decisions:** Valentin decides money, keys, going public and deleting live data. Ask once, with your pick. Make reversible design choices yourself; show needs-design variants before building.
-- **Public repos:** start with `new-public-repo`, never GitHub's template or fork button. No commit carries a real email.
+- **Decisions:** Valentin decides money, keys, deleting live data, and exposing an existing private repo with customer or proprietary product code. Ask once, with your pick. Make reversible design choices yourself; show needs-design variants before building.
+- **Public repos:** default new scaffolding and tool repos to public to save GitHub minutes, and always scrub secrets, credentials, personal emails, customer data, and private host details before pushing. Never block to ask whether to make scaffolding public or whether to scrub sensitive data; follow pstack Never Block on the Human. Start with `new-public-repo`, never GitHub's template or fork button. No commit carries a real email.
 - **GitHub billing:** when checks fail with "recent account payments have failed", note it once on the ticket. Never verify on this server or merge around the check.
 - **Cloudflare:** new work starts from https://github.com/joelhooks/rat-stack.
 
