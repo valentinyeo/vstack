@@ -133,9 +133,6 @@ class VerdictCommand(unittest.TestCase):
 
 class SharedByEveryVerifier(unittest.TestCase):
     def test_the_verifier_reads_its_verdict_through_the_shared_parser(self):
-        workflows = ROOT / '.github/workflows'
-        self.assertIn('python3 scripts/verdict.py verdict.md',
-                      (workflows / 'pstack-sources.yml').read_text())
         self.assertIn('from verdict import find_verdict', (ROOT / 'scripts/run-verifier').read_text())
 
     def test_no_workflow_parses_a_verdict_itself(self):

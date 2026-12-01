@@ -6,7 +6,7 @@ trap 'rm -rf "$TEST_HOME"' EXIT
 
 dests=(.claude/skills .codex/skills .cursor/skills .pi/agent/skills .agents/skills
   .gemini/antigravity-cli/skills .gemini/config/skills .local/state/vstack/skills)
-retired_skills=(ticket hypertask-checkup board-drain vps-tidy responsive-mode pstack-diff
+retired_skills=(ticket hypertask-checkup board-drain vps-tidy pstack-diff
   fleet-report pr-housekeeping test-timeout deep-work deeper)
 retired_hooks=(claude-helper-gate.py gh-watch-guard.py launch-gate.py plan-pick-only.py
   pstack-reply.py reconcile-auto.py repo-tidy-stop agent-identity-guard.py agent-lane-guard.py

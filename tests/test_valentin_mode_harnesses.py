@@ -76,7 +76,9 @@ class ValentinModeHarnesses(unittest.TestCase):
                     'Claude (`plan-pick --rung hard --not-vendor openai`)',
                     'Codex (`plan-pick --rung hard`)',
                     'On Antigravity chats',
-                    'detached via `setsid` plus a wake-up ping back to the chat',
+                    'detached via `systemd-run --user --no-block` plus a wake-up ping back to the chat',
+                    '`orchestrator_lane`, default `antigravity`',
+                    'run code workers on other providers via `plan-pick`',
                     'Never leave built-in background tasks or timers open across turns',
                     'Only the owner chat has a Hypertask board identity',
                     'subworkers have no board identity',
@@ -100,6 +102,18 @@ class ValentinModeHarnesses(unittest.TestCase):
                     self.assertEqual(data['name'], 'valentin-mode')
                     self.assertTrue(data['description'].strip())
                     self.assertEqual(data['hooks']['Stop'][0]['hooks'][0]['command'], command)
+
+    def test_responsive_mode_is_lean_and_hook_free(self):
+        skill = ROOT / 'skills/responsive-mode/SKILL.md'
+        self.assertTrue(skill.is_file())
+        text = skill.read_text()
+        meta, body, _ = VALIDATOR.parse_frontmatter(text)
+        self.assertEqual(meta['name'], 'responsive-mode')
+        self.assertTrue(meta['description'].strip())
+        self.assertEqual(meta['disable-model-invocation'], 'true')
+        self.assertNotIn('hooks', meta)
+        self.assertNotRegex(text, r'(?m)^\s*hooks:')
+        self.assertLess(len(body.splitlines()), 35)
 
     def test_claude_stop_and_command_guard(self):
         command = self.stop_command(self.home / '.claude/skills/valentin-mode')

@@ -95,9 +95,10 @@ timeout 180 bash tests/install.sh
 python3 .claude/skills/verify-reconcile-formal/check_model.py
 ```
 
-CI runs these checks on GitHub-hosted runners. Independent verification uses
-`pstack-sources.yml`, `pick-verifier-model`, `run-verifier` and the shared verdict
-reader. PRs identify their author with `Author model: <family>/<model>`.
+CI runs these checks on GitHub-hosted runners. `pstack-sources.yml` keeps only
+the fast regression job. Protected-lane repos reuse `pick-verifier-model`,
+`run-verifier` and the shared verdict reader. PRs identify their author with
+`Author model: <family>/<model>`.
 
 Scratch-install journeys live in `.claude/skills/verify-vstack/`; the retained
 reconcile model is checked by `.claude/skills/verify-reconcile-formal/`.

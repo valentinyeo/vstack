@@ -3,7 +3,6 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 import tempfile
@@ -13,8 +12,6 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/run-verifier"
 VERDICT = ROOT / "scripts/verdict.py"
-WORKFLOWS = ROOT / ".github/workflows"
-LANE_WORKFLOWS = ("pstack-sources.yml",)
 FAKE_PI = '''#!/usr/bin/env python3
 import json
 import os
@@ -413,136 +410,6 @@ class RunVerifierTests(unittest.TestCase):
         if alive:
             os.kill(child_pid, 9)
         self.assertFalse(alive, f"child process {child_pid} survived lane timeout as an orphan")
-
-
-class VerifierWorkflowTests(unittest.TestCase):
-    def test_the_runner_calls_the_lane_runner_with_the_prompt_file(self):
-        text = (WORKFLOWS / "pstack-sources.yml").read_text()
-        self.assertIn("scripts/run-verifier", text)
-        self.assertIn("--prompt-file /tmp/verify.md", text)
-        self.assertIn("--out verifier.jsonl", text)
-        self.assertIn("--attempt-timeout 840", text)
-        self.assertIn("AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}", text)
-        self.assertNotIn('test -n "$OPENCODE_API_KEY"', text)
-        self.assertIn("GITHUB_ENV", text)
-        self.assertIn("git diff --exit-code", text)
-
-    def test_the_runner_comes_from_the_base_checkout(self):
-        lines = [line for line in (WORKFLOWS / "pstack-sources.yml").read_text().splitlines()
-                 if "scripts/run-verifier" in line]
-        self.assertTrue(lines)
-        for line in lines:
-            self.assertIn('"$GITHUB_WORKSPACE/picker-base/scripts/run-verifier"', line)
-
-    def test_the_lane_runner_keeps_the_old_single_attempt_as_a_fallback(self):
-        text = (WORKFLOWS / "pstack-sources.yml").read_text()
-        self.assertIsNotNone(re.search(r'if \[ ! -f "\$GITHUB_WORKSPACE/picker-base/scripts/run-verifier" \]', text))
-        self.assertIn("pi --provider opencode-go --model", text)
-        self.assertIn('"$GITHUB_WORKSPACE/picker-base/scripts/pick-verifier-model"', text)
-
-    def test_either_key_is_enough_for_the_lane_runner(self):
-        text = (WORKFLOWS / "pstack-sources.yml").read_text()
-        self.assertIsNotNone(re.search(r'\[ -z "\$OPENCODE_API_KEY" \] && \[ -z "\$AI_GATEWAY_API_KEY" \]', text))
-
-    def test_every_verifier_workflow_hands_over_the_gateway_key(self):
-        for name in LANE_WORKFLOWS:
-            with self.subTest(workflow=name):
-                self.assertIn("AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}",
-                              (WORKFLOWS / name).read_text())
-
-    def test_workflow_posts_no_verdict_comment_when_every_lane_fails(self):
-        text = (WORKFLOWS / "pstack-sources.yml").read_text()
-        self.assertIn("run-verifier.err", text)
-        self.assertIn("NO VERDICT:", text)
-        self.assertIn("Post no-verdict notice", text)
-        self.assertIn("steps.drive.outcome == 'failure'", text)
-        # Keep the workflow call compatible with picker-base on older main commits.
-        self.assertNotIn("--idle-timeout", text)
-        self.assertNotIn("--no-bash-timeout", text)
-
-        # Extract the exact run block of "Post no-verdict notice" and execute it with a fake gh CLI.
-        match = re.search(
-            r"- name: Post no-verdict notice\n.*?run: \|\n((?:          [^\n]*\n|\n)+)",
-            text,
-            re.S,
-        )
-        self.assertIsNotNone(match, "could not find Post no-verdict notice run block")
-        script = "\n".join(line[10:] if line.startswith("          ") else line
-                           for line in match.group(1).splitlines()) + "\n"
-
-        with tempfile.TemporaryDirectory() as tmp:
-            work = Path(tmp)
-            fake_bin = work / "bin"
-            fake_bin.mkdir()
-            posted = work / "posted.txt"
-            gh = fake_bin / "gh"
-            gh.write_text(
-                "#!/usr/bin/env python3\n"
-                "import os, sys\n"
-                "args = sys.argv[1:]\n"
-                "body = open(args[args.index('--body-file') + 1]).read()\n"
-                "open(os.environ['POSTED_OUT'], 'w').write(body)\n"
-            )
-            gh.chmod(0o755)
-            env = {
-                **os.environ,
-                "PATH": f"{fake_bin}:{os.environ.get('PATH', '')}",
-                "POSTED_OUT": str(posted),
-                "PR_NUMBER": "303",
-                "PR_HEAD": "79c22953a27b36047f3f8896f455786f22255356",
-            }
-
-            # 1) Direct NO VERDICT line from the updated run-verifier.
-            direct_line = (
-                "NO VERDICT: every model lane failed: "
-                "opencode-go/glm-5.3-flash: 429 or quota, "
-                "opencode-go/kimi-k3: no bash evidence, "
-                "vercel-ai-gateway/zai/glm-5.3-flash: no output for 120s, "
-                "vercel-ai-gateway/moonshotai/kimi-k3: no output for 120s. "
-                "This is not a code failure."
-            )
-            (work / "run-verifier.err").write_text(
-                "run-verifier: no lane gave a verdict\n" + direct_line + "\n"
-            )
-            res = subprocess.run(["bash", "-euo", "pipefail", "-c", script],
-                                 cwd=work, env=env, capture_output=True, text=True)
-            self.assertEqual(res.returncode, 0, res.stderr)
-            self.assertIn(direct_line, posted.read_text())
-            self.assertIn("79c22953a27b36047f3f8896f455786f22255356", posted.read_text())
-
-            # 2) Replay the literal 4-lane log from PR #303 run 45209209477 (old picker-base format).
-            posted.unlink()
-            (work / "verdict.md").unlink()
-            (work / "run-verifier.err").write_text(
-                "run-verifier: opencode-go/glm-5.3-flash gave no verdict (429 or quota, no verdict line), trying next\n"
-                "run-verifier: opencode-go/kimi-k3 gave no verdict (no bash evidence), trying next\n"
-                "run-verifier: vercel-ai-gateway/zai/glm-5.3-flash gave no verdict (timed out after 540s), trying next\n"
-                "run-verifier: vercel-ai-gateway/moonshotai/kimi-k3 gave no verdict (timed out after 540s), trying next\n"
-                "run-verifier: no lane gave a verdict\n"
-            )
-            res = subprocess.run(["bash", "-euo", "pipefail", "-c", script],
-                                 cwd=work, env=env, capture_output=True, text=True)
-            self.assertEqual(res.returncode, 0, res.stderr)
-            expected_pr303 = (
-                "NO VERDICT: every model lane failed: "
-                "opencode-go/glm-5.3-flash: 429 or quota, no verdict line, "
-                "opencode-go/kimi-k3: no bash evidence, "
-                "vercel-ai-gateway/zai/glm-5.3-flash: timed out after 540s, "
-                "vercel-ai-gateway/moonshotai/kimi-k3: timed out after 540s. "
-                "This is not a code failure."
-            )
-            self.assertIn(expected_pr303, posted.read_text())
-
-            # 3) A non-no-verdict failure (e.g. missing Author model) must not post a NO VERDICT comment.
-            posted.unlink()
-            (work / "verdict.md").unlink()
-            (work / "run-verifier.err").write_text(
-                "pick-verifier-model: the PR body has no `Author model: <family>/<model>` line.\n"
-            )
-            res = subprocess.run(["bash", "-euo", "pipefail", "-c", script],
-                                 cwd=work, env=env, capture_output=True, text=True)
-            self.assertEqual(res.returncode, 0, res.stderr)
-            self.assertFalse(posted.exists(), "must not post NO VERDICT for picker/author errors")
 
 
 if __name__ == "__main__":

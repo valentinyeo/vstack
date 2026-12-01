@@ -34,7 +34,6 @@ def git(cwd, *args):
 
 class PickerComesFromBaseTests(unittest.TestCase):
     def test_every_workflow_runs_the_picker_from_a_base_checkout(self):
-        seen = 0
         for workflow in WORKFLOWS:
             text = workflow.read_text()
             lines = [line for line in text.splitlines() if "pick-verifier-model" in line and not line.strip().startswith("#")]
@@ -42,12 +41,10 @@ class PickerComesFromBaseTests(unittest.TestCase):
                 continue
             base_paths = {path for ref, path in checkout_blocks(text) if "pull_request.base.sha" in ref and path}
             for line in lines:
-                seen += 1
                 match = re.search(r'"\$GITHUB_WORKSPACE/([\w.-]+)/scripts/pick-verifier-model"', line)
                 self.assertTrue(match, f"{workflow.name}: picker not run from a checkout path: {line.strip()}")
                 self.assertIn(match.group(1), base_paths, f"{workflow.name}: {match.group(1)} is not a base.sha checkout")
                 self.assertNotIn("change", match.group(1).split("/"), f"{workflow.name}: picker taken from the PR head")
-        self.assertGreater(seen, 0)
 
     def test_picker_edited_by_the_pr_still_gets_the_base_choice(self):
         with tempfile.TemporaryDirectory() as tmp:

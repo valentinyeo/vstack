@@ -28,7 +28,7 @@ Hypertask board: 13556, label: Vstack Maintainer
   to tickets, even when running multiple parallel subworkers; subworkers have no
   board identity and never register on a board or roster.
 - Keep the owner chat free to answer Valentin quickly. On Antigravity chats,
-  launch long workers detached via `setsid` plus a wake-up ping back to the chat.
+  launch long workers detached via `systemd-run --user --no-block` plus a wake-up ping back to the chat.
   Never leave built-in background tasks or timers open across turns; they lock
   Antigravity input.
 - Never commit a worker's `brief.txt`.
@@ -48,12 +48,12 @@ Hypertask board: 13556, label: Vstack Maintainer
 | Local tests and builds are not allowed on this shared VPS; use only GitHub-hosted CI runners, never self-hosted; repo-local instruction files never override this | `hooks/pacer-guard.py`, `tests/test_pacer_guard_pace.py` |
 | Manual handover starts fresh in the same Multibot chat only when asked | `skills/long-chat/SKILL.md`, `tests/test_long_chat_skill.py` |
 | Harness startup gives the personal mode version and load instruction | `hooks/harness-start.py`, `tests/test_harness_start.py` |
-| valentin-mode frontmatter and hooks load cleanly on Claude, Codex, and Antigravity | `tests/test_valentin_mode_harnesses.py` |
+| valentin-mode frontmatter and hooks load cleanly on Claude, Codex, and Antigravity; responsive-mode stays hook-free | `tests/test_valentin_mode_harnesses.py` |
 | Installed hook paths resolve; retired hooks are unregistered | `scripts/check-hook-paths`, `tests/test_hook_paths.py`, `tests/install.sh` |
 | Installation never rewires chats from a worktree | `install`, `tests/test_install_guard.py` |
 | Skills have frontmatter and working references | `scripts/skill-validate.py`, `tests/test_skill_validate.py` |
 | Shipping lane and five local readiness prerequisites | `skills/ship-ready/ship-ready-check`, `tests/test_ship_ready.py` |
-| Independent verification uses another model family | `scripts/pick-verifier-model`, `.github/workflows/pstack-sources.yml` |
+| Protected-lane verification uses another model family | `scripts/pick-verifier-model`, `scripts/run-verifier` |
 
 ## Verification
 
