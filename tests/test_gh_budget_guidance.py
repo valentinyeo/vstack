@@ -59,9 +59,9 @@ class BudgetGuidanceTests(unittest.TestCase):
 
     def test_install_links_both_paths_where_the_wrapper_looks(self):
         text = (ROOT / "install").read_text(encoding="utf-8")
-        for line in ('link_one wait-checks "$ROOT/tools/gh-wrapper/wait-checks" "$SHARE/tools/gh-wrapper"',
-                     'link_one USING-GITHUB.md "$ROOT/tools/gh-wrapper/USING-GITHUB.md" "$SHARE/tools/gh-wrapper"'):
-            self.assertIn(line, text, "install no longer links %s" % INSTALLED)
+        self.assertIn('SHARE="$HOME/.local/share/vstack"', text)
+        self.assertIn('ln -s "$ROOT" "$SHARE"', text,
+                      "install no longer exposes %s via the shared checkout link" % INSTALLED)
 
 
 if __name__ == "__main__":
