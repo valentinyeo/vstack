@@ -17,6 +17,11 @@ What is ignored, because it is not a ticket named at him:
   - anything inside a full https:// URL, which tells him where the ticket is
   - encoding and standard names such as UTF-8 and SHA-256
 
+A reply that diagnoses a clear reversible bug and then stops to ask Valentin for go-ahead is blocked too.
+It names the ask and points at pstack principle-never-block-on-the-human: file it, fix it, ship it.
+A reply that mentions money, keys, deleting live data, exposing a private repo, or a design choice passes,
+because those five are where stopping is the right move.
+
 Declared in skills/valentin-mode/SKILL.md's Stop hook. Reads the last assistant
 reply directly and fails open on missing or unreadable transcripts.
 
@@ -64,6 +69,35 @@ URL_MESSAGE = (
     "\"[Remove idle-stop hook (#378)](https://github.com/valentinyeo/vstack/pull/378)\".\n"
     "Replace each bare or untitled URL with a titled Markdown link, then send the reply again."
 )
+# A reply that diagnoses a clear reversible bug and then asks Valentin for go-ahead wastes his turn.
+# pstack principle-never-block-on-the-human says: file it, fix it, verify it, ship it, report it.
+GO_AHEAD_MESSAGE = (
+    "BLOCKED by no-bare-ids: your reply stops to ask Valentin for go-ahead on a clear reversible fix: {phrases}.\n"
+    "Follow pstack principle-never-block-on-the-human: file the ticket, fix it, verify it, "
+    "and ship it now, then report the shipped result.\n"
+    "Only stop to ask when money, keys, deleting live data, or exposing a private repo is at stake."
+)
+# Each pattern names the ask itself, so the message can quote what it caught.
+GO_AHEAD = tuple(re.compile(pattern, re.I) for pattern in (
+    r"\breply\s+\S[^\n]{0,60}?\s+if you want me to\s+(?:fix|ship|apply|patch|implement|land|merge|deploy)\b",
+    r"\b(?:if|once|when)\s+you want me to\s+(?:go ahead (?:and|with) (?:fix|ship|the fix)|"
+    r"fix|ship|apply|patch|implement|land)\b",
+    r"\b(?:want me to|should I|shall I|would you like me to)\s+(?:go ahead (?:and|with) )?"
+    r"(?:fix|ship|apply|patch|implement|land)\b",
+    r"\b(?:let me know|say the word|confirm|give (?:me )?the go[- ]ahead)\s+"
+    r"(?:if you want me to |to |before I |and I |and will )?(?:fix|ship|apply|patch|implement|proceed with the fix)",
+))
+# The four decisions Valentin keeps, plus a design choice, all make an ask legitimate.
+GO_AHEAD_GATES = tuple(re.compile(pattern, re.I) for pattern in (
+    r"\b(?:money|billing|costs?|pricing|price|paid|upgrade|spend|spending|charges?|subscription|invoice)\b",
+    r"\b(?:api key|keys?|secrets?|tokens?|credentials?|rotate|rotating)\b",
+    r"\b(?:delet|drop|wip|purg|destroy)\w*\b.{0,40}\b(?:live|prod|production|database|data|table|bucket|repo)\b",
+    r"\b(?:live|prod|production|database|data|table|bucket|repo)\b.{0,40}\b(?:delet|drop|wip|purg|destroy)\w*\b",
+    r"\b(?:expose|exposing|public|open[- ]source)\w*\b.{0,40}\b(?:private|repo|customer|proprietary)\b",
+    r"\b(?:private|proprietary)\b.{0,40}\b(?:expose|exposing|public|open[- ]source)\w*\b",
+    r"\bprivate\s+repo\b",
+    r"\bneeds-design\b|\bvariants?\b|\boption [a-z0-9]\b|\bwhich (?:approach|option)\b|\btrade-?offs?\b",
+))
 
 
 def visible(reply, strip_inline=True):
@@ -137,6 +171,22 @@ def lone_pr_links(reply):
     return found
 
 
+def go_ahead_questions(reply):
+    """Every phrase where the reply asks Valentin for go-ahead on a clear reversible fix, in order."""
+    text = visible(reply)
+    if any(gate.search(text) for gate in GO_AHEAD_GATES):
+        return []
+    found = []
+    for pattern in GO_AHEAD:
+        for match in pattern.finditer(text):
+            phrase = " ".join(match.group(0).split())
+            if phrase.casefold() not in {seen.casefold() for seen in found}:
+                found.append(phrase)
+    # A longer ask already names the shorter one inside it, so quote it once.
+    return [phrase for phrase in found
+            if not any(phrase.casefold() in longer.casefold() for longer in found if longer != phrase)]
+
+
 def last_reply(path):
     text = ""
     try:
@@ -188,6 +238,9 @@ def reason(payload):
     urls = bare_urls(text)
     if urls:
         why.append(URL_MESSAGE.format(urls=", ".join(urls)))
+    asks = go_ahead_questions(text)
+    if asks:
+        why.append(GO_AHEAD_MESSAGE.format(phrases="; ".join(f'"{ask}"' for ask in asks)))
     return "\n".join(why)
 
 
@@ -278,6 +331,32 @@ def self_test():
     for text, want, why in link_cases:
         if lone_pr_links(text) != want:
             bad.append(f"{why}: {text!r} -> {lone_pr_links(text)}")
+    ask_cases = [
+        ("Next: reply fix threads if you want me to ship all three fixes now", 1,
+         "the real past mistake is caught"),
+        ("Should I fix it now?", 1, "a should-I ask is caught"),
+        ("Want me to apply this patch?", 1, "a want-me-to ask is caught"),
+        ("Let me know if you want me to implement the fix.", 1, "a let-me-know ask is caught"),
+        ("Say the word and I ship it.", 1, "a say-the-word ask is caught"),
+        ("Give me the go-ahead to fix it.", 1, "a go-ahead ask is caught"),
+        ("Once you want me to ship, I will.", 1, "an once-you-want ask is caught"),
+        ("Sure. This will cost $20 on the paid plan, so should I fix it?", 0, "money passes"),
+        ("I need an API key before I can ship. Should I fix it now?", 0, "a key passes"),
+        ("This deletes live database rows. Want me to apply the patch?", 0,
+         "deleting live data passes"),
+        ("It makes the private repo public. Should I fix it?", 0, "exposing a private repo passes"),
+        ("Two design variants are ready: option A or option B. Want me to apply one?", 0,
+         "a design choice passes"),
+        ("Shipped the fix.", 0, "a plain status report passes"),
+        ("You wrote:\n\n> Should I fix it?\n\nI already did.", 0, "his own quoted question passes"),
+        ("Use this:\n\n```\nShould I fix it?\n```\n\nIt shipped.", 0, "a code block passes"),
+        ("The flag is `should I fix it` in the log.", 0, "inline code passes"),
+    ]
+    for text, want, why in ask_cases:
+        if len(go_ahead_questions(text)) != want:
+            bad.append(f"{why}: {text!r} -> {go_ahead_questions(text)}")
+    if go_ahead_questions("Should I fix it now?") != ["Should I fix"]:
+        bad.append("the matched ask is quoted verbatim")
     try:
         reason({"last_assistant_message": "SOFT-3072 is first"})
     except Exception as exc:

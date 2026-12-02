@@ -8,6 +8,9 @@ Valentin, 2026-11-24: "agents must reply with hypertask tickets and pr urls, nev
 hook blocks a reply that shows a pull request link with no ticket link beside it.
 Every visible URL must be a titled Markdown link, not a bare URL or an unhelpful label.
 Images, code blocks, inline code, and quoted lines are exempt from the URL check.
+A reply that diagnoses a clear reversible bug and then stops to ask Valentin for go-ahead is blocked too:
+pstack principle-never-block-on-the-human says file it, fix it, verify it, ship it, then report it.
+Money, keys, deleting live data, exposing a private repo, and design choices still stop and ask.
 
 The hook is declared in skills/valentin-mode/SKILL.md's frontmatter and also used by Antigravity.
 It reads transcripts inline without importing another skill.
@@ -28,6 +31,7 @@ RULES = ROOT / 'CLAUDE.md'
 MESSAGE = 'Name the work in plain words. If he needs the ticket, give a titled Markdown link.'
 PR_MESSAGE = 'Every pull request link comes with the Hypertask ticket link for that work, never alone.'
 URL_MESSAGE = 'BLOCKED by no-bare-ids: your reply shows bare or untitled URLs to Valentin:'
+GO_AHEAD_MESSAGE = 'BLOCKED by no-bare-ids: your reply stops to ask Valentin for go-ahead on a clear reversible fix:'
 TICKET = 'https://app.hypertask.ai/detail/project-13556/213'
 PR = 'https://github.com/valentinyeo/vstack/pull/378'
 
@@ -300,6 +304,49 @@ class NoBareIds(unittest.TestCase):
     def test_last_assistant_payload_is_used_when_transcript_is_missing(self):
         result = self.hook(payload=json.dumps({'last_assistant_message': 'VSTA-357 is ready'}))
         self.assertIn('VSTA-357', self.reason(result))
+
+    def test_go_ahead_questions_block_the_reply(self):
+        for reply in ('Next: reply fix threads if you want me to ship all three fixes now',
+                      'Should I fix it now?',
+                      'Want me to apply this patch?',
+                      'Let me know if you want me to implement the fix.',
+                      'Say the word and I ship it.',
+                      'Give me the go-ahead to fix it.'):
+            with self.subTest(reply=reply):
+                reason = self.assert_blocked(reply, GO_AHEAD_MESSAGE)
+                self.assertIn('principle-never-block-on-the-human', reason)
+                self.assertIn('Only stop to ask when money, keys, deleting live data', reason)
+
+    def test_the_go_ahead_message_quotes_the_matched_phrase(self):
+        reason = self.assert_blocked('Should I fix it now?', GO_AHEAD_MESSAGE)
+        self.assertIn('"Should I fix"', reason)
+
+    def test_a_real_decision_gate_exempts_the_ask(self):
+        for reply in ('This costs $20 on the paid plan. Should I fix it now?',
+                      'I need an API key and a secret to ship. Want me to apply the patch?',
+                      'That job deletes live database rows. Shall I fix it?',
+                      'Wiping the production bucket first. Let me know if you want me to ship.',
+                      'The change makes the private repo public. Should I fix it?',
+                      'Two design variants are ready: option A or option B. Want me to apply one?',
+                      'This is a needs-design call and a real tradeoff. Which approach should I fix first?'):
+            with self.subTest(reply=reply):
+                self.assert_passes(reply)
+
+    def test_plain_status_reports_pass_the_go_ahead_check(self):
+        for reply in ('Shipped the fix.', 'Fixed it, verified it, and it is live now.'):
+            with self.subTest(reply=reply):
+                self.assert_passes(reply)
+
+    def test_a_quoted_or_coded_go_ahead_question_passes(self):
+        for reply in ('You wrote:\n\n> Should I fix it?\n\nI already did.',
+                      'Use this:\n\n```\nShould I fix it?\n```\n\nIt shipped.',
+                      'The flag is `should I fix it` in the log.'):
+            with self.subTest(reply=reply):
+                self.assert_passes(reply)
+
+    def test_go_ahead_names_alongside_another_finding(self):
+        reason = self.assert_blocked('VSTA-213 is the ticket. Should I fix it now?', GO_AHEAD_MESSAGE)
+        self.assertIn(MESSAGE, reason)
 
     def test_its_self_test_passes(self):
         result = subprocess.run([sys.executable, str(HOOK), '--self-test'], text=True, capture_output=True)
