@@ -1,6 +1,6 @@
 """Zero-API economics: no agent spends pay-per-use API money or the client-only free gifts (VSTA-401).
 
-Valentin, 2026-12-02: Hypertask makes $0 revenue and he self-finances subsidized subscriptions. Pay-per-use
+Valentin, 2026-12-02: Hypertask spends far more than it brings in, so stay strictly frugal; he self-finances subsidized subscriptions. Pay-per-use
 API usage is forbidden everywhere unless he approves a specific provider. The $200 Anthropic and Google free
 gifts are only for Hypertask clients using in-app AI, never agent tests. That day a chat ran paid calls
 straight against OpenRouter and Vercel AI Gateway and proposed a "$5 per task and $25 per week testing

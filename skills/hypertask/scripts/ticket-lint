@@ -42,7 +42,7 @@ DESIGN_PICK = re.compile(r"\b(build|pick|choose|use|go with|ship)\b[^.?\n]{0,80}
                          r"|\boption [A-F]\b|\(([A-F])\)\s*\?|\bbuild [A-F]\s*\?|\b(which|what) (look|design|option|layout|variant)\b"
                          r"|\badd the\b[^.?\n]{0,60}\bto the kit\b", re.I)
 
-# Valentin 2026-12-02 (VSTA-401): Hypertask makes $0. Pay-per-use API is off unless he approves one provider,
+# Valentin 2026-12-02 (VSTA-401): Hypertask spends far more than it brings in, so stay strictly frugal. Pay-per-use API is off unless he approves one provider,
 # and the $200 Anthropic and Google free gifts are only for Hypertask clients, never agent tests.
 PAID_API = ("zero-API economics: never propose a paid API testing budget or agent tests on the $200 Anthropic "
             "or Google free gift (those are for Hypertask clients only). Tests run on GitHub CI, agent work "

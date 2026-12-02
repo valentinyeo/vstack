@@ -20,7 +20,7 @@ CLI_MESSAGE = ('Do not launch coding CLIs directly from an owner chat. Route wor
 MULTI_EDIT_MESSAGE = ('Owner chats may only make 1-file edits directly so Antigravity quota lasts '
                       'all week. Put multi-file work in brief.txt inside a worktree and run '
                       '~/.local/bin/plan-pick --run.')
-# Valentin, 2026-12-02 (VSTA-401): Hypertask makes $0, so pay-per-use AI APIs are off for every chat.
+# Valentin, 2026-12-02 (VSTA-401): Hypertask spends far more than it brings in, so stay strictly frugal; pay-per-use AI APIs are off for every chat.
 PAID_API_MESSAGE = ('Zero-API economics: paid AI API calls are forbidden by default (curl to Anthropic, '
                     'OpenAI, OpenRouter or Vercel AI Gateway, or --provider openrouter/vercel-ai-gateway). '
                     'Run coding and agent work only on subsidized subscriptions via ~/.local/bin/plan-pick '

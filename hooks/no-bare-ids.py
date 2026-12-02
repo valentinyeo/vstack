@@ -101,7 +101,7 @@ GO_AHEAD_GATES = tuple(re.compile(pattern, re.I) for pattern in (
     r"\bprivate\s+repo\b",
     r"\bneeds-design\b|\bvariants?\b|\boption [a-z0-9]\b|\bwhich (?:approach|option)\b|\btrade-?offs?\b",
 ))
-# Valentin, 2026-12-02 (VSTA-401): Hypertask makes $0. A chat proposed "a hard-capped $5 per task and $25
+# Valentin, 2026-12-02 (VSTA-401): Hypertask spends far more than it brings in, so stay strictly frugal. A chat proposed "a hard-capped $5 per task and $25
 # per week testing budget" and letting agents test on the $200 Anthropic credit. Both are off the table.
 PAID_API_MESSAGE = (
     "BLOCKED by no-bare-ids: your reply proposes paid API use for agent work: {phrases}.\n"
