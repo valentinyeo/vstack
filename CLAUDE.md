@@ -50,6 +50,7 @@ Hypertask board: 13556, label: Vstack Maintainer
 | Rule | Enforced by |
 | --- | --- |
 | No bare ticket ids to Valentin; every link uses a title instead of a bare URL; PR links include ticket links; a reply that stops to ask Valentin for go-ahead on a clear reversible bug fix is blocked when none of his four decision gates apply | `hooks/no-bare-ids.py`, `tests/test_no_bare_ids.py` |
+| Zero-API economics: no direct paid AI API calls (Anthropic, OpenAI, OpenRouter, Vercel AI Gateway) outside `scripts/run-verifier`; no reply or human-lane ticket text proposes a paid API testing budget or agent tests on the client-only $200 Anthropic or Google free gifts | `hooks/pacer-guard.py`, `hooks/no-bare-ids.py`, `skills/hypertask/scripts/ticket-lint`, `tests/test_zero_api_economics.py` |
 | Local tests and builds are not allowed on this shared VPS; use only GitHub-hosted CI runners, never self-hosted; repo-local instruction files never override this | `hooks/pacer-guard.py`, `tests/test_pacer_guard_pace.py` |
 | `git push` and `gh pr create` are blocked while the repo's `lane`, `ci-release` or `verify` check is red; setup-only fixes still ship, and `board-login` never gates a push | `hooks/pacer-guard.py`, `tests/test_ship_gate.py` |
 | An Antigravity owner chat may launch only `research` or `image-generator` subagents, no raw coding CLI, and 1-file direct edits per repo; workers launched by `plan-pick` are exempt | `hooks/pacer-guard.py`, `config/antigravity-hooks.json`, `tests/test_quota_guard.py` |

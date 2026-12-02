@@ -22,6 +22,9 @@ It names the ask and points at pstack principle-never-block-on-the-human: file i
 A reply that mentions money, keys, deleting live data, exposing a private repo, or a design choice passes,
 because those five are where stopping is the right move.
 
+A reply that proposes a paid API testing budget, or agent tests on the client-only Anthropic or Google
+free gifts, is blocked too (zero-API economics, VSTA-401). Refusals and client-only facts pass.
+
 Declared in skills/valentin-mode/SKILL.md's Stop hook. Reads the last assistant
 reply directly and fails open on missing or unreadable transcripts.
 
@@ -98,6 +101,41 @@ GO_AHEAD_GATES = tuple(re.compile(pattern, re.I) for pattern in (
     r"\bprivate\s+repo\b",
     r"\bneeds-design\b|\bvariants?\b|\boption [a-z0-9]\b|\bwhich (?:approach|option)\b|\btrade-?offs?\b",
 ))
+# Valentin, 2026-12-02 (VSTA-401): Hypertask makes $0. A chat proposed "a hard-capped $5 per task and $25
+# per week testing budget" and letting agents test on the $200 Anthropic credit. Both are off the table.
+PAID_API_MESSAGE = (
+    "BLOCKED by no-bare-ids: your reply proposes paid API use for agent work: {phrases}.\n"
+    "Zero-API economics: pay-per-use API usage is forbidden unless Valentin explicitly approves a specific "
+    "provider. The $200 Anthropic and Google free gifts are strictly for Hypertask clients, never agent tests. "
+    "Never propose paid API testing budgets.\n"
+    "Run tests on GitHub-hosted CI and agent work on subscriptions via ~/.local/bin/plan-pick --run, "
+    "then send the reply again."
+)
+API_BUDGET = re.compile(r"\bmicro[- ]?budgets?\b|\b(?:test(?:ing)?|evals?|QA|API|overflow)[- ]"
+                        r"(?:budgets?|caps?|allowances?)\b", re.I)
+PER_UNIT = re.compile(r"[$€£]\s?\d[\d,]*(?:\.\d+)?\s*(?:/\s*|per\s+|a\s+|an\s+|each\s+)"
+                      r"(?:task|run|test|eval|week|day|month|ticket|job|PR)s?\b", re.I)
+TEST_WORDS = re.compile(r"\b(?:tests?|testing|evals?|QA|API|budgets?|caps?|capped)\b", re.I)
+CLIENT_GIFT = re.compile(r"\b(?:anthropic|claude|google|gemini)\b[^.\n]{0,40}\b(?:credits?|gifts?)\b"
+                         r"|\b(?:credits?|gifts?)\b[^.\n]{0,40}\b(?:anthropic|claude|google|gemini)\b"
+                         r"|\$200\b[^.\n]{0,30}\b(?:credits?|gifts?)\b", re.I)
+AGENT_USE = re.compile(r"\b(?:agents?|tests?|testing|evals?|QA|tooling|workers?|benchmarks?|verifiers?)\b", re.I)
+REFUSAL = re.compile(r"\b(?:never|not|no|forbidden|banned|blocked|only for|strictly|exclusively|reserved)\b"
+                     r"|n't\b", re.I)
+
+
+def paid_api_proposals(reply):
+    """Sentences that propose a paid API testing budget or spending the client-only gifts on agents."""
+    found = []
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", visible(reply)):
+        sentence = " ".join(sentence.split())
+        if not sentence or REFUSAL.search(sentence):
+            continue
+        budget = API_BUDGET.search(sentence) or (PER_UNIT.search(sentence) and TEST_WORDS.search(sentence))
+        gift = CLIENT_GIFT.search(sentence) and AGENT_USE.search(sentence)
+        if (budget or gift) and sentence not in found:
+            found.append(sentence)
+    return found
 
 
 def visible(reply, strip_inline=True):
@@ -241,6 +279,9 @@ def reason(payload):
     asks = go_ahead_questions(text)
     if asks:
         why.append(GO_AHEAD_MESSAGE.format(phrases="; ".join(f'"{ask}"' for ask in asks)))
+    paid = paid_api_proposals(text)
+    if paid:
+        why.append(PAID_API_MESSAGE.format(phrases="; ".join(f'"{line}"' for line in paid)))
     return "\n".join(why)
 
 
@@ -357,6 +398,24 @@ def self_test():
             bad.append(f"{why}: {text!r} -> {go_ahead_questions(text)}")
     if go_ahead_questions("Should I fix it now?") != ["Should I fix"]:
         bad.append("the matched ask is quoted verbatim")
+    paid_cases = [
+        ("Approve a hard-capped $5 per task and $25 per week testing budget", 1, "the real budget ask"),
+        ("Agents freely run tests on your included $200 per month Anthropic credit", 1, "the real gift ask"),
+        ("Let evals use the Google free gift.", 1, "a Google gift ask"),
+        ("Set a micro-budget of $3 a day for API evals.", 1, "a micro-budget"),
+        ("Add an overflow cap for paid models.", 1, "an overflow cap"),
+        ("Tests run on GitHub-hosted CI; agent work runs on subscriptions via plan-pick.", 0, "subscription-only"),
+        ("The $200 Anthropic gift and the Google free gift are only for Hypertask clients in the app.", 0,
+         "client-only gift text"),
+        ("Paid API usage is forbidden unless you explicitly approve a specific provider.", 0, "the rule itself"),
+        ("Do you approve DeepSeek as an explicit exception for this one verifier run?", 0, "an approval ask"),
+        ("Claude Max costs $200 per month.", 0, "a plain price"),
+        ("Never propose a testing budget; the Anthropic credit is never for agent tests.", 0, "a refusal"),
+        ("Quoted:\n\n> Approve a $5 per task testing budget\n\nNo.", 0, "his quoted words"),
+    ]
+    for text, want, why in paid_cases:
+        if len(paid_api_proposals(text)) != want:
+            bad.append(f"{why}: {text!r} -> {paid_api_proposals(text)}")
     try:
         reason({"last_assistant_message": "SOFT-3072 is first"})
     except Exception as exc:
