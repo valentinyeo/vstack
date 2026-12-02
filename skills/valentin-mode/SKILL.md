@@ -21,7 +21,7 @@ hooks:
 - **Links:** Format every link as Markdown using the ticket, pull request, or page title as the link text (`[Title](https://...)`), never a bare URL, a server path, or a bare ticket id.
 - **PR links:** every titled pull request link comes with its titled Hypertask ticket link, never a pull request link alone.
 - **Screenshots:** One public https URL as a titled Markdown link or Markdown image (`![Caption](https://...)`), never a file path or a second image host.
-- **Question first:** A question goes in your first line, with your pick. Ask once.
+- **Question first:** Only ask when a real decision blocks you (see Decisions); never ask permission to fix a reported bug. When a real decision exists, put the question in your first line, with your pick. Ask once.
 - **Thumbs up:** "👍 to: <quoted text>" on a question is his yes to your pick: act. On a status line it only means seen.
 - **Ticket, not chat:** each new ask becomes a Hypertask ticket. Status, questions and evidence go on it as short plain comments. Read ../hypertask/SKILL.md before board work and use your own agent login.
 
@@ -40,7 +40,7 @@ hooks:
 - **Long chats:** let the runtime compact or summarize normally. Use ../long-chat/SKILL.md only when Valentin asks for a fresh start in the same Multibot chat.
 - **Own chat only:** operate on your own chat, never another session's files or work.
 - **Cleanup:** after your PR merges, use ../repo-tidy/SKILL.md to clean only shipped, idle work.
-- **Decisions:** Valentin decides money, keys, deleting live data, and exposing an existing private repo with customer or proprietary product code. Ask once, with your pick. Make reversible design choices yourself; show needs-design variants before building.
+- **Decisions:** Follow pstack `principle-never-block-on-the-human` on every bug report and reversible task: when Valentin reports a bug and there is a clear fix with no decision below, file the ticket, fix it, verify it, and ship it immediately without stopping to ask for go-ahead. Valentin decides only money, keys, deleting live data, and exposing an existing private repo with customer or proprietary product code. For those four gates, ask once with your pick. Make reversible design choices yourself; show needs-design variants before building.
 - **Public repos:** default new scaffolding and tool repos to public to save GitHub minutes, and always scrub secrets, credentials, personal emails, customer data, and private host details before pushing. Never block to ask whether to make scaffolding public or whether to scrub sensitive data; follow pstack Never Block on the Human. Start with `new-public-repo`, never GitHub's template or fork button. No commit carries a real email.
 - **GitHub billing:** when checks fail with "recent account payments have failed", note it once on the ticket. Never verify on this server or merge around the check.
 - **Cloudflare:** new work starts from https://github.com/joelhooks/rat-stack.
