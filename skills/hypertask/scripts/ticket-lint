@@ -42,6 +42,32 @@ DESIGN_PICK = re.compile(r"\b(build|pick|choose|use|go with|ship)\b[^.?\n]{0,80}
                          r"|\boption [A-F]\b|\(([A-F])\)\s*\?|\bbuild [A-F]\s*\?|\b(which|what) (look|design|option|layout|variant)\b"
                          r"|\badd the\b[^.?\n]{0,60}\bto the kit\b", re.I)
 
+# Valentin 2026-12-02 (VSTA-401): Hypertask makes $0. Pay-per-use API is off unless he approves one provider,
+# and the $200 Anthropic and Google free gifts are only for Hypertask clients, never agent tests.
+PAID_API = ("zero-API economics: never propose a paid API testing budget or agent tests on the $200 Anthropic "
+            "or Google free gift (those are for Hypertask clients only). Tests run on GitHub CI, agent work "
+            "on subscriptions")
+API_BUDGET = re.compile(r"\bmicro[- ]?budgets?\b|\b(?:test(?:ing)?|evals?|QA|API|overflow)[- ](?:budgets?|caps?|allowances?)\b"
+                        r"|[$€£]\s?\d[\d,]*(?:\.\d+)?\s*(?:/\s*|per\s+|a\s+|each\s+)?(?:task|run|test|eval|week|day|month)s?\b"
+                        r"[^.?\n]{0,60}\b(?:tests?|testing|evals?|QA|API|budget|cap)\b", re.I)
+CLIENT_GIFT = re.compile(r"\b(?:anthropic|claude|google|gemini)\b[^.\n]{0,40}\b(?:credits?|gifts?)\b"
+                         r"|\b(?:credits?|gifts?)\b[^.\n]{0,40}\b(?:anthropic|claude|google|gemini)\b"
+                         r"|\$200\b[^.\n]{0,30}\b(?:credits?|gifts?)\b", re.I)
+AGENT_USE = re.compile(r"\b(?:agents?|tests?|testing|evals?|QA|tooling|workers?|benchmarks?|verifiers?)\b", re.I)
+REFUSAL = re.compile(r"\b(?:never|not|no|forbidden|banned|blocked|only for|strictly|exclusively|reserved)\b|n't\b", re.I)
+
+
+def paid_api_rules(text, old=""):
+    """New lines that propose paid API testing money or agent use of the client-only gifts."""
+    seen = set(lines_of(old))
+    for line in lines_of(text):
+        if line in seen:
+            continue
+        for s in re.split(r"(?<=[.!?;])\s+", QUOTE.sub(" ", line)):
+            if not REFUSAL.search(s) and (API_BUDGET.search(s) or (CLIENT_GIFT.search(s) and AGENT_USE.search(s))):
+                return [f"{PAID_API}: {s[:80]}"]
+    return []
+
 
 def plain(text):
     text = re.sub(r"(?i)<\s*(br|/p|/li|/h\d|/div|/tr)\s*/?>", "\n", text)
@@ -115,7 +141,7 @@ SHOT = re.compile(r"screencast2\.com/|\.(png|jpe?g|webp|gif|mp4|webm)\b|/attachm
 
 def lint(text, old=""):
     seen = set(lines_of(old))
-    bad = question_rules(text)
+    bad = question_rules(text) + paid_api_rules(text, old)
     # Valentin 2026-11-10: "i need a screenshot of what the session does its just writes oh it passed but i can't see the improvement"
     if QA_PASS.search(plain(text)) and not SHOT.search(text):
         bad.append("QA PASS needs a screenshot or video link of the live app showing the change (upload it with sc2-upload)")

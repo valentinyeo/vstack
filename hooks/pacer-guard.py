@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Block local builds/tests and unready pushes; keep owner chats on plan-pick."""
+"""Block local builds/tests, paid AI API calls and unready pushes; keep owner chats on plan-pick."""
 import json
 import os
 from pathlib import Path
@@ -20,6 +20,17 @@ CLI_MESSAGE = ('Do not launch coding CLIs directly from an owner chat. Route wor
 MULTI_EDIT_MESSAGE = ('Owner chats may only make 1-file edits directly so Antigravity quota lasts '
                       'all week. Put multi-file work in brief.txt inside a worktree and run '
                       '~/.local/bin/plan-pick --run.')
+# Valentin, 2026-12-02 (VSTA-401): Hypertask makes $0, so pay-per-use AI APIs are off for every chat.
+PAID_API_MESSAGE = ('Zero-API economics: paid AI API calls are forbidden by default (curl to Anthropic, '
+                    'OpenAI, OpenRouter or Vercel AI Gateway, or --provider openrouter/vercel-ai-gateway). '
+                    'Run coding and agent work only on subsidized subscriptions via ~/.local/bin/plan-pick '
+                    '--run. The monthly Anthropic ($200) and Google free API gifts are only for Hypertask '
+                    'clients using in-app AI, never agent tests, evals or tooling. Only Valentin can '
+                    'approve a specific provider exception.')
+PAID_HOSTS = re.compile(r'\b(?:api\.anthropic\.com|api\.openai\.com|openrouter\.ai/api|ai-gateway\.vercel\.sh)',
+                        re.I)
+PAID_PROVIDERS = ('vercel-ai-gateway', 'openrouter')
+HTTP_TOOLS = ('curl', 'wget', 'http', 'https', 'xh', 'httpie', 'node')
 # Only read-only research lookups and explicit image generation stay inside the quota lane.
 ALLOWED_SUBAGENTS = ('research', 'image-generator')
 EDIT_TOOLS = ('edit_file', 'write_file')
@@ -189,6 +200,38 @@ def cli_block(command, depth=0):
             continue
         if name == 'cursor-agent' or any(arg in rest for arg in DIRECT_CLIS[name]):
             return CLI_MESSAGE
+    return None
+
+
+def paid_provider(rest):
+    """The paid provider a --provider flag names, else None."""
+    for i, arg in enumerate(rest):
+        value = arg.split('=', 1)[1] if arg.startswith('--provider=') else (
+            rest[i + 1] if arg == '--provider' and i + 1 < len(rest) else None)
+        if value and value.strip().lower() in PAID_PROVIDERS:
+            return value
+    return None
+
+
+def paid_api_block(command, depth=0):
+    """A direct pay-per-use AI API call; workers are not exempt, run-verifier is."""
+    if depth > 4 or not isinstance(command, str):
+        return None
+    for args in groups(command):
+        name, rest = Path(args[0]).name, args[1:]
+        if name in ('sh', 'bash', 'zsh'):
+            for i, arg in enumerate(rest[:-1]):
+                if arg.startswith('-') and not arg.startswith('--') and 'c' in arg:
+                    if paid_api_block(rest[i + 1], depth + 1):
+                        return PAID_API_MESSAGE
+            continue
+        script = next((Path(arg).name for arg in rest if not arg.startswith('-')), '')
+        if name == 'run-verifier' or script == 'run-verifier' or any(arg in HELP_FLAGS for arg in rest):
+            continue
+        if (name in HTTP_TOOLS or name.startswith('python')) and any(PAID_HOSTS.search(arg) for arg in rest):
+            return PAID_API_MESSAGE
+        if paid_provider(rest):
+            return PAID_API_MESSAGE
     return None
 
 
@@ -575,8 +618,29 @@ def quota_self_test(temp):
             os.environ['PLAN_PICK_WORKER'] = saved
 
 
+def paid_api_self_test():
+    """The real 2026-12-02 paid API calls block; subscription work and run-verifier pass."""
+    for command in ('curl https://openrouter.ai/api/v1/chat/completions -H "Authorization: Bearer $K" -d @q.json',
+                    'pi --provider vercel-ai-gateway --model deepseek/deepseek-v4.1-flash -p "run evals"',
+                    'curl -sS -X POST https://api.anthropic.com/v1/messages -d @body.json',
+                    'wget -qO- https://api.openai.com/v1/models', 'http POST https://ai-gateway.vercel.sh/v1/chat',
+                    "python3 -c 'import requests; requests.post(\"https://api.openai.com/v1/responses\")'",
+                    'opencode run --provider=openrouter fix', "bash -lc 'curl https://openrouter.ai/api/v1/chat'",
+                    'env PLAN_PICK_WORKER=1 timeout 60 pi --provider openrouter -p evals'):
+        assert paid_api_block(command) == PAID_API_MESSAGE, command
+    for command in ('~/.local/bin/plan-pick --run', 'plan-pick --run --rung hard --not-vendor openai',
+                    'python3 scripts/run-verifier --provider vercel-ai-gateway --model x',
+                    'scripts/run-verifier --provider openrouter', 'pi --provider openrouter --help',
+                    'curl https://app.hypertask.ai/api/health', 'grep -rn openrouter.ai/api scripts',
+                    'echo curl https://api.anthropic.com/v1/messages', 'pi --provider anthropic -p hi',
+                    'git commit -m "block curl https://openrouter.ai/api"',
+                    "cat > brief.txt <<'EOF'\ncurl https://api.openai.com/v1/models\nEOF"):
+        assert paid_api_block(command) is None, command
+
+
 def main():
     if '--self-test' in sys.argv:
+        paid_api_self_test()
         for command in (
                 'cargo test', 'timeout 60 cargo build', 'pnpm build', 'npm test',
                 'pytest tests', 'python3 -m unittest', "bash -lc 'pnpm build'",
@@ -633,7 +697,8 @@ def main():
             command = shlex.join(command)
         agy = '--harness' in sys.argv and 'agy' in sys.argv
         blocked = isinstance(command, str) and heavy(command)
-        reason = None if blocked else quota_block(payload, data, command, cwd, agy)
+        reason = None if blocked else (paid_api_block(command)
+                                       or quota_block(payload, data, command, cwd, agy))
         if not blocked and not reason and isinstance(command, str):
             reason = ship_block(command, cwd)
     except (ValueError, AttributeError, TypeError):
