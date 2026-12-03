@@ -300,7 +300,7 @@ def check(repo, home, env):
     count = re.search(r'^count=(\d+)\s*$', version, re.M)
     latest = re.search(r'^latest=(\d+)\s*$', version, re.M)
     current = bool(count and latest and int(count[1]) > 0 and int(count[1]) >= int(latest[1]))
-    missing = [name for name in ('plan-pick', 'vps-state', 'agent-loop', 'board-check')
+    missing = [name for name in ('plan-pick', 'vps-state', 'agent-loop', 'board-check', 'agent-events')
                if not ((home / '.local/bin' / name).is_file() and os.access(home / '.local/bin' / name, os.X_OK))
                and not shutil.which(name, path=env.get('PATH', ''))]
     hook_off = pstack_hook_off(home)
@@ -308,7 +308,7 @@ def check(repo, home, env):
         ('valentin-mode version current' if current else 'valentin-mode VERSION missing or stale')
         + ('; missing executable ' + ', '.join(missing) if missing else '; worker tools executable')
         + ('; ~/.gemini/config/pstack-models.md sets session hook: off' if hook_off else ''),
-        'Run ~/.local/share/vstack/install and confirm plan-pick, vps-state, agent-loop and board-check are executable. '
+        'Run ~/.local/share/vstack/install and confirm plan-pick, vps-state, agent-loop, board-check and agent-events are executable. '
         'Set session hook: on in ~/.gemini/config/pstack-models.md so Antigravity keeps pstack\'s SessionStart hook.')
     return dict(ok=all(row['ok'] for row in checks), lane=lane, checks=checks)
 
@@ -334,7 +334,7 @@ def self_test():
         for path, content in fixtures.items():
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content)
-        for name in ('plan-pick', 'vps-state', 'agent-loop', 'board-check'):
+        for name in ('plan-pick', 'vps-state', 'agent-loop', 'board-check', 'agent-events'):
             path = home / '.local/bin' / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text('#!/bin/sh\nexit 0\n')
@@ -358,6 +358,13 @@ def self_test():
         skill.unlink()
         (repo / '.verify-exempt').write_text('pure docs repo: no feature to drive\n')
         assert result_of(check(repo, home, env), 'verify')['ok']
+        assert check(repo, home, env)['ok']
+        receiver = home / '.local/bin/agent-events'
+        receiver.unlink()
+        missing_receiver = result_of(check(repo, home, env), 'valentin-mode-workers')
+        assert not missing_receiver['ok'] and 'agent-events' in missing_receiver['detail']
+        receiver.write_text('#!/bin/sh\nexit 0\n')
+        receiver.chmod(0o755)
         assert check(repo, home, env)['ok']
         # VSTA-393: a plan-pick subworker carries no board identity by design,
         # while an owner chat with no token still fails board-login.

@@ -63,6 +63,7 @@ Hypertask board: 13556, label: Vstack Maintainer
 | Skills have frontmatter and working references | `scripts/skill-validate.py`, `tests/test_skill_validate.py` |
 | Each board owner keeps its own board current from its own agent-loop; no central board daemon, no built-in board id | `scripts/board-check`, `tests/test_board_check.py` |
 | pstack owns loops and workflows; vstack ships thin primitives (`agent-loop`), never centralized watch registries | `tests/test_pstack_first.py`, `tests/test_agent_loop.py`, `tests/test_valentin_mode_harnesses.py` |
+| Signed Hypertask webhooks wake registered Multibot chats once, without self-wakes or leaked secrets | `scripts/agent-events`, `tests/test_agent_events.py`, `skills/ship-ready/ship-ready-check`, `install` |
 | Shipping lanes (`fast`, `fast-pr`, `protected`) and five local readiness prerequisites | `skills/ship-ready/ship-ready-check`, `tests/test_ship_ready.py` |
 | Only a `protected` lane needs cross-model verifier tooling; `fast` and `fast-pr` do not | `skills/ship-ready/ship-ready-check`, `tests/test_ship_ready.py` |
 | The `verify` readiness item needs a real user-driving verification skill or a reasoned `.verify-exempt`; passing unit tests in CI never satisfies it | `skills/ship-ready/ship-ready-check`, `tests/test_ship_ready.py`, `.agents/skills/verify/SKILL.md` |

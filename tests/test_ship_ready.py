@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 COMMAND = ROOT / 'skills/ship-ready/ship-ready-check'
@@ -60,7 +61,7 @@ class ShipReady(unittest.TestCase):
         self.put('.ship-lane', 'fast\n')
         self.put('.github/workflows/release.yml', WORKFLOW)
         self.put('.local/state/vstack/skills/valentin-mode/VERSION', 'count=2\nlatest=2\n', home=True)
-        for name in ('plan-pick', 'vps-state', 'agent-loop', 'board-check'):
+        for name in ('plan-pick', 'vps-state', 'agent-loop', 'board-check', 'agent-events'):
             self.put('.local/bin/' + name, '#!/bin/sh\nexit 0\n', home=True).chmod(0o755)
         self.put('.verify-exempt', 'pure tooling repo: no user-driving UI\n')
         self.env['HYPERTASKS_JWT_TOKEN'] = 'agent-token'
@@ -320,6 +321,22 @@ jobs:
         self.assertFalse(result['ok'])
         self.assertIn('missing executable board-check', result['detail'])
         self.assertIn('board-check', result['fix'])
+
+    def test_agent_events_is_required_and_never_contacts_the_public_tunnel(self):
+        self.configured()
+        with patch('urllib.request.urlopen', side_effect=AssertionError('readiness must stay offline')):
+            self.assertTrue(self.result('valentin-mode-workers')['ok'])
+            tool = self.home / '.local/bin/agent-events'
+            tool.unlink()
+            result = self.result('valentin-mode-workers')
+            self.assertFalse(result['ok'])
+            self.assertIn('missing executable agent-events', result['detail'])
+            self.assertIn('agent-events', result['fix'])
+            tool.write_text('#!/bin/sh\n')
+            tool.chmod(0o644)
+            self.assertFalse(self.result('valentin-mode-workers')['ok'])
+            tool.chmod(0o755)
+            self.assertTrue(self.result('valentin-mode-workers')['ok'])
 
     def test_board_environment_token_and_file(self):
         self.env['HYPERTASKS_JWT_TOKEN'] = ' '

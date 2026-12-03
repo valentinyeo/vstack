@@ -1,0 +1,477 @@
+#!/usr/bin/env python3
+"""Receive signed Hypertask webhooks and wake the registered Multibot chat."""
+import argparse
+import base64
+import hashlib
+import hmac
+from html.parser import HTMLParser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from urllib import error, request
+from urllib.parse import quote, urlsplit
+
+DEFAULT_EVENTS = ('comment.mention', 'task.assigned', 'comment.created', 'comment.reaction')
+PUBLIC_URL = 'https://hooks.hypertask.ai'
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def sign_payload(secret: str, timestamp: str, raw_body: bytes) -> str:
+    return 'sha256=' + hmac.new(secret.encode(), timestamp.encode() + b'.' + raw_body,
+                                hashlib.sha256).hexdigest()
+
+
+def verify_request(secret: str, timestamp: str, signature: str, raw_body: bytes,
+                   now=None, max_skew=300) -> tuple[bool, str]:
+    try:
+        if not re.fullmatch(r'-?[0-9]+', timestamp):
+            return False, 'invalid timestamp'
+        if abs((time.time() if now is None else now) - int(timestamp)) > max_skew:
+            return False, 'timestamp outside allowed window'
+    except (ValueError, TypeError):
+        return False, 'invalid timestamp'
+    valid = hmac.compare_digest(signature.encode(), sign_payload(secret, timestamp, raw_body).encode())
+    return valid, '' if valid else 'invalid signature'
+
+
+class PlainText(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts = []
+
+    def handle_data(self, data):
+        self.parts.append(data)
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ('br', 'p', 'div', 'li', 'blockquote'):
+            self.parts.append(' ')
+
+    def handle_endtag(self, tag):
+        self.handle_starttag(tag, [])
+
+
+def plain(value):
+    parser = PlainText()
+    parser.feed(str(value or ''))
+    return ' '.join(''.join(parser.parts).split())[:500]
+
+
+def message(payload, event):
+    actor, chat = payload.get('actor') or {}, payload.get('chat') or {}
+    text = next((payload.get(key) for key in ('commentHtml', 'prompt') if payload.get(key)), None)
+    text = text or chat.get('text') or payload.get('commentExcerpt') or payload.get('message') or ''
+    if event == 'chat.message':
+        return f"[hypertask-webhook] chat.message by {plain(chat.get('userName') or payload.get('userName') or actor.get('displayName'))}: {plain(text)}"
+    ticket = payload.get('ticketNumber') or payload.get('taskId') or ''
+    result = (f"[hypertask-webhook] {plain(event)} on {plain(ticket)} "
+              f"({plain(payload.get('taskTitle'))}) by {plain(actor.get('displayName'))}: {plain(text)}")
+    if payload.get('projectId') and ticket:
+        result += f" (https://app.hypertask.ai/detail/project-{quote(str(payload['projectId']), safe='')}/{quote(str(ticket), safe='')})"
+    return result
+
+
+def load(path):
+    try:
+        data = json.loads(path.read_text())
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def atomic_write(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix='.' + path.name)
+    try:
+        with os.fdopen(fd, 'w') as handle:
+            json.dump(data, handle)
+        os.replace(name, path)
+    finally:
+        if os.path.exists(name):
+            os.unlink(name)
+
+
+def agent_path(state, agent):
+    if not isinstance(agent, str) or not re.fullmatch(r'[A-Za-z0-9_-]+', agent):
+        raise ValueError('invalid agentId')
+    return state / 'agents' / (agent + '.json')
+
+
+def multibot(*args):
+    env = {key: value for key, value in os.environ.items() if key != 'MULTIBOT_SESSION_ID'}
+    binary = os.environ.get('MULTIBOT_BIN') or str(Path.home() / '.multibot/multibotd')
+    result = subprocess.run([binary, 'sessions', *args], env=env, capture_output=True,
+                            text=True, timeout=30)
+    if result.returncode:
+        raise RuntimeError('multibot command failed')
+    return result.stdout
+
+
+def sessions():
+    rows = json.loads(multibot('list', '--json'))
+    if isinstance(rows, dict):
+        rows = rows.get('sessions', [])
+    if not isinstance(rows, list):
+        raise ValueError('invalid Multibot session list')
+    return [row for row in rows if isinstance(row, dict) and row.get('id')
+            and not row.get('archived') and row.get('agent') != 'shell']
+
+
+def slug(text):
+    return re.sub(r'[^a-z0-9]+', '-', str(text).lower()).strip('-')
+
+
+def target_session(rows, registration):
+    exact = next((row for row in rows if row['id'] == registration.get('session')), None)
+    names = {slug(registration.get(key) or '') for key in ('title', 'slug')} - {''}
+    match = exact or next((row for row in rows if names.intersection(
+        {slug(row.get('title') or ''), slug(row.get('slug') or '')})), None)
+    if not match:
+        raise ValueError('no live matching session')
+    return match
+
+
+class Receiver:
+    def __init__(self, state):
+        self.state = state
+        self.lock = threading.Lock()
+
+    def telemetry(self, event, agent, result, test=False):
+        status = load(self.state / 'status.json')
+        status.update(lastDeliveryAt=time.time(), event=event, agentId=agent, result=result)
+        if test:
+            status['lastTestAt'] = status['lastDeliveryAt']
+        atomic_write(self.state / 'status.json', status)
+
+    def dispatch(self, registration, payload, event):
+        try:
+            target = target_session(sessions(), registration)
+            multibot('send', str(target['id']), message(payload, event))
+            result = 'sent'
+        except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired):
+            result = 'dispatch failed'
+        with self.lock:
+            self.telemetry(event, registration['agentId'], result)
+
+    def deliver(self, agent, payload, headers, raw):
+        registration = load(agent_path(self.state, agent))
+        if not registration:
+            return 404, dict(ok=False, error='unknown agent')
+        valid, reason = verify_request(registration.get('secret', ''),
+                                       headers.get('X-Hypertask-Timestamp', ''),
+                                       headers.get('X-Hypertask-Signature', ''), raw)
+        if not valid or not registration.get('secret'):
+            return 401, dict(ok=False, error=reason or 'missing secret')
+        delivery = headers.get('X-Hypertask-Delivery') or payload.get('deliveryId')
+        if not isinstance(delivery, str) or not delivery:
+            return 400, dict(ok=False, error='missing deliveryId')
+        event = headers.get('X-Hypertask-Event') or payload.get('event') or ''
+        with self.lock:
+            now = time.time()
+            seen = {key: at for key, at in load(self.state / 'deliveries.json').items()
+                    if isinstance(at, (int, float)) and at >= now - 7 * 86400}
+            if delivery in seen:
+                return 200, dict(ok=True, duplicate=True)
+            seen[delivery] = now
+            seen = dict(sorted(seen.items(), key=lambda pair: pair[1])[-5000:])
+            atomic_write(self.state / 'deliveries.json', seen)
+            is_test = event == 'webhook.test' or payload.get('test') is True
+            is_self = (payload.get('actor') or {}).get('agentId') == agent
+            self.telemetry(event, agent, 'self' if is_self else 'test' if is_test else 'queued',
+                           test=is_test and not is_self)
+        if is_self:
+            return 200, dict(ok=True, ignored='self')
+        if is_test:
+            return 200, dict(ok=True, event='webhook.test')
+        threading.Thread(target=self.dispatch, args=(registration, payload, event), daemon=True).start()
+        return 200, dict(ok=True, queued=True)
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *_args):
+        pass
+
+    def reply(self, status, data):
+        body = json.dumps(data).encode()
+        self.send_response(status)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if urlsplit(self.path).path == '/health':
+            count = len(list((self.server.receiver.state / 'agents').glob('*.json')))
+            return self.reply(200, dict(ok=True, service='agent-events', port=self.server.server_port, agents=count))
+        self.reply(404, dict(ok=False, error='not found'))
+
+    def do_POST(self):
+        path = urlsplit(self.path).path
+        match = re.fullmatch(r'/events/([A-Za-z0-9_-]+)', path)
+        if not match and path not in ('/events', '/webhook'):
+            return self.reply(404, dict(ok=False, error='not found'))
+        try:
+            size = int(self.headers.get('Content-Length', '0'))
+            if not 0 < size <= 1024 * 1024:
+                return self.reply(413, dict(ok=False, error='body size must be 1..1048576 bytes'))
+            self.connection.settimeout(5)
+            raw = self.rfile.read(size)
+            payload = json.loads(raw)
+            if not isinstance(payload, dict) or any(
+                    payload.get(key) is not None and not isinstance(payload[key], dict) for key in ('actor', 'chat')):
+                raise ValueError('invalid payload')
+            agent = match[1] if match else payload.get('agentId')
+            status, result = self.server.receiver.deliver(agent, payload, self.headers, raw)
+        except (ValueError, TypeError, TimeoutError):
+            status, result = 400, dict(ok=False, error='invalid request')
+        except OSError:
+            status, result = 500, dict(ok=False, error='state write failed')
+        self.reply(status, result)
+
+    def not_found(self):
+        self.reply(404, dict(ok=False, error='not found'))
+
+    do_PUT = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = not_found
+
+
+def server(state, host='127.0.0.1', port=0):
+    httpd = ThreadingHTTPServer((host, port), Handler)
+    httpd.receiver = Receiver(state)
+    return httpd
+
+
+def token_agent_id(token):
+    try:
+        part = token.strip().split('.')[1]
+        claims = json.loads(base64.urlsafe_b64decode(part + '=' * (-len(part) % 4)))
+        return str(claims.get('agentId') or claims.get('agent_id') or claims.get('sub') or '')
+    except (ValueError, IndexError, AttributeError):
+        return ''
+
+
+def token_files():
+    return sorted((Path.home() / '.config/hypertask-agents/credentials/sessions').glob('*'))
+
+
+def token_slug(path):
+    return slug(path.name.removesuffix('-agent-token'))
+
+
+def current_token(path):
+    if path:
+        return Path(path).expanduser().read_text().strip(), token_slug(Path(path))
+    if os.environ.get('HYPERTASKS_JWT_TOKEN'):
+        return os.environ['HYPERTASKS_JWT_TOKEN'].strip(), ''
+    spec = importlib.util.spec_from_file_location('agent_events_login', ROOT / 'skills/hypertask-work/session_login.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    found = module.login()
+    if not found:
+        raise ValueError('no current agent token')
+    return found[1].read_text().strip(), slug(found[0])
+
+
+def hypertask(token, *args):
+    result = subprocess.run(['hypertask', '--json', 'webhook', *args],
+                            env={**os.environ, 'HYPERTASKS_JWT_TOKEN': token},
+                            capture_output=True, text=True, timeout=30)
+    if result.returncode:
+        raise RuntimeError('hypertask webhook ' + args[0] + ' failed')
+    return json.loads(result.stdout or '{}')
+
+
+def signing_secret(data):
+    if not isinstance(data, dict):
+        return ''
+    for key in ('signingSecret', 'secret', 'webhookSecret'):
+        if isinstance(data.get(key), str) and data[key]:
+            return data[key]
+    return signing_secret(data.get('subscription')) or signing_secret(data.get('data'))
+
+
+def register(state, token, row, token_name, args):
+    agent = token_agent_id(token)
+    path = agent_path(state, agent)
+    url = args.url.rstrip('/') + '/events/' + agent
+    events = args.event or list(DEFAULT_EVENTS)
+    flags = [flag for event in events for flag in ('--event', event)]
+    configured = hypertask(token, 'configure', '--url', url, '--enabled', *flags)
+    secret = signing_secret(configured) or load(path).get('secret')
+    if not secret:
+        secret = signing_secret(hypertask(token, 'rotate-secret'))
+    if not secret:
+        raise ValueError('no signing secret returned')
+    atomic_write(path, dict(agentId=agent, session=row['id'], title=row.get('title') or token_name,
+                            slug=token_name or slug(row.get('title')), secret=secret, url=url,
+                            events=events, updatedAt=time.time()))
+    if args.test:
+        hypertask(token, 'test')
+    print(f"{row.get('title') or token_name}\t{agent}\tok")
+
+
+def endpoint_health(url):
+    try:
+        with request.urlopen(url, timeout=5) as response:
+            return response.status == 200 and json.load(response).get('ok') is True
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def health(port, public_url, local_only=False):
+    hops = {'local daemon': endpoint_health(f'http://127.0.0.1:{port}/health')}
+    if not local_only:
+        hops['public tunnel'] = endpoint_health(public_url.rstrip('/') + '/health')
+    print(json.dumps(hops))
+    return 0 if all(hops.values()) else 1
+
+
+def self_test():
+    with tempfile.TemporaryDirectory(prefix='agent-events-') as temp:
+        state = Path(temp)
+        fake, log = state / 'multibotd', state / 'sent'
+        fake.write_text('#!/usr/bin/env python3\nimport json,sys\nfrom pathlib import Path\n'
+                        'if sys.argv[2] == "list": print(json.dumps([{"id":"chat","title":"Agent"}]))\n'
+                        f'else: Path({str(log)!r}).write_text(sys.argv[-1])\n')
+        fake.chmod(0o700)
+        previous = os.environ.get('MULTIBOT_BIN')
+        os.environ['MULTIBOT_BIN'] = str(fake)
+        atomic_write(agent_path(state, 'agent'), dict(agentId='agent', session='chat', secret='test-secret'))
+        httpd = server(state)
+        dispatched = threading.Event()
+        dispatch = httpd.receiver.dispatch
+        def track_dispatch(*args):
+            try:
+                dispatch(*args)
+            finally:
+                dispatched.set()
+        httpd.receiver.dispatch = track_dispatch
+        thread = threading.Thread(target=httpd.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
+        thread.start()
+        try:
+            base = f'http://127.0.0.1:{httpd.server_port}'
+            assert endpoint_health(base + '/health')
+            def post(delivery, extra=None, secret='test-secret', age=0, agent='agent'):
+                body = json.dumps(dict(event='comment.mention', deliveryId=delivery, **(extra or {}))).encode()
+                timestamp = str(int(time.time()) - age)
+                req = request.Request(base + '/events/' + agent, data=body, headers={
+                    'Content-Type': 'application/json', 'X-Hypertask-Timestamp': timestamp,
+                    'X-Hypertask-Signature': sign_payload(secret, timestamp, body)})
+                try:
+                    response = request.urlopen(req, timeout=1)
+                except error.HTTPError as response_error:
+                    response = response_error
+                with response:
+                    return response.status, json.load(response)
+            assert post('good')[1].get('queued')
+            assert dispatched.wait(0.8), 'dispatch did not finish'
+            assert log.exists()
+            original = log.stat().st_mtime_ns
+            assert post('good')[1].get('duplicate')
+            assert post('bad', secret='wrong')[0] == 401
+            assert post('stale', age=301)[0] == 401
+            assert post('unknown', agent='unknown')[0] == 404
+            assert post('self', {'actor': {'agentId': 'agent'}})[1].get('ignored') == 'self'
+            assert post('test', {'test': True})[1].get('event') == 'webhook.test'
+            assert load(state / 'status.json').get('lastTestAt')
+            assert log.stat().st_mtime_ns == original
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+            thread.join()
+            if previous is None:
+                os.environ.pop('MULTIBOT_BIN', None)
+            else:
+                os.environ['MULTIBOT_BIN'] = previous
+    print('agent-events self-test: ok')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--self-test', action='store_true')
+    commands = parser.add_subparsers(dest='command')
+    serve = commands.add_parser('serve')
+    serve.add_argument('--host', default='127.0.0.1')
+    serve.add_argument('--port', type=int, default=int(os.environ.get('AGENT_EVENTS_PORT', '8795')))
+    reg = commands.add_parser('register')
+    for flag in ('token-file', 'session', 'title'):
+        reg.add_argument('--' + flag)
+    reg.add_argument('--url', default=os.environ.get('AGENT_EVENTS_PUBLIC_URL', PUBLIC_URL).rstrip('/'))
+    reg.add_argument('--event', action='append')
+    reg.add_argument('--all', action='store_true')
+    reg.add_argument('--test', action='store_true')
+    unreg = commands.add_parser('unregister')
+    group = unreg.add_mutually_exclusive_group(required=True)
+    group.add_argument('--agent')
+    group.add_argument('--token-file')
+    check = commands.add_parser('health')
+    check.add_argument('--port', type=int, default=int(os.environ.get('AGENT_EVENTS_PORT', '8795')))
+    check.add_argument('--public-url', default=os.environ.get('AGENT_EVENTS_PUBLIC_URL', PUBLIC_URL))
+    check.add_argument('--local-only', action='store_true')
+    commands.add_parser('status')
+    args = parser.parse_args()
+    state = Path(os.environ.get('AGENT_EVENTS_STATE_DIR') or Path.home() / '.local/state/agent-events')
+    try:
+        if args.self_test:
+            self_test()
+        elif args.command == 'serve':
+            with server(state, args.host, args.port) as httpd:
+                httpd.serve_forever()
+        elif args.command == 'health':
+            return health(args.port, args.public_url, args.local_only)
+        elif args.command == 'status':
+            agents = [{**{key: row.get(key) for key in ('agentId', 'title', 'session', 'url', 'events')},
+                       'hasSecret': bool(row.get('secret'))}
+                      for row in (load(path) for path in sorted((state / 'agents').glob('*.json')))]
+            print(json.dumps(dict(agents=agents, localHealth=endpoint_health(
+                f"http://127.0.0.1:{os.environ.get('AGENT_EVENTS_PORT', '8795')}/health"), recent=load(state / 'status.json'))))
+        elif args.command == 'register':
+            rows = sessions()
+            if args.all:
+                tokens = {token_slug(path): path for path in token_files() if path.is_file()}
+                failures = 0
+                for row in rows:
+                    path = tokens.get(slug(row.get('title') or '')) or tokens.get(slug(row.get('slug') or ''))
+                    if path:
+                        token = ''
+                        try:
+                            token = path.read_text().strip()
+                            register(state, token, row, token_slug(path), args)
+                        except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired):
+                            print(f"{row.get('title', '')}\t{token_agent_id(token) or '-'}\terror")
+                            failures += 1
+                return int(bool(failures))
+            token, name = current_token(args.token_file)
+            row = target_session(rows, dict(session=args.session or os.environ.get('MULTIBOT_SESSION_ID'),
+                                             title=args.title, slug=name))
+            register(state, token, row, name, args)
+        elif args.command == 'unregister':
+            token = current_token(args.token_file)[0] if args.token_file else ''
+            agent = args.agent or token_agent_id(token)
+            path = agent_path(state, agent)
+            if not token:
+                token = next((p.read_text().strip() for p in token_files() if p.is_file()
+                              and token_agent_id(p.read_text()) == agent), '')
+                candidate = os.environ.get('HYPERTASKS_JWT_TOKEN', '')
+                token = token or (candidate if token_agent_id(candidate) == agent else '')
+            if token:
+                hypertask(token, 'delete')
+            path.unlink(missing_ok=True)
+            print(f'{agent}\tunregistered')
+        else:
+            parser.print_help()
+            return 1
+    except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
+        print('agent-events: command failed (' + type(exc).__name__ + ')', file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

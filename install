@@ -187,6 +187,7 @@ link_one ci-key-set "$ROOT/tools/ci-key-set" "$HOME/.local/bin"
 link_one host-tidy "$ROOT/scripts/host-tidy" "$HOME/.local/bin"
 link_one agent-loop "$ROOT/scripts/agent-loop" "$HOME/.local/bin"
 link_one board-check "$ROOT/scripts/board-check" "$HOME/.local/bin"
+link_one agent-events "$ROOT/scripts/agent-events" "$HOME/.local/bin"
 
 # pstack's watch-pr runs on bun (VSTA-229); a throwaway HOME skips the download,
 # so tests and verify runs stay off the network.
@@ -382,6 +383,38 @@ fi
 # its units; a scratch HOME must never talk to the real user's systemd session.
 user_systemctl=(env "XDG_RUNTIME_DIR=/run/user/$(id -u)"
   "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus" systemctl --user)
+if [ "${VSTACK_INSTALL_ANYWHERE:-0}" != 1 ]; then
+  mkdir -p "$HOME/.config/systemd/user"
+  cat > "$HOME/.config/systemd/user/agent-events.service" <<EOF
+[Unit]
+Description=Hypertask agent webhook receiver
+After=network.target
+
+[Service]
+Type=simple
+ExecStart="$HOME/.local/bin/agent-events" serve
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+EOF
+  if command -v systemctl >/dev/null 2>&1; then
+    action=enable
+    if "${user_systemctl[@]}" is-active --quiet agent-events.service; then
+      action=restart
+    fi
+    if ! "${user_systemctl[@]}" daemon-reload; then
+      echo "vstack install: agent-events daemon-reload failed" >&2
+    elif [ "$action" = restart ]; then
+      "${user_systemctl[@]}" restart agent-events.service || echo "vstack install: could not restart agent-events" >&2
+    else
+      "${user_systemctl[@]}" enable --now agent-events.service || echo "vstack install: could not enable agent-events" >&2
+    fi
+  else
+    echo "vstack install: systemctl missing; agent-events service not started" >&2
+  fi
+fi
 retire_systemd=0
 if [ "${VSTACK_INSTALL_ANYWHERE:-0}" != 1 ] && command -v systemctl >/dev/null 2>&1 &&
    "${user_systemctl[@]}" show-environment >/dev/null 2>&1; then

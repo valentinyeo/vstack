@@ -15,6 +15,12 @@ retired_hooks=(claude-helper-gate.py gh-watch-guard.py launch-gate.py plan-pick-
   skill-update.py subagent_call.py test-timeout-guard.py ticket-way.py token-ladder-prompt.py
   valentin_mode_loaded.py vps-state-hook context.py reply-check.py idle-stop.py long-chat.py)
 mkdir -p "$TEST_HOME/.claude/hooks" "$TEST_HOME/.local/bin"
+ln -s "$TEST_HOME/.claude/skills/create-agent/scripts/agent-events" "$TEST_HOME/.local/bin/agent-events"
+# A scratch install must never reach the host's user systemd, even if available.
+mkdir -p "$TEST_HOME/fake-bin"
+printf '#!/bin/sh\necho unexpected-systemctl >> "%s/systemctl-called"\nexit 1\n' "$TEST_HOME" > "$TEST_HOME/fake-bin/systemctl"
+chmod +x "$TEST_HOME/fake-bin/systemctl"
+export PATH="$TEST_HOME/fake-bin:$PATH"
 for name in "${retired_hooks[@]}" vps-tidy worker-shims failed-handover; do
   ln -s "$ROOT/gone/$name" "$TEST_HOME/.local/bin/$name"
 done
@@ -101,9 +107,11 @@ for run in 1 2; do
     [ ! -L "$TEST_HOME/.local/bin/$name" ]
   done
   [ "$(cat "$TEST_HOME/.claude/hooks/user-hook.py")" = 'user hook' ]
-  for name in ci-key-set repo-tidy vps-state ship-ready-check vstack-feedback excalidraw-share host-tidy agent-loop board-check; do
+  for name in ci-key-set repo-tidy vps-state ship-ready-check vstack-feedback excalidraw-share host-tidy agent-loop board-check agent-events; do
     [ -x "$TEST_HOME/.local/bin/$name" ]
   done
+  [ "$(readlink -f "$TEST_HOME/.local/bin/agent-events")" = "$ROOT/scripts/agent-events" ]
+  [ ! -e "$TEST_HOME/systemctl-called" ]
   [ -x "$TEST_HOME/.claude/skills/hypertask-work/lease" ]
   # The two paths /usr/bin/gh prints in a budget warning must resolve after an install (VSTA-382).
   [ -s "$TEST_HOME/.local/share/vstack/tools/gh-wrapper/USING-GITHUB.md" ]
@@ -202,4 +210,5 @@ copies=("$TEST_HOME"/.local/state/skill-dupes-*/.claude/skills/valentin-mode/SKI
 [ "${#copies[@]}" -eq 1 ]
 [ "$(cat "${copies[0]}")" = 'keep this copy' ]
 [ -f "$TEST_HOME/.pi/agent/skills/valentin-mode/SKILL.md" ]
+[ ! -e "$TEST_HOME/systemctl-called" ]
 printf 'PASS local copy preserved and stale skill link replaced\n'

@@ -122,6 +122,32 @@ class InstallGuard(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assert_legacy_removed()
 
+    def test_agent_events_service_is_repaired_and_active_service_restarted(self):
+        share = self.shared_checkout()
+        units = self.home / '.config/systemd/user'
+        dropin = units / 'agent-events.service.d/port.conf'
+        dropin.parent.mkdir(parents=True)
+        dropin.write_text('[Service]\nEnvironment=AGENT_EVENTS_PORT=8795\n')
+        (units / 'agent-events.service').write_text('ExecStart=/retired/agent-events serve\n')
+        result = self.run_install(share / 'install')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f'ExecStart="{self.home}/.local/bin/agent-events" serve',
+                      (units / 'agent-events.service').read_text())
+        self.assertEqual(dropin.read_text(), '[Service]\nEnvironment=AGENT_EVENTS_PORT=8795\n')
+        calls = (self.home / 'systemctl.log').read_text().splitlines()
+        self.assertIn('--user daemon-reload', calls)
+        self.assertIn('--user restart agent-events.service', calls)
+
+    def test_agent_events_service_is_enabled_when_inactive(self):
+        share = self.shared_checkout()
+        (self.home / 'bin/systemctl').write_text(
+            '#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$HOME/systemctl.log"\n'
+            'if [ "$2" = is-active ]; then exit 3; fi\nexit 0\n')
+        result = self.run_install(share / 'install')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('--user enable --now agent-events.service',
+                      (self.home / 'systemctl.log').read_text().splitlines())
+
     def test_escape_refuses_the_real_home(self):
         """A worker ran install with VSTACK_INSTALL_ANYWHERE=1 and rewired every chat."""
         real_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
