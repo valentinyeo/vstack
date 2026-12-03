@@ -15,6 +15,12 @@ session, including `PLAN_PICK_WORKER=1` workers.
    | `gh pr status` | `gh api "repos/<owner>/<repo>/pulls?state=open"` |
    | `gh api graphql` | `gh api repos/<owner>/<repo>/...` |
 
+   Any `gh api` call with `-f`, `-F`, `--field` or `--raw-field` must also pass an explicit
+   `-X`/`--method`, because `/usr/bin/gh` reads a field flag with no method as a cached GET.
+   Write with `-X POST` (`-X PUT` for a merge), read query params with `-X GET`. The hook
+   enforces this: `gh api repos/O/R/pulls -f title=... -f head=... -f base=...` is refused,
+   `gh api -X POST repos/O/R/pulls -f title=... -f head=... -f base=...` creates the PR.
+
 2. Never bypass the shared cache with `gh.real`, `gh-release/gh`, `--no-cache`,
    `GH_WRAPPER_NO_CACHE=1`, `GH_WRAPPER_TTL=0` or direct HTTP calls to `api.github.com`.
    Use `gh api repos/<owner>/<repo>/...` instead. REST GETs are cached for 5 minutes.

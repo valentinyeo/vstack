@@ -40,6 +40,27 @@ SAFE = (
     'grep -rn "gh pr view" scripts', 'rg "gh pr list" scripts',
     'git commit -m "block gh pr view"', "cat <<'EOF'\ngh pr list\nEOF",
 )
+# VSTA-405: `gh api` with fields and no -X/--method, which /usr/bin/gh reads as a cached GET.
+IMPLICIT_POST = (
+    'gh api repos/hypertask-ai/hypertask/pulls -f title="Fix" -f head="feat/x" -f base="production"',
+    'gh api repos/o/r/issues --raw-field title=Bug',
+    'gh api repos/o/r/pulls --field=draft=true',
+    'gh api repos/o/r/pulls -F draft=true',
+    'gh api repos/o/r/pulls -ftitle=Fix',
+    'gh api -H "Accept: application/vnd.github+json" repos/o/r/pulls -f title=Fix',
+    'gh api repos/o/r/pulls -f title=Fix --jq .title',
+)
+EXPLICIT_METHOD = (
+    'gh api -X POST repos/hypertask-ai/hypertask/pulls -f title="Fix" -f head="feat/x" -f base="production"',
+    'gh api --method POST repos/o/r/pulls -f title=Fix',
+    'gh api --method=PUT repos/o/r/pulls/12/merge -f merge_method=squash',
+    'gh api -XPOST repos/o/r/pulls -f title=Fix',
+    'gh api -X GET repos/o/r/pulls -f state=open',
+    'gh api -XGET "repos/o/r/issues?state=open"',
+    'gh api repos/o/r/pulls?state=open',
+    'gh api repos/o/r/pulls --jq \'.[] | select(.title == "-f")\'',
+    'gh api -X GET repos/o/r/pulls -H "X-Note: -f"',
+)
 
 
 class GitHubApiGuard(unittest.TestCase):
@@ -133,6 +154,56 @@ class GitHubApiGuard(unittest.TestCase):
                         'gh -R o/r auth status',
                         '~/.local/share/vstack/tools/gh-wrapper/wait-checks o/r 12', 'test -f /tmp/done'):
             self.assertFalse(GUARD.uses_github(command), command)
+
+
+class ImplicitPostRegression(unittest.TestCase):
+    """VSTA-405: `gh api` field flags without -X/--method became cached GET reads."""
+
+    def test_pr_create_with_fields_and_no_method_is_blocked(self):
+        command = IMPLICIT_POST[0]
+        reason = GUARD.gh_api_block(command)
+        self.assertIn('explicit -X/--method', reason)
+        self.assertIn('/usr/bin/gh treats implicit POST writes as cached GET reads', reason)
+
+    def test_every_implicit_post_form_is_blocked(self):
+        for command in IMPLICIT_POST:
+            with self.subTest(command=command):
+                reason = GUARD.gh_api_block(command)
+                self.assertIsNotNone(reason, command)
+                self.assertIn('explicit -X/--method', reason)
+                self.assertTrue(GUARD.uses_github(command))
+
+    def test_explicit_method_forms_and_query_reads_pass(self):
+        for command in EXPLICIT_METHOD:
+            with self.subTest(command=command):
+                self.assertIsNone(GUARD.gh_api_block(command))
+
+    def test_header_and_jq_values_are_not_read_as_field_flags(self):
+        for command in ('gh api repos/o/r/pulls --jq \'.[] | select(.title == "-f")\'',
+                        'gh api repos/o/r/pulls -q \'.[] | select(.body == "--field=x")\'',
+                        'gh api repos/o/r/pulls -H "X-Note: -F draft=true"'):
+            with self.subTest(command=command):
+                self.assertIsNone(GUARD.gh_api_block(command))
+
+    def test_pacer_guard_blocks_implicit_post_for_workers(self):
+        payload = json.dumps({'tool_input': {'command': IMPLICIT_POST[0]}})
+        for worker in ('0', '1'):
+            with self.subTest(worker=worker):
+                result = subprocess.run(
+                    [sys.executable, str(HOOK), '--harness', 'claude'], input=payload,
+                    capture_output=True, text=True,
+                    env={**os.environ, 'PLAN_PICK_WORKER': worker}, timeout=10)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn('explicit -X/--method', result.stderr)
+
+    def test_pacer_guard_allows_the_explicit_post_that_creates_the_pr(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            result = subprocess.run(
+                [sys.executable, str(HOOK), '--harness', 'agy'], cwd=scratch,
+                input=json.dumps({'tool_input': {'command': EXPLICIT_METHOD[0]}}),
+                capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout), {'decision': 'allow'})
 
 
 class GitHubHook(unittest.TestCase):

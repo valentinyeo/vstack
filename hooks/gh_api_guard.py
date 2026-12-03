@@ -24,6 +24,11 @@ WRAPPERS = {
     'systemd-run': {'-p', '--property', '-u', '--unit', '--setenv'},
 }
 HOST = re.compile(r'\bapi\.github\.com\b', re.I)
+# `gh api` flags whose next word is a value, so a header or jq filter is never read as a field flag.
+API_VALUES = {
+    '-H', '--header', '-q', '--jq', '--hostname', '--cache', '--input', '--preview',
+    '-t', '--template',
+}
 
 
 def _without_heredocs(command):
@@ -171,6 +176,30 @@ def _gh_args(args):
     return rest
 
 
+def _api_missing_method(rest):
+    """Block `gh api` field flags with no explicit -X/--method: /usr/bin/gh reads them as GET."""
+    if rest[:1] != ['api']:
+        return None
+    words, skip = [], False
+    for arg in rest[1:]:
+        if skip:
+            skip = False
+        elif arg in API_VALUES:
+            skip = True
+        else:
+            words.append(arg)
+    field = any(arg in ('-f', '-F', '--field', '--raw-field')
+                or arg.startswith(('--field=', '--raw-field='))
+                or (len(arg) > 2 and arg[:2] in ('-f', '-F')) for arg in words)
+    method = any(arg in ('-X', '--method') or arg.startswith('--method=')
+                 or (len(arg) > 2 and arg.startswith('-X')) for arg in words)
+    if field and not method:
+        return RULE + ('gh api with -f/-F/--field/--raw-field requires an explicit -X/--method '
+                       '(e.g. -X POST to create/write, or -X GET for query params); without -X, '
+                       '/usr/bin/gh treats implicit POST writes as cached GET reads.')
+    return None
+
+
 def uses_github(command) -> bool:
     for original, _ in _invocations(command):
         args = _unwrap(original)
@@ -202,6 +231,10 @@ def gh_api_block(command, depth=0) -> str | None:
             return RULE + 'GraphQL PR reads are forbidden. Use cached REST: ' + READS[rest[1]]
         if name == 'gh' and rest[:1] == ['api'] and any(arg in ('graphql', '/graphql') for arg in rest[1:]):
             return RULE + 'raw GraphQL is forbidden. ' + REST
+        if name == 'gh':
+            missing = _api_missing_method(rest)
+            if missing:
+                return missing
         if host and (name in ('curl', 'wget', 'http', 'https', 'xh', 'httpie', 'node') or name.startswith('python')):
             return RULE + 'direct api.github.com HTTP calls are forbidden. ' + REST
     return None
@@ -220,6 +253,13 @@ def self_test():
         'for n in 1 2; do gh api repos/o/r/pulls/$n; done', 'until gh run list; do sleep 10; done',
         'watch -n 10 "gh run list"', "bash -lc 'gh pr view 4086'",
         'echo "$(gh pr list)"', 'echo `gh pr checks 123`', 'x=$(echo "$(gh pr view 93)")',
+        # VSTA-405: implicit POST writes read as cached GET by /usr/bin/gh.
+        'gh api repos/hypertask-ai/hypertask/pulls -f title="Fix" -f head="feat/x" -f base="production"',
+        'gh api repos/o/r/issues --raw-field title=Bug',
+        'gh api repos/o/r/pulls --field=draft=true',
+        'gh api repos/o/r/pulls -F draft=true',
+        'gh api repos/o/r/pulls -ftitle=Fix',
+        'gh api -H "Accept: application/vnd.github+json" repos/o/r/pulls -f title=Fix',
     )
     safe = (
         'gh api repos/valentinyeo/vstack/pulls?state=open', 'gh api repos/valentinyeo/vstack/pulls/469',
@@ -229,6 +269,14 @@ def self_test():
         'gh run list -R valentinyeo/vstack --limit 5', 'gh run view 12345',
         'gh release list', 'gh release view v1.0', 'gh budget', 'gh auth status',
         WAIT, 'gh pr view --help', 'echo gh pr list', 'printf "gh pr view"',
+        'gh api -X POST repos/hypertask-ai/hypertask/pulls -f title="Fix" -f head="feat/x" -f base="production"',
+        'gh api --method POST repos/o/r/pulls -f title=Fix',
+        'gh api --method=PUT repos/o/r/pulls/12/merge -f merge_method=squash',
+        'gh api -XPOST repos/o/r/pulls -f title=Fix',
+        'gh api -X GET repos/o/r/pulls -f state=open',
+        'gh api repos/o/r/pulls?state=open',
+        'gh api repos/o/r/pulls --jq \'.[] | select(.title == "-f")\'',
+        'gh api -X GET repos/o/r/pulls --jq \'.[] | select(.title == "-f")\'',
         'grep -rn "gh pr view" scripts', 'rg "gh pr list"', 'git commit -m "block gh pr view"',
         "cat <<'EOF'\ngh pr list\nEOF", "echo '$(gh pr list)'", 'while true; do gh budget; done',
     )
