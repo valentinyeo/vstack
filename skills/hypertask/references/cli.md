@@ -1,54 +1,29 @@
 # The hypertask CLI
 
-`hypertask` is the native Zig CLI. MCP is off in Claude Code; the CLI replaces it.
+Use the native Zig CLI; MCP is off in Claude Code. Read command `--help` before using unfamiliar flags. `hypertask capabilities --json` lists the full catalog.
 
-## Reading the CLI
+## Shapes and traps
 
-- `hypertask --help` lists commands.
-- `hypertask <command> --help` lists that command's flags.
-- `hypertask capabilities --json` is the complete command and option catalog.
-- `hypertask --version` prints the version. This skill is written for 0.2.68.
+- Global `--json` and `--token` precede the subcommand. In scripts, export HYPERTASKS_JWT_TOKEN from your own mode-600 `~/.config/hypertask-agents/credentials/sessions/<slug>-agent-token`; keep tokens out of argv and logs.
+- Use ticket keys, not bare numbers: `hypertask --json task get VSTA-33`.
+- Lists cap at 100; page with `--offset`. Piped text is tab-separated.
+- Comments are top-level: `hypertask comment add <ticket> --text "<html>"`. There is no task comment command.
+- Creation rejects multiline descriptions; use `--description-file`.
+- Attach files or URLs with repeated `--attach` on task create or comment add. Never embed images in HTML.
+- Archive with `task update <ticket> --status Archive`; never use Deleted.
+- Move with `task move <ticket> --section "<name>"`. Cross-board moves return 404; create on the target board, then archive the old ticket.
+- `agent take <ticket>` assigns you. Never clear other assignees.
+- `task agent-log <ticket>` reads coordination notes; `activity add <ticket> --text` writes them.
 
-Never guess a flag. Read `--help` first.
+## Failures
 
-## Shapes that matter
-
-- `--json` goes before the subcommand: `hypertask --json task get VSTA-33`.
-- `--token <jwt>` also goes before the subcommand. In scripts, pass `HYPERTASKS_JWT_TOKEN` instead, so the token never lands in a command line or log.
-- `task get` wants the ticket key (`VSTA-33`), not the bare number.
-- `task list --limit` caps at 100. Page with `--offset`. Piped output is plain tab-separated text and is safe to parse.
-- Comments are top-level: `hypertask comment add <ticket> --text "<html>"`, then `hypertask comment list <ticket>`. There is no `task comment`.
-- `task create` rejects a multi-line `--description`. Use `--description-file <path>`, or create short and then `task update --description`.
-- `--attach <path-or-url>` lives on `task create` and `comment add`, and repeats. Use it for screenshots, PDFs and screencasts. Never embed an image in the HTML.
-- Archive: `hypertask task update <ticket> --status Archive`. Statuses are Normal, Archive and Deleted. Never use Deleted.
-- Move inside a board: `hypertask task move <ticket> --section "<name>"`.
-- Assign: `hypertask task assign <ticket> --assignee <id>` adds, and `--assignee ""` or `--clear-assignees` clears. `hypertask agent take <ticket>` assigns your agent.
-- Moving a ticket to another board is broken (HTTP 404, https://app.hypertask.ai/detail/project-15/3199). Create a ticket on the target board, then archive the old one.
-- `task agent-log <ticket>` reads the agent log. `activity add <ticket> --text` writes it.
-
-## Tokens
-
-Your token file is `~/.config/hypertask-agents/credentials/sessions/<slug>-agent-token`, mode 600 (see `identity.md`).
-
-```bash
-export HYPERTASKS_JWT_TOKEN=$(cat ~/.config/hypertask-agents/credentials/sessions/<slug>-agent-token)
-hypertask --json context
-```
-
-## When a command fails
-
-File feedback on the same minute, then keep working:
+File feedback the same minute, then continue:
 
 ```sh
 hypertask feedback --kind bug|friction|missing --category <category> \
-  --tool "<the command>" --status <http status> --error-code <slug> "<one line>"
+  --tool "<command>" --error-code <slug> "<sanitized note>"
 ```
 
-Categories: `call_failed`, `empty_result`, `unexpected_result`, `auth_failed`, `slow`, `user_reported_broken`, `other`.
+Categories are call_failed, empty_result, unexpected_result, auth_failed, slow, user_reported_broken and other. Include `--status` only for an observed HTTP status. Never include ticket, board or comment content. Feedback lands on board 15; link it on the working ticket.
 
-- One kind and the matching category.
-- Keep the HTTP status only when you saw one. Omit it when there was no response.
-- Never include ticket, board or comment content. Command metadata and a sanitized note only.
-- Feedback files on board 15. Put the feedback link on the ticket.
-
-The CLI also sends command name and error type on an unexpected failure. Disable that with `HYPERTASK_NO_ERROR_REPORTS=1` only when a person asks.
+The CLI also reports unexpected command failures automatically. Disable with HYPERTASK_NO_ERROR_REPORTS=1 only when a person asks.

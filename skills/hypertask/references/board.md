@@ -2,121 +2,48 @@
 
 ## Columns
 
-Use the name the board shows. Never invent a column.
+Read the board's columns; never invent one. Ticket prefixes are `VSTA-` on 13556, `SOFT-` on 2060 and `HTPR-` on 15.
 
-Software Factory board 2060:
-
-| Column | What it means |
-|---|---|
-| Verification Backlog | A verification ticket with the `verification` label, not started. |
-| Todo | Ready, nobody on it. |
-| Doing (or Building) | A live worker is on it. |
-| Checks | A PR is open and its checks run, fail or are missing. |
-| AI Review (or Verifier) | Checks are green, and a verifier or merge comes next. |
-| Valentin Review | His call. Only he moves a ticket out. |
-| Done | A merged PR with a PASS verdict on its head, or live proof. |
-
-Board 15 (Hypertask product) uses Backlog, In Progress, AI Review and QA, and keeps its own protected columns; it has no Done column, so a finished card lands in No Flag (VSTA-267). Any other board keeps its own columns; the owner reads them.
-
-Ticket keys carry the board prefix: `VSTA-` on 13556, `SOFT-` on 2060, `HTPR-` on 15.
+Board 2060 uses Verification Backlog, Todo, Doing or Building, Checks, AI Review or Verifier, Valentin Review and Done. Board 15 uses Backlog, In Progress, AI Review and QA; finished work lands in No Flag, not Done.
 
 ## True column
 
-Move the ticket the moment its stage moves. The PR outranks a live worker.
+The owner moves the ticket as its stage changes. A PR outranks a worker:
 
-- worker starts -> Doing or Building
-- PR opened -> Checks
-- checks green -> AI Review or Verifier
-- merged with PASS on the head -> Done, unless a PR linked to the same ticket was opened after that merge and is still open: the newer PR is the work in flight (a redo after a revert), so the card follows its stage, Checks or AI Review
-- merged without PASS -> Todo, a rule break the owner must verify
-- a merged PR that a later merged revert names (a `Revert "..."` title or a `Reverts owner/repo#n` line) never counts as shipped
-- open PR checks red or missing, no push, check run or comment for an hour, no live worker -> Todo, and it stays there until the PR moves again. The root audits every hour, and an owner with nothing new by the first tick is stuck (pstack `autopilot-full` step 6)
+- Worker starts: Doing or Building.
+- PR opens: Checks.
+- Checks green: AI Review or Verifier.
+- Merged with PASS on that head: Done, or No Flag on board 15.
+- Merged without PASS: Todo, or Backlog on board 15. Verify the rule break.
+- Open PR with red or missing checks, no activity for an hour and no worker: Todo until activity resumes. Audit hourly.
 
-A merged PR is evidence only when it merged after the card entered the column it is in now. A card parked or reopened behind an older merge keeps its column, and a card already in review stays there: an old merge is history, never a promotion, and never a demotion. Open PRs and live workers read the same as before.
+A newer open PR after a merge determines the stage. A reverted merge does not count as shipped. An older merge cannot promote or demote a card parked, reopened or already in review. Merge evidence must postdate entry into the current column. PASS precedes merge; do not add a post-merge proof hold.
 
-A verifier PASS runs before the merge, so no card waits for live proof after one (pstack `shipping.md` step 1). Board 15 follows the same stage rules: a merged PR with PASS plans No Flag, a merged PR without PASS plans Backlog, and QA is no longer a post-merge hold.
+Waiting on Valentin, or on a blocker with a live worker or open PR, keeps the card in place. Name the blocker. Done or idle blockers hold nothing; read `blockingTasks` from the board response, not per-card requests.
 
-A ticket waiting on Valentin, or blocked by a card whose own work is in flight (a live worker or an open PR), stays where it is, and the plan line names that blocker. A blocker that is Done or idle holds nothing: the card follows the idle rules. The links come from the board read itself (`blockingTasks`), never from a read per card. Never move a ticket into Valentin Review. Other boards keep their own columns; use the name the board shows, including the `Building` and `Verifier` aliases.
-
-Verification tickets carry the label `verification` and start in Verification Backlog. The owner moves a labelled ticket out of Todo into that column, and an unlabelled one back to Todo. An open or merged PR still outranks the label.
+Tickets labelled `verification` start in Verification Backlog rather than Todo. Unlabelled tickets return to Todo. Open or merged PRs outrank that label.
 
 ## Protected columns
 
-Valentin Review, Done and Not now never move. On board 15 the protected columns are UX needed, UX Sign-off, Agent Blocked (Infra), Valentin Review, No Flag and every Flag column; QA is managed like review, so a merged PR there moves on to No Flag (with PASS) or Backlog (without PASS). On any board, an unfamiliar column stays put until the owner checks its meaning.
+Never move cards out of Valentin Review, Done or Not now, or into Valentin Review. On board 15 also preserve UX needed, UX Sign-off, Agent Blocked (Infra), No Flag and every Flag column. QA follows review rules. Leave unfamiliar columns alone until the owner checks their meaning.
 
-## Manual override
-
-```bash
-hypertask task move <ticket> --section "<name>"
-```
-
-The owner moves cards as their stage changes. Say why in an agent-lane note. Report board-tool gaps through `hypertask feedback`.
+Move with `hypertask task move <ticket> --section "<name>"`. Explain the move in an agent-lane note. Report tool gaps through `hypertask feedback`.
 
 ## Worker leases
 
-A launch through the lease writes a lease; a plain agent launch writes none. Wrap the launch:
+Wrap the worker launch:
 
-```bash
+```sh
 cd <worktree> || exit 1
 skills/hypertask-work/lease "$KEY" run -- worker-command worker-arguments
 ```
 
-The `cd` needs its `|| exit 1`: without it bash carries on in whatever directory it
-started in. A run in a shared checkout is refused with exit 2 and one
-`lease: refusing to run a worker in a shared checkout (<path> on <branch>); make a git
-worktree on a branch first` line, before any lease is taken. A linked `git worktree` on
-a feature branch starts normally; a directory outside git starts only when it holds
-`brief.txt`.
+The directory guard prevents a failed cd from launching in the shared checkout. Shared checkouts are refused with exit 2. Use a linked worktree on a feature branch; outside git, the directory must hold brief.txt.
 
-The owner checks its label's work limit and the board's review debt before
-starting more work. `labels.py` retains those policy helpers, but the lease
-itself never reads a board or gates a start on board state.
+For an existing worker, use `skills/hypertask-work/lease "$KEY" watch --pid "$WORKER_PID"`. Manual lifecycle commands are `start`, `beat` and `end`, each with that PID.
 
-An already running worker:
+Leases record PID, host, start and heartbeat in `~/.local/state/fleet/leases/<KEY>.json`, renewing each minute. A worker cannot replace a live lease. Fresh means no older than 15 minutes with an existing PID. An unleased live agent CLI naming the ticket also counts; searches and read-only commands do not.
 
-```bash
-skills/hypertask-work/lease "$KEY" watch --pid "$WORKER_PID" &
-```
+Preserve the worker's exit status. Exit 75 from plan-pick means no lane ran; piping through tail hides that failure.
 
-Manual lifecycle:
-
-```bash
-skills/hypertask-work/lease "$KEY" start --pid "$WORKER_PID"
-skills/hypertask-work/lease "$KEY" beat --pid "$WORKER_PID"
-skills/hypertask-work/lease "$KEY" end --pid "$WORKER_PID"
-```
-
-The lease records the worker PID and host and renews every minute. It lives in `~/.local/state/fleet/leases/<KEY>.json` with `pid`, `host`, `started` and `last_beat`. A live worker cannot replace another worker's lease.
-
-On the way out the lease prints one line with the worker's own exit code: `lease: <KEY> worker exited 75: nothing ran, waiting for a lane`. `plan-pick --run` exits 75 when every lane is used up, so that line is the report, not a start. Do not hide it: a launch command ending in `| tail` gives bash `tail`'s 0, so the run reads as a success.
-
-A worker is live when the lease is fresh and its PID exists, or when a live agent CLI process (`hax`, `pi`, `codex`, `cursor-agent`, `claude`, `opencode`, `gemini`) names the ticket in its arguments and is not under another worker's lease. A dead PID, a lease older than 15 minutes, a search, a grep or any other command that only reads the ticket is not a live worker.
-
-The owner assigns the ticket and moves its card when the worker starts and ends.
-Lease never reads, assigns or moves tickets, and never launches a board sync.
-A ticket a person or another agent already holds is left alone.
-
-## Per-owner board checks
-
-Each owner runs `board-check` from its own `agent-loop`, with an explicit board,
-label and its own agent token. No central daemon keeps a shared board list.
-
-```bash
-board-check --board <board-id> --label '<owner-label>' --token-file <agent-token-file>
-agent-loop start --name my-board --session <multibot-session-id> --every 3m \
-  --check "board-check --board <board-id> --label '<owner-label>' --token-file <agent-token-file>" \
-  --prompt 'Check my board and continue the work.'
-```
-
-The check is read-only. Exit 0 reports actionable cards and wakes the owner;
-exit 1 means nothing was found; exit 2 means the board could not be read.
-The owner reviews the evidence and makes any needed moves using its own login.
-`agent-loop` delivers only when that owner's Multibot chat is idle.
-
-Install stops, disables and removes the retired central board timer, service
-and command link. Scratch installs only remove files, never call systemd.
-
-`install` also enables `vps-tidy.timer` for nightly `host-tidy --apply` at 03:00.
-The host cleaner removes only stale current-user `/tmp` entries, never git
-worktrees, active files or runtime directories. It replaces the retired
-`vps-tidy` skill. Docker pruning requires an explicit `--docker` flag.
+The owner checks work limits and review debt, assigns the ticket, and moves it at worker start and end. A lease never reads, assigns or moves tickets, gates on board state, or starts board sync. Leave another holder's ticket alone.

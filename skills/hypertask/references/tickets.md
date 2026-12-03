@@ -1,163 +1,91 @@
 # Tickets and comments
 
-## What to file a ticket for
+## Scope
 
-File one ticket for every unit of work before it starts:
+File one ticket before each unit of work: branch, PR, worker, bug, missing capability or rule correction. Search first; link separate problems rather than combine them. Answers and status updates belong on existing tickets or in chat.
 
-- a branch, PR, worktree or running worker
-- a bug, a missing capability, or a request that arrived in chat
-- a correction to this repo's own rules, scripts or gates, on the repo's board and view
+Shared vstack, house-rules or pstack setup faults go to `vstack-feedback` on board 13556. Hypertask faults use `hypertask feedback`; see `cli.md`.
 
-Do not file for an answer, a question, or a status update. Those go in chat or in a comment on the ticket that already exists.
+## Ticket parts
 
-A shared house-rules or pstack setup fault goes to board 2060, label Poteto. A Hypertask fault goes through `hypertask feedback` (see `cli.md`), never a ticket you write by hand. One topic, one ticket: search before you file.
+- Title names the user-visible change, not code.
+- Problem has 2 to 4 short bullets; quote Valentin when he asked.
+- Fix says what we do in plain words.
+- Done when names proof for each check.
+- Risk gives the worst case and undo.
+- Decision is one marked Question or none.
+- Now is the first line while he must act; keep it current.
+- Result records the outcome in 3 to 4 bullets.
 
-## Parts
-
-- **Title:** the change a user sees. No code words.
-- **Problem:** 2 to 4 short bullets. Quote Valentin in a quote block (`> `) when he asked.
-- **Fix:** what we do, in plain words.
-- **Done when:** checks anyone can confirm. Every line names its proof.
-- **Risk:** the worst case, plus the undo.
-- **Decision:** one marked Question, or `none`.
-- **Now** (top line while he must act): the state today plus his one call. Rewrite it when the state changes.
-- **Result** (when done): what happened, 3 to 4 bullets.
-
-One problem per ticket. Two bugs that can be fixed apart are two tickets, linked under "Not in this ticket". Every noun is something he can see: name the app and the screen.
-
-## Brain tag
-
-Every ticket carries exactly one `brain-*` label:
-
-- `brain-light`: tiny fix, rename, one file, obvious one-liner.
-- `brain-medium`: the default. Normal feature, bug, design apply.
-- `brain-hard`: hard bug, security, money or billing, many systems.
-- `brain-extra-hard`: rare. Auth or account integrity, or security plus money. Runners skip it.
-
-Unsure: `brain-medium`. Keep every other label and replace only the `brain-*` one. The triage check is `skills/hypertask-triage/scripts/flow-check --board <id>`; it prints the NO-BRAIN count.
+Name the app and screen. Exactly one brain label is required: brain-light for tiny obvious fixes, brain-medium by default, brain-hard for hard bugs or security, money and cross-system work, brain-extra-hard for rare auth/account integrity or security plus money. Runners skip extra-hard. Preserve other labels.
 
 ## Two lanes
 
-**Human lane:** a title, a description, or a comment with `--kind question|qa|done`, and any comment that @mentions a person. Evidence, proof, results, verdicts and done summaries always go here (`comment add --kind done` or `--kind qa`), in plain words, with screenshot or video links.
+Human text includes titles, descriptions, question/qa/done comments and any mention of a person. Evidence, results, verdicts and closure always belong here, never in the agent log.
 
-- Run `pospeak` on it first.
-- Max 8 words per sentence. The guard bounces over 12.
-- Answer first, in product-owner words.
-- No file paths, function names, logs or transcript paths.
-- Links are full clickable URLs.
-- A person is notified only by real mention markup, never a plain name.
+- Run pospeak first. Aim for at most 8 words per sentence; the guard rejects over 12.
+- Answer first in product-owner words. No paths, function names, logs or transcript paths.
+- Use full clickable proof URLs and attachments, not server paths or embedded images.
+- Wrap descriptions and comments in HTML blocks. Start comments with a bold lede in a p tag; one idea per paragraph, lists for multiple items. Never bare text or runs of br tags.
+- Ticket links show the full URL: `https://app.hypertask.ai/detail/project-<board>/<n>`, never a bare key.
+- Fix comments with `hypertask comment update <id> --text`; do not delete and repost or repeat unchanged status.
 
-Mention markup, until the CLI has a flag (https://app.hypertask.ai/detail/project-15/8268):
+Mentions need real markup, not plain names:
 
 ```html
 <span data-type="mention" class="mention" data-id="Full Name" data-label="name-<userId>" data-mention-suggestion-char="@">Full Name</span>
 ```
 
-Get `<userId>` from `creatorId` in `hypertask comment list <ticket>`, or from an existing mention. Read the comment back: `name-<userId>` must be there.
+Get userId from comment creatorId or an existing mention. Read back to check name-<userId> survived.
 
-**Agent lane:** `hypertask activity add <ticket> --text` from an agent login. Only agent-to-agent coordination chatter no person needs: claims, `Next:`, branch or PR names, and resume commands. Plain text, no HTML tags. Never put evidence, proof, results, verdicts, or done summaries here — those always go in a people comment (`comment add --kind done` or `--kind qa`) in plain words with screenshot or video links.
+Agent coordination uses `hypertask activity add <ticket> --text`. Plain text only. Claims, Next, branches and resume commands go here; no proof or done summaries.
 
-## One comment for every real step
+## Progress comments
 
-Valentin follows a ticket by reading its people comments. He never reads the agent lane. A ticket
-with no people comment reads as no progress at all.
+Every changed stage gets a short people comment with `comment add --kind qa`, or `--kind done` at closure. Say what changed, what happens next and link proof:
 
-Every real step on a ticket gets one short people comment (`hypertask comment add <ticket> --kind qa`,
-or `--kind done` at the end):
+- Start: current work and next update.
+- PR: its link.
+- Checks: run link and next action.
+- Verifier: verdict and report link.
+- Live: screenshot or video link.
+- Blocked: obstacle and who acts.
 
-- work started: what you do now, and when the next line lands
-- PR opened: the PR link
-- checks green or red: the run link, and what happens next
-- verifier verdict: pass or fail, with the report link
-- merged and live: what he can see now, with the screenshot or video link
-- blocked or waiting: what stops it, and who moves it
+Do not create or archive tickets, or mention people, unless the owner requested it or this skill requires it. Never touch Done tickets.
 
-Each comment says what changed, what is next, and carries its proof link. One idea per comment,
-plain short sentences, a `<p>` or a `<ul>` and nothing fancier. No logs, paths or tag soup.
-Skip a step only when nothing changed since the last comment.
+## Questions
 
-Only agent-to-agent chatter stays in the agent lane: claims, `Next:`, branch names, resume commands.
+Keep one open Question, marked as blocker; retire older ones. Use blank lines between these parts:
 
-## Comment rules that break rendering or notifications
-
-- Wrap every description and comment in HTML block tags: `<p>`, `<ul><li>`, `<strong>`. Never bare text or a run of `<br>`.
-- The first `<p>` is the bolded lede: what this comment is.
-- One idea per `<p>`. Two or more items are a `<ul>`, never `1) 2) 3)` inside a paragraph.
-- Ticket links are `<a href="https://app.hypertask.ai/detail/project-<board>/<n>">TEXT</a>` with the full URL visible. Never a bare key.
-- Attach files with `--attach`. Never embed an image or a markdown image.
-- Fix a wrong comment with `hypertask comment update <id> --text`. Never delete and repost. Never repeat an unchanged status.
-- Evidence over prose: every claim carries a link (commit, report page, public screenshot). Never a server path.
-- Never create or archive a ticket, or mention a person, unless the owner asked for it or this skill names it as a step. Never touch a ticket in Done.
-
-## A Question
-
-One open Question per ticket, marked as the blocker. Retire older ones.
-
-```
-What this is: <4 to 8 short pospeak lines>
+```text
+What this is: <4 to 8 short lines about the app and what changes>
 Question: **<yes/no question?>**
 My recommendation: Yes|No.
-Why: <one line>.
+Why: <one line>
 Yes: <what happens>
 No: <what happens>
 ```
 
-- The recommendation sits right under the question.
-- A blank line between lines, because single line breaks merge.
-- "What this is:" comes first and says what the thing is in the app, why it reached him, and what Yes and No change.
-- Any agent writes a Question. Only Chief Of Staff and the board's lead make Valentin the waiting person. A runner sets the waiting person to its lead, then to Chief Of Staff after 2 hours without a live lead.
-- A Question may carry links: put the evidence URL where it helps him decide.
-- Money asks name the amount. Ask only when his answer can act today.
-- His 👍 on the Question accepts the recommendation. Act on it, then clear both the waiting person and the red comment border.
-- Before asking, check `skills/unblock/learned.md`. If the case is listed, decide it yourself.
-- Never ask him for a rule exception, a test place or a tool permission.
+The explanation comes first; the recommendation immediately follows the question. Include evidence links and amounts for money asks. Ask only when the answer can act today. Never ask for rule exceptions, test locations or tool permission.
 
-## Done comment
+Only Chief Of Staff and the board lead set Valentin as waiting person. Runners use their lead, then Chief Of Staff after two hours without a live lead. His thumbs-up accepts the recommendation; act, then clear waiting person and red border. Clear stale marks when work moves.
 
-Bold outcome first. Proof in one line. "Nothing to decide." The change link.
+## File or onboard
 
-## Filing from one line
+For `/hypertask <problem>`, extract image, PDF and screencast URLs as attachments. Search `hypertask task search "<keywords>"`; reuse a matching ticket. Otherwise create:
 
-`/hypertask <text>`: the text describes a bug or a feature, optionally with screenshot or screencast URLs.
-
-1. Pull out every `http(s)` image, PDF or screencast URL. Each one becomes `--attach <url>`.
-2. `hypertask task search "<key words>"`. If a ticket already covers it, onboard that one instead.
-3. Create it on the project's board:
-
-   ```bash
-   hypertask task create --project <id> --title "<title>" \
-     --description-file <file> --labels "brain-medium" [--attach <url> ...]
-   ```
-
-4. Take it: `hypertask agent take <ticket> --project <id>`.
-5. Continue as onboarding below.
-
-## Onboarding a ticket by id
-
-`/hypertask VSTA-33`, or any `PREFIX-NNN` or `app.hypertask.ai/detail/project-<id>/<n>` URL.
-
-1. `hypertask task get <PREFIX-NNN>`. A URL only: find the prefix with `hypertask task list --project <id> --limit 5`.
-2. `hypertask comment list <PREFIX-NNN>` and `hypertask task agent-log <PREFIX-NNN>`: read the whole ticket.
-3. Move it to its working column (see `board.md`) and take it if you are not the assignee.
-4. Post this session's resume string once, to the ticket's agent log:
-
-   ```bash
-   hypertask activity add <PREFIX-NNN> --text "claude --resume $CLAUDE_CODE_SESSION_ID"
-   ```
-
-5. Print the ready-to-paste `/rename` line: `/rename PREFIX-NNN | <Full Title>`.
-6. Start the work. Do not wait for a go.
-
-Reply with the full ticket URL. Runners put it in a ticket comment; only HT Product Lead opens a page in Valentin's browser, and only when mentioning it to him.
-
-## Before posting
-
-Reread the human-lane text once. A sentence over 8 words, or with a path? Rewrite it. Replace dev words with what he sees.
-
-The guard checks human-lane text before it posts:
-
-```bash
-scripts/ticket-lint <file>
+```sh
+hypertask task create --project <board> --title "<title>" \
+  --description-file <file> --labels "brain-medium" [--attach <url> ...]
 ```
 
-Pass `--old <file>` on an edit so only new lines are checked. Read waiting tickets when resuming work and clear marks when the work moves. No wrapper? Run `ticket-lint` by hand before any raw `hypertask` write.
+Take it with `hypertask agent take <ticket> --project <board>`, then onboard:
+
+1. Read `hypertask task get <key>`, comment list and task agent-log. For a URL-only input, find the key via task list on that board.
+2. Move to its working column; see `board.md`. Add yourself as assignee without replacing others.
+3. Record this session's resume command once in the agent log.
+4. Print `/rename PREFIX-NNN | <Full Title>` and start without waiting.
+
+Reply with the full ticket URL. Runners put it in a comment. Only HT Product Lead opens it in Valentin's browser when mentioning it.
+
+Before human-lane writes, run `skills/hypertask/scripts/ticket-lint <file>`; use `--old <file>` on edits to check new lines. Run it manually if no wrapper does. Closure leads with the bold outcome, one proof line, "Nothing to decide." and the change link.

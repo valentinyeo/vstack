@@ -23,7 +23,7 @@ drives; none of them mutate the real HOME, the server or a board.
    Each prints its own ok line. A traceback names the hook a chat runs first.
 4. Skills: `python3 scripts/skill-validate.py` prints `PASS`. A finding names the
    skill and the line a chat would fail to load.
-5. Readiness: `python3 skills/ship-ready/ship-ready-check --repo . --home "$(mktemp -d)"`
+5. Readiness: `python3 skills/ship-ready/ship-ready-check --repo .`
    prints five `OK` rows, or names the rows a chat is missing before it can ship.
    The same repo with `--quiet-ok` prints nothing.
 6. Board tooling loads, read only: `python3 scripts/board-check --help` prints its

@@ -1,57 +1,22 @@
 # Views and labels
 
-## Your own view
+Own a view and filter label named exactly like your Multibot chat. Use the repo name only when it has one chat. Agent name and session title use the same string; see `identity.md`.
 
-Own a view named exactly like your Multibot chat, or like the repo when the repo has one chat. Its filter is one label with the same name.
-
-- One name everywhere: the view title, the label, your agent name and your session title are the same string (see `identity.md`).
-- Create it when it is missing:
-
-  ```bash
-  hypertask view create --project <board id> --title "<your name>" --label "<your name>"
-  ```
-
-- List views: `hypertask view list --project <board id>`.
-- Work from your view, not from the whole board.
-
-## The board line
-
-Each repo's project notes carry one line:
-
-```
-Hypertask board: <board id>
+```sh
+hypertask view list --project <board>
+hypertask view create --project <board> --title "<your name>" --label "<your name>"
 ```
 
-A repo with one chat may add the label as an override:
+Create only if missing. Work from your view, not the whole board.
 
-```
-Hypertask board: <board id>, label: <label>
-```
+## Board line
 
-- The board is per repo.
-- The label is per chat: when the line has no `label`, the owner takes it from the chat's resolved Multibot name.
-- A chat with no resolved name must resolve its own loop target; never borrow another chat's name.
-- A label on the line wins over the chat name. Use it only for a one-chat repo.
+Project notes carry `Hypertask board: <board id>`. The board is per repo; without a label override, the owner resolves its label from its own Multibot name. Never borrow another chat's name or loop target.
 
-## Label every ticket you touch
+A one-chat repo may use `Hypertask board: <board id>, label: <label>`. That label wins over the resolved name; do not use a shared repo line to redirect other chats.
 
-A ticket you file or work carries your label, so your view shows it.
+## Ticket labels
 
-- `task create --labels "<your name>,brain-medium"`
-- `hypertask task update <ticket> --labels ...` only adds or replaces the labels you name; keep the others.
-- A ticket of yours found on another view gets your label.
-- A label can classify work and name a chat at the same time: a chat named Triage owns its Triage cards.
-- A ticket another chat owns moves to that chat's label. Tell that chat.
+Every ticket you file or work carries your label. Create with `--labels "<your name>,brain-medium"`; keep unrelated labels on updates. Add your label to your tickets found in other views. If another chat owns the work, use its label and tell it.
 
-Never invent a label for a person, and never use Valentin's name as a label.
-
-## Owner wakeups
-
-Each owner arms its own `agent-loop` with a read-only `board-check` command,
-passing its board, label and agent token. See [board.md](board.md#per-owner-board-checks).
-The check reports work; the owner decides what to do and moves its own cards.
-There is no host-wide board sync or wake registry. A loop only wakes its own
-idle Multibot session and stops when the owner's exit condition is met.
-
-Host cleanup is independent of views: `vps-tidy.timer` runs `host-tidy --apply`
-at 03:00 daily. No chat needs to load the deleted cleanup skill or run a daemon.
+Never invent a label for a person or use Valentin's name. Owner wakeups use read-only checks; the owner decides and moves cards. Views do not run host cleanup or board sync.

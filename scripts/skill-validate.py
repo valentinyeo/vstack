@@ -5,6 +5,8 @@ Checks only what pstack skills/poteto-mode/playbooks/authoring-a-skill.md asks f
 1. Frontmatter has nonempty name and description.
 2. Referenced files exist.
 3. Cross-skill links resolve.
+4. Backticked repo paths under a skill, and links and repo paths in a skill's
+   references/*.md, exist on disk.
 """
 from __future__ import annotations
 
@@ -15,6 +17,8 @@ import sys
 from urllib.parse import unquote, urlsplit
 
 BUILTIN_COMMANDS = frozenset({"/clear", "/rename", "/compact", "/loop"})
+REPO_PATH_PREFIXES = ("skills/", "hooks/", "scripts/", "tools/", "config/", "docs/", "playbooks/")
+PLACEHOLDER_CHARS = frozenset("<>{}*$…")
 PSTACK_COMMANDS = frozenset({"/create-verification-skill", "/poteto-mode"})
 PSTACK_HOME = Path.home() / ".claude/plugins/cache/cursor-plugins/pstack"
 
@@ -100,6 +104,36 @@ def extract_references(body: str, offset: int) -> list[tuple[int, str]]:
     return refs
 
 
+def extract_repo_paths(body: str, offset: int) -> list[tuple[int, str]]:
+    """Yield (line_number, path) for inline code spans naming a repo path outside fences."""
+    paths: list[tuple[int, str]] = []
+    fence: str | None = None
+    for number, line in enumerate(body.splitlines(), offset + 1):
+        marker = re.match(r"^\s*(`{3,}|~{3,})", line)
+        if marker:
+            token = marker.group(1)[0]
+            fence = None if fence == token else token
+            continue
+        if fence is not None:
+            continue
+        for span in re.findall(r"`([^`\n]+)`", line):
+            parts = span.split()
+            path = parts[0].strip("\"'") if parts else ""
+            if not path.startswith(REPO_PATH_PREFIXES):
+                continue
+            if any(ch in path for ch in PLACEHOLDER_CHARS) or "..." in path:
+                continue
+            paths.append((number, path))
+    return paths
+
+
+def validate_repo_paths(label: str, body: str, offset: int, root: Path) -> list[str]:
+    """A backticked repo path a chat is told to open or run must exist."""
+    return [f"{label}:{line_no}: missing repo path {path}"
+            for line_no, path in extract_repo_paths(body, offset)
+            if not (root / path).exists()]
+
+
 def reference_exists(target: str, skill_file: Path, root: Path, pstack_skills: Path | None) -> bool:
     if target.startswith(("http://", "https://", "mailto:", "#")):
         return True
@@ -147,6 +181,18 @@ def validate_file(skill_file: Path, root: Path, pstack_skills: Path | None) -> l
     for line_no, target in extract_references(body, offset):
         if not reference_exists(target, skill_file, root, pstack_skills):
             problems.append(f"{label}:{line_no}: unresolved reference {target}")
+    problems.extend(validate_repo_paths(label, body, offset, root))
+    return problems
+
+
+def validate_reference_file(path: Path, root: Path, pstack_skills: Path | None) -> list[str]:
+    """A references/*.md file carries no frontmatter, but its links must still resolve."""
+    text = path.read_text(encoding="utf-8", errors="replace")
+    label = path.relative_to(root).as_posix()
+    problems = [f"{label}:{line_no}: unresolved reference {target}"
+                for line_no, target in extract_references(text, 0)
+                if not reference_exists(target, path, root, pstack_skills)]
+    problems.extend(validate_repo_paths(label, text, 0, root))
     return problems
 
 
@@ -159,6 +205,17 @@ def discover_skills(root: Path) -> list[Path]:
     return found
 
 
+def discover_references(root: Path) -> list[Path]:
+    found: list[Path] = []
+    for folder in ("skills", ".claude/skills"):
+        base = root / folder
+        if base.is_dir():
+            for references in sorted(base.rglob("references")):
+                if references.is_dir():
+                    found.extend(sorted(references.glob("*.md")))
+    return found
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("files", nargs="*", help="SKILL.md paths; default: skills/ and .claude/skills/")
@@ -168,9 +225,12 @@ def main(argv: list[str] | None = None) -> int:
     root = args.root.resolve()
     pstack_skills = args.pstack.resolve() if args.pstack else newest_pstack_skills()
     files = [root / f for f in args.files] if args.files else discover_skills(root)
+    references = [] if args.files else discover_references(root)
     errors: list[str] = []
     for skill_file in files:
         errors.extend(validate_file(skill_file, root, pstack_skills))
+    for reference in references:
+        errors.extend(validate_reference_file(reference, root, pstack_skills))
     for err in errors:
         print(err)
     print(f"skill-validate: {'FAIL' if errors else 'PASS'} ({len(files)} skills, {len(errors)} findings)")
