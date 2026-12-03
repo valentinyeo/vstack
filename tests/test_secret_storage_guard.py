@@ -1,0 +1,179 @@
+"""API keys and tokens belong in 1Password CLI, enforced by the hook and not by prose (VSTA-419).
+
+Valentin, 2026-12-03: "agents must save tokens in 1password cli right?" A bullet in the skill did
+not stop a chat from writing `CLOUDFLARE_API_TOKEN=...` into `.env`, so pacer-guard now blocks a
+literal secret written to a plaintext secret file from an owner chat and from a
+`PLAN_PICK_WORKER=1` worker alike. The `op` CLI, `yeo-key`, `ci-key-set`, `.env.example`
+placeholders, `op://` references, test fixtures and the Hypertask agent credentials stay allowed.
+"""
+import json
+import os
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'hooks'))
+from secret_storage_guard import (SECRET_STORAGE_MESSAGE, has_literal_secret,  # noqa: E402
+                                  is_secret_target, secret_storage_block)
+
+# Fake values under test. They are not real keys, so the key scanners ignore them.
+CFAT = 'cfat_1234567890abcdef'  # gitleaks:allow trufflehog:ignore
+LIVE = 'live_1234567890abcdef'  # gitleaks:allow trufflehog:ignore
+HEX = 'abcd1234efgh5678ijkl'  # gitleaks:allow trufflehog:ignore
+GH = 'ghp_1234567890abcdef1234'  # gitleaks:allow trufflehog:ignore
+PROJ = 'sk-proj-realkey1234567890'  # gitleaks:allow trufflehog:ignore
+JWT = 'eyJhbGciOiJIUzI1NiJ9'  # gitleaks:allow trufflehog:ignore
+
+PACER = ROOT / 'hooks/pacer-guard.py'
+SKILL = ROOT / 'skills/valentin-mode/SKILL.md'
+RULES = ROOT / 'CLAUDE.md'
+BLOCKED_WRITES = (
+    ('/tmp/app/.env', f'CLOUDFLARE_API_TOKEN={CFAT}'),
+    ('/tmp/app/.dev.vars', f'CLOUDFLARE_API_TOKEN={CFAT}'),
+)
+BLOCKED_EDITS = ('/tmp/app/.env.local', f'OPENAI_API_KEY={PROJ}')
+BLOCKED_COMMANDS = (
+    f'echo "API_TOKEN={LIVE}" > .env',
+    f"cat > .dev.vars <<'EOF'\nGITHUB_TOKEN={GH}\nEOF",
+    "printf 'SECRET_KEY=real_secret_value_12345\\n' | tee ~/.config/app/app.token",
+)
+ALLOWED_COMMANDS = (
+    'op item create --vault "Yeo UX Agents" --category "API Credential" --title "My Token"',
+    'yeo-key --env "Yeoux Site Share" -- cmd',
+    'yeo-key "Item" credential | ci-key-set valentinyeo/repo MY_SECRET',
+)
+ALLOWED_WRITES = (
+    ('/tmp/app/.env.example', 'API_KEY=your_api_key_here'),
+    ('/tmp/app/.env.schema', 'API_KEY=op://Yeo UX Agents/Item/credential'),
+    ('/tmp/app/.env', 'API_KEY=$MY_KEY'),
+    ('tests/test_auth.py', f'GH_TOKEN={GH}'),
+    ('~/.config/hypertask-agents/credentials/sessions/foo-token', JWT),
+)
+
+
+class SecretStorageGuard(unittest.TestCase):
+    def env(self, worker=False):
+        """An owner chat by default, a plan-pick worker when asked."""
+        clean = {key: value for key, value in os.environ.items()
+                 if key not in ('PLAN_PICK_WORKER', 'MULTIBOT_SESSION_ID')}
+        return {**clean, 'PLAN_PICK_WORKER': '1'} if worker else clean
+
+    def run_pacer(self, payload, harness='claude', worker=False):
+        return subprocess.run([sys.executable, str(PACER), '--harness', harness],
+                              input=json.dumps(payload), capture_output=True, text=True,
+                              timeout=20, env=self.env(worker))
+
+    def assert_denied(self, payload, label):
+        for worker in (False, True):
+            for harness in ('claude', 'codex'):
+                with self.subTest(label=label, harness=harness, worker=worker):
+                    result = self.run_pacer(payload, harness, worker)
+                    self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                    self.assertIn('Secret storage guard', result.stderr)
+            with self.subTest(label=label, harness='agy', worker=worker):
+                result = self.run_pacer(payload, 'agy', worker)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout)['decision'], 'deny')
+
+    def assert_allowed(self, payload, label):
+        for worker in (False, True):
+            for harness in ('claude', 'agy'):
+                with self.subTest(label=label, harness=harness, worker=worker):
+                    result = self.run_pacer(payload, harness, worker)
+                    if harness == 'agy':
+                        self.assertEqual(json.loads(result.stdout)['decision'], 'allow',
+                                         result.stdout + result.stderr)
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def write(self, path, content):
+        data = {'path': path, 'content': content, 'cwd': '/tmp'}
+        return [{'tool_name': 'write_file', 'tool_input': dict(data)},
+                {'toolName': 'write_file',
+                 'toolCall': {'name': 'write_file', 'args': dict(data)}},
+                {'toolName': 'Write',
+                 'tool_input': {'Path': path, 'Content': content, 'cwd': '/tmp'}}]
+
+    def edit(self, path, new_string):
+        data = {'file_path': path, 'new_string': new_string, 'cwd': '/tmp'}
+        return [{'tool_name': 'Edit', 'tool_input': dict(data)},
+                {'toolName': 'Edit', 'toolCall': {'name': 'Edit', 'args': dict(data)}},
+                {'toolName': 'multi_replace_file_content',
+                 'tool_input': {'TargetFile': path, 'Edits': [{'Replacement': new_string}]}}]
+
+    def shell(self, command):
+        return [{'tool_name': 'Bash', 'tool_input': {'command': command}},
+                {'toolName': 'run_command',
+                 'toolCall': {'name': 'run_command', 'args': {'CommandLine': command}}}]
+
+    def test_literal_secret_writes_are_blocked(self):
+        for path, content in BLOCKED_WRITES:
+            for payload in self.write(path, content):
+                self.assert_denied(payload, f'{path} {content}')
+
+    def test_editing_a_secret_into_an_env_file_is_blocked(self):
+        path, new_string = BLOCKED_EDITS
+        for payload in self.edit(path, new_string):
+            self.assert_denied(payload, f'{path} {new_string}')
+
+    def test_shell_redirects_and_tee_into_secret_files_are_blocked(self):
+        for command in BLOCKED_COMMANDS:
+            for payload in self.shell(command):
+                self.assert_denied(payload, command)
+
+    def test_one_password_and_placeholder_work_passes(self):
+        for command in ALLOWED_COMMANDS:
+            for payload in self.shell(command):
+                self.assert_allowed(payload, command)
+        for path, content in ALLOWED_WRITES:
+            for payload in self.write(path, content):
+                self.assert_allowed(payload, f'{path} {content}')
+
+    def test_unit_targets(self):
+        for path in ('/tmp/app/.env', '/tmp/app/.env.local', '/tmp/app/.dev.vars',
+                     '~/.config/app/app.token', 'deploy/credentials.json', 'secrets.yaml',
+                     'deploy/app.env'):
+            with self.subTest(path=path):
+                self.assertTrue(is_secret_target(path))
+        for path in ('/tmp/app/.env.example', '/tmp/app/.env.sample', '/tmp/app/.env.template',
+                     '/tmp/app/.env.schema', '/tmp/app/.env.dist',
+                     '~/.config/yeo-ux-agents/op-service-account.env',
+                     'repo/tests/fixtures/.env', 'repo/tests/test_auth.py',
+                     'web/app.spec.ts', 'repo/mocks/env.token',
+                     '~/.config/hypertask-agents/credentials/sessions/foo-token',
+                     'src/config.py'):
+            with self.subTest(path=path):
+                self.assertFalse(is_secret_target(path))
+
+    def test_unit_literal_secrets_and_placeholders(self):
+        for text in (f'CLOUDFLARE_API_TOKEN={CFAT}', f'API_TOKEN={LIVE}',
+                     f'"api_key": "{HEX}"', f'export GH_TOKEN={GH}',
+                     'DB_PASSWORD=hunter2hunter2hunter2'):
+            with self.subTest(text=text):
+                self.assertTrue(has_literal_secret(text))
+        for text in ('API_KEY=your_api_key_here', 'API_KEY=op://Vault/Item/credential',
+                     'API_KEY=$MY_KEY', 'API_KEY=${MY_KEY}', 'API_KEY=<your key>',
+                     'API_KEY={{ api_key }}', 'API_KEY=placeholder-value-here',
+                     'API_KEY=example-key-1234567890', 'PATH=/usr/local/bin:/usr/bin:/bin'):
+            with self.subTest(text=text):
+                self.assertFalse(has_literal_secret(text))
+
+    def test_unit_block_matches_pacer_message(self):
+        payload = {'toolName': 'Write'}
+        data = {'file_path': '/tmp/app/.env', 'content': f'CLOUDFLARE_API_TOKEN={CFAT}'}
+        self.assertEqual(secret_storage_block(payload, data, ''), SECRET_STORAGE_MESSAGE)
+        self.assertIsNone(secret_storage_block({}, {}, 'yeo-key "Item" credential'))
+
+    def test_skill_and_rule_table_document_it(self):
+        skill = SKILL.read_text()
+        for phrase in ('1Password', 'Yeo UX Agents', 'op item create', 'op item edit',
+                       'yeo-key', 'ci-key-set'):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, skill)
+        self.assertIn('hooks/secret_storage_guard.py', RULES.read_text())
+
+
+if __name__ == '__main__':
+    unittest.main()

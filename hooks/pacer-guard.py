@@ -11,6 +11,7 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from gh_api_guard import gh_api_block
+from secret_storage_guard import SECRET_STORAGE_MESSAGE, secret_storage_block
 from stack_guard import STACK_COMMAND_MESSAGE, new_project_scaffold_block
 from worker_visibility_guard import VISIBILITY_MESSAGE, detached_worker_visibility_block
 
@@ -773,6 +774,10 @@ def main():
         assert detached_worker_visibility_block(
             'systemd-run --user --no-block --setenv=MULTIBOT_SESSION_ID=$MULTIBOT_SESSION_ID '
             "bash -lc 'plan-pick --run'", {'MULTIBOT_SESSION_ID': 'session-1'}) is None
+        assert secret_storage_block(
+            {}, {}, 'echo "CLOUDFLARE_API_TOKEN=cfat_real1234567890abcd" > .env'
+        ) == SECRET_STORAGE_MESSAGE
+        assert secret_storage_block({}, {}, 'yeo-key --env "Item" -- cmd') is None
         for command in (
                 'cargo test', 'timeout 60 cargo build', 'pnpm build', 'npm test',
                 'pytest tests', 'python3 -m unittest', "bash -lc 'pnpm build'",
@@ -834,6 +839,7 @@ def main():
                                        or build_infra_block(command)
                                        or new_project_scaffold_block(command)
                                        or detached_worker_visibility_block(command)
+                                       or secret_storage_block(payload, data, command)
                                        or quota_block(payload, data, command, cwd, agy))
         if not blocked and not reason and isinstance(command, str):
             reason = ship_block(command, cwd)
