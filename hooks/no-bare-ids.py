@@ -30,6 +30,10 @@ reports, explorations, quick HTML drafts and wireframes belong on https://yeoux.
 which is the default hub for every repo and agent. Hypertask's own surfaces and an existing client
 portal such as crolab.org are the only exceptions.
 
+A goal-owning session that reports open gaps or a <100% scorecard and stops is blocked too (VSTA-420)
+unless it armed a persistent recurring (once=false) agent-loop for its MULTIBOT_SESSION_ID, or the reply
+is explicitly `Blocked:` on Valentin. See hooks/mission_loop_guard.py.
+
 Declared in skills/valentin-mode/SKILL.md's Stop hook. Reads the last assistant
 reply directly and fails open on missing or unreadable transcripts.
 
@@ -37,11 +41,13 @@ no-bare-ids.py              hook mode, reads hook JSON on stdin
 no-bare-ids.py --self-test
 """
 import json
+import os
 import re
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from mission_loop_guard import MISSION_LOOP_MESSAGE, mission_loop_violation  # noqa: E402
 from stack_guard import STACK_REPLY_MESSAGE, off_stack_new_project_pitches  # noqa: E402
 
 KEY = re.compile(r"(?<![A-Za-z0-9_/-])([A-Z]{2,6}-\d{2,6})(?![A-Za-z0-9_])")
@@ -370,6 +376,9 @@ def reason(payload):
     stacks = off_stack_new_project_pitches(visible(text))
     if stacks:
         why.append(STACK_REPLY_MESSAGE.format(phrases="; ".join(f'"{line}"' for line in stacks)))
+    mission = mission_loop_violation(visible(text))
+    if mission:
+        why.append(MISSION_LOOP_MESSAGE.format(phrases="; ".join(f'"{line}"' for line in mission)))
     return "\n".join(why)
 
 
@@ -603,6 +612,18 @@ def self_test():
             response = json.loads(output.getvalue()) if output.getvalue() else {}
             if response.get('decision') != decision:
                 bad.append(f'Stop contract failed: {payload}')
+        goal = 'Scorecard is at 65% with 3 open gaps remaining.'
+        env = {'MULTIBOT_SESSION_ID': 'test-sess', 'AGENT_LOOP_STATE_DIR': raw, 'PLAN_PICK_WORKER': ''}
+        Path(raw, 'per-pr.json').write_text(json.dumps({'name': 'per-pr', 'session': 'test-sess',
+                                                       'once': True}))
+        with patch.dict(os.environ, env):
+            if 'no persistent recurring' not in reason({'last_assistant_message': goal}):
+                bad.append('a --once timer leaves a sub-100% goal reply allowed')
+        Path(raw, 'mission.json').write_text(json.dumps({'name': 'mission', 'session': 'test-sess',
+                                                        'once': False}))
+        with patch.dict(os.environ, env):
+            if reason({'last_assistant_message': goal}):
+                bad.append('an armed recurring mission loop still blocks')
     print("no-bare-ids self-test ok" if not bad else f"no-bare-ids self-test FAILED {bad}")
     return 1 if bad else 0
 
