@@ -8,6 +8,8 @@ disable-model-invocation: true
 
 One job: put findings on a page a tired reader understands in a minute. The page is built HTML, never markdown shown in a viewer.
 
+Default publish target, for every repo and every agent: **`https://yeoux.net`** through **`yeoshare`**. Explorations, quick HTML drafts (including pstack HTML drafts) and wireframes go up as plain standalone HTML, exactly as written, with no Rat Stack styling or template wrapping. Only a formal report builds from `template.html`. Two exceptions: Hypertask may use its own internal surfaces, and a repo that already has an established client-facing portal keeps that portal (for example Funeral Prints on `crolab.org`).
+
 Prior art: pstack `technical-writing` covers doc modes and `unslop` cuts AI tells; neither builds and publishes a scannable HTML page. This skill adds that page and its template.
 
 ## Save the reader's time: BLUF and the Minto pyramid
@@ -31,13 +33,19 @@ Rules that follow from the pyramid:
 2. **Build the pyramid.** Pick 2 to 4 key points that prove it. Give at most 3 top items section headings. Put other items in one short table or omit them. Method and evidence go last.
 3. **Write with `../web-writing/SKILL.md`** (read it, the Skill tool refuses a hidden skill). Conclusion first, about half the words of a normal draft, one idea per paragraph, bold keywords, plain headings, no hype.
 4. **Clean with pstack `unslop`**, then **`../zinsser-english-style/SKILL.md`**, read with the Read tool. Use `../schneider-deutsch-stil/SKILL.md` instead for a German page.
-5. **Build from `template.html`** in this folder. Match [yeoux.net](https://yeoux.net) explorations (Rat Stack): inline rat-site.css in `<style>` (never link hashed /assets/ CSS), keep the Software Factory Companion header, then one `<main>`.
+5. **Build the page.** A formal report builds from `template.html` in this folder. Match [yeoux.net](https://yeoux.net) explorations (Rat Stack): inline rat-site.css in `<style>` (never link hashed /assets/ CSS), keep the Software Factory Companion header, then one `<main>`.
    - BLUF in a div.callout at the top (accent left border).
    - Sections use `h2` / `h3` / `p` / `ul`; proof lines use p.meta.
    - Every table sits in `<div class="table-wrapper">`; wide tables also `table-wide`. Put `data-label` on each `td` from its column header for phone layout.
    - Optional warning: another div.callout. Method last, two or three sentences.
+   A quick HTML draft, an exploration or a wireframe needs none of this: upload the standalone file as written.
 6. **Images inline.** Shrink to about 640px wide JPEG, then embed as base64 so the page is one file. Look at every image yourself before it goes on the page.
-7. **Publish.** Upload the single HTML file to your host, then open it and check: it loads, images show, it reads well at phone width, dark mode works.
+7. **Publish to `https://yeoux.net` with `yeoshare`**, the default hub for every repo and agent:
+   - Explorations and quick HTML drafts: `yeoshare --project <repo> --title "<Title>" <file.html>`
+   - Formal reports: `yeoshare --report --project <repo> --title "<Title>" <file.html>`
+   - Wireframes: `yeoshare --wireframe --project <repo> --title "<Title>" <file.html>`
+   Exceptions only: Hypertask may use its own internal surfaces, and a repo with an established client-facing portal keeps it (Funeral Prints on `crolab.org`). Never leave the page as a local `.html` path, a localhost preview or a throwaway pages site.
+   Then open the printed URL and check: it loads, images show, it reads well at phone width, dark mode works.
 
 ## Rules
 

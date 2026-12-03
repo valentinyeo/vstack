@@ -75,7 +75,7 @@ OFF_STACK = re.compile(
     r'\bnestjs?\b|\bdjango\b|\bfastapi\b|\bflask\b|\brails\b|\bruby on rails\b|\blaravel\b|'
     r'\bphoenix\b|\bflutter\b|\belectron\b|\bexpo\b|\breact native\b|\bgolang\b|\bdotnet\b|'
     r'(?<!\w)c#(?!\w)|\bspring boot\b|\bphp\b|\bruby\b|\bin go\b|\bwith go\b|\busing go\b|'
-    r'\bgo (?:service|backend|cli|project|app)\b|\.net\b', re.I)
+    r'\bgo (?:service|backend|cli|project|app)\b|(?<![A-Za-z0-9-])\.net\b', re.I)
 DEFAULT_STACK = re.compile(r'rat[- ]?stack|ratstack|\brust\b', re.I)
 REFUSAL = re.compile(
     r"\b(?:never|not|no|banned|forbidden|blocked|avoid|instead of|moved off|switched off|migrated off|"
@@ -242,6 +242,7 @@ def self_test():
                  'Building a small Windows tool in Zig.',
                  'Fixed the Next.js sidebar in Hypertask.', 'Updated Vite config.',
                  'The FastAPI endpoint returns 200.',
+                 'Publish reports for a new repo to yeoux.net.',
                  'Never start a new app in Next.js; use Rat Stack.',
                  'Rust and Rat Stack do not fit this iOS share extension, so Swift is the right pick.'):
         if off_stack_new_project_pitches(text):

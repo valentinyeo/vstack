@@ -25,6 +25,11 @@ because those five are where stopping is the right move.
 A reply that proposes a paid API testing budget, or agent tests on the client-only Anthropic or Google
 free gifts, is blocked too (zero-API economics, VSTA-401). Refusals and client-only facts pass.
 
+A reply that points Valentin at a local .html file or a localhost HTML preview is blocked too (VSTA-416):
+reports, explorations, quick HTML drafts and wireframes belong on https://yeoux.net through yeoshare,
+which is the default hub for every repo and agent. Hypertask's own surfaces and an existing client
+portal such as crolab.org are the only exceptions.
+
 Declared in skills/valentin-mode/SKILL.md's Stop hook. Reads the last assistant
 reply directly and fails open on missing or unreadable transcripts.
 
@@ -75,6 +80,22 @@ URL_MESSAGE = (
     "\"[Remove idle-stop hook (#378)](https://github.com/valentinyeo/vstack/pull/378)\".\n"
     "Replace each bare or untitled URL with a titled Markdown link, then send the reply again."
 )
+# Valentin, 2026-12-03 (VSTA-416): agents kept dumping reports, quick HTML drafts and wireframes onto a
+# local disk or a localhost port, where they die with the machine. yeoux.net is the default hub for
+# every repo and agent, so a visible local .html path or localhost HTML preview is blocked.
+LOCAL_HTML_MESSAGE = (
+    "BLOCKED by no-bare-ids: publish reports, explorations, quick HTML drafts and wireframes to "
+    "https://yeoux.net via yeoshare (--exploration / --report / --wireframe --project <repo> "
+    "--title '...') instead of sending local HTML paths or localhost links: {paths}. "
+    "(Exceptions: Hypertask, or an existing client portal like crolab.org.)"
+)
+LOCAL_HTML = tuple(re.compile(pattern, re.I) for pattern in (
+    r"file:///[^\s)>\]\"']+\.html?(?:[#?][^\s)>\]\"']*)?",
+    r"(?<![A-Za-z0-9_/.:-])/(?:tmp|home|var|Users|private/tmp)/[^\s)>\]\"']+\.html?"
+    r"(?:[#?][^\s)>\]\"']*)?",
+    r"https?://(?:localhost|127\.0\.0\.1)(?::\d+)?/[^\s)>\]\"']*\.html?"
+    r"(?:[#?][^\s)>\]\"']*)?",
+))
 # A reply that diagnoses a clear reversible bug and then asks Valentin for go-ahead wastes his turn.
 # pstack principle-never-block-on-the-human says: file it, fix it, verify it, ship it, report it.
 GO_AHEAD_MESSAGE = (
@@ -247,6 +268,14 @@ def bare_urls(reply):
     return list(dict.fromkeys(found))
 
 
+def local_html_dumps(reply):
+    """Every local HTML path or localhost HTML preview shown, in appearance order, without repeats."""
+    text = visible(reply)
+    found = [(match.start(), match.group(0).rstrip(".,;:!?"))
+             for pattern in LOCAL_HTML for match in pattern.finditer(text)]
+    return list(dict.fromkeys(path for _start, path in sorted(found)))
+
+
 def lone_pr_links(reply):
     """Every pull request link shown with no ticket link beside it, in order, without repeats."""
     text = visible(reply)
@@ -326,6 +355,9 @@ def reason(payload):
     urls = bare_urls(text)
     if urls:
         why.append(URL_MESSAGE.format(urls=", ".join(urls)))
+    html = local_html_dumps(text)
+    if html:
+        why.append(LOCAL_HTML_MESSAGE.format(paths=", ".join(html)))
     asks = go_ahead_questions(text)
     if asks:
         why.append(GO_AHEAD_MESSAGE.format(phrases="; ".join(f'"{ask}"' for ask in asks)))
@@ -503,6 +535,34 @@ def self_test():
     if build_location_asks("Should we build on Contabo or Hetzner?") != [
             "Should we build on Contabo or Hetzner?"]:
         bad.append("the matched build ask is quoted verbatim")
+    html_cases = [
+        ("Saved the wireframe to /tmp/draft-wireframe.html.", ["/tmp/draft-wireframe.html"],
+         "a bare local html path is caught"),
+        ("Open [Draft](file:///tmp/report.html).", ["file:///tmp/report.html"],
+         "a titled local file link is caught"),
+        ("Preview at [Wireframe](http://localhost:4173/wireframe.html).",
+         ["http://localhost:4173/wireframe.html"], "a titled localhost link is caught"),
+        ("Saved to /home/valentin/projects/foo/report.html.",
+         ["/home/valentin/projects/foo/report.html"], "a home html path is caught"),
+        ("Open http://127.0.0.1:8000/index.htm#top.", ["http://127.0.0.1:8000/index.htm#top"],
+         "a loopback preview with a fragment is caught"),
+        ("Two: /tmp/a.html and /tmp/a.html and /var/www/b.html?x=1.",
+         ["/tmp/a.html", "/var/www/b.html?x=1"], "paths stay unique in appearance order"),
+        ("[Wireframe](https://yeoux.net/wireframes/abc12345-nav.html)", [],
+         "a published wireframe passes"),
+        ("[Client report](https://crolab.org/reports/audit.html)", [], "a client portal page passes"),
+        ("The file `/tmp/draft.html` was uploaded.", [], "an inline code path passes"),
+        ("> /tmp/old.html", [], "his own quoted path passes"),
+        ("Dump:\n\n```\nfile:///tmp/old.html\n```\n", [], "a code block path passes"),
+    ]
+    for text, want, why in html_cases:
+        if local_html_dumps(text) != want:
+            bad.append(f"{why}: {text!r} -> {local_html_dumps(text)}")
+        blocked = bool(reason({"last_assistant_message": text}))
+        if blocked != bool(want):
+            bad.append(f"reason disagrees with the html check: {why}: {text!r}")
+    if reason({"last_assistant_message": "Open [Draft](http://localhost:8080/draft.html)."}) == "":
+        bad.append("reason drops the local html dump")
     if reason({"last_assistant_message": "Where should we build the binary?"}) == "":
         bad.append("reason drops the build location ask")
     if reason({"last_assistant_message": "Let's scaffold a new Next.js app."}) == "":

@@ -46,6 +46,7 @@ hooks:
 - **Public repos:** default new scaffolding and tool repos to public to save GitHub minutes, and always scrub secrets, credentials, personal emails, customer data, and private host details before pushing. Never block to ask whether to make scaffolding public or whether to scrub sensitive data; follow pstack Never Block on the Human. Start with `new-public-repo`, never GitHub's template or fork button. No commit carries a real email.
 - **GitHub billing:** when checks fail with "recent account payments have failed", note it once on the ticket. Never verify on this server or merge around the check.
 - **New projects (Rust or Rat Stack):** default every new project to **Rust** or **Rat Stack** (ratstack.sh / https://github.com/joelhooks/rat-stack) because strict rules and types give much stronger AI coding (Cloudflare web apps always start from Rat Stack). Only pick something else when Rust and Rat Stack genuinely do not fit: small scripts may use Python, small Windows tools may use Zig, and any other stack needs a clear reason why neither fits plus Valentin's go-ahead.
+- **Publishing pages (yeoux.net):** dump every exploration, report, quick HTML draft (including pstack HTML drafts), and wireframe onto https://yeoux.net via `yeoshare` (`yeoshare <file>` for explorations, `yeoshare --report <file>` for reports, `yeoshare --wireframe <file>` for wireframes; pass `--project <repo>` and `--title "..."`). Plain standalone HTML works as-is without Rat Stack styling unless it is a formal `/report-page` report. Only two exceptions: Hypertask (may use Hypertask's own surfaces) and repos that already have a client-facing portal (for example Funeral Prints on crolab.org). Never leave reports or wireframes as local `.html` paths, localhost previews, or throwaway pages sites.
 
 ## Designing
 
@@ -63,7 +64,7 @@ Hidden skills: read the path shown; the Skill tool refuses them. Slash commands 
 
 - plain words for him, ticket comments and PR text -> read ../unjargon/SKILL.md
 - rewrite a reply for a product owner, he says "pospeak" or "too technical" -> read ../pospeak/SKILL.md
-- a report, plan or research page to scan -> read ../report-page/SKILL.md
+- a report, exploration, quick HTML draft or wireframe to publish on yeoux.net -> read ../report-page/SKILL.md
 - a diagram or drawing for him -> read ../excalidraw/SKILL.md
 - text for the web, landing pages, docs, UI copy -> read ../web-writing/SKILL.md
 - any English writing or editing in plain style -> read ../zinsser-english-style/SKILL.md
