@@ -122,6 +122,53 @@ CLIENT_GIFT = re.compile(r"\b(?:anthropic|claude|google|gemini)\b[^.\n]{0,40}\b(
 AGENT_USE = re.compile(r"\b(?:agents?|tests?|testing|evals?|QA|tooling|workers?|benchmarks?|verifiers?)\b", re.I)
 REFUSAL = re.compile(r"\b(?:never|not|no|forbidden|banned|blocked|only for|strictly|exclusively|reserved)\b"
                      r"|n't\b", re.I)
+# Valentin, 2026-12-09 (VSTA-412): chats kept asking him where to build, or pitching Contabo or Hetzner
+# builds, self-hosted runners and Vercel builds. Where to build is settled: free, on GitHub-hosted CI.
+BUILD_LOCATION_MESSAGE = (
+    "BLOCKED by no-bare-ids: never ask Valentin where to build, never propose VPS builds or self-hosted "
+    "runners on Contabo/Hetzner, and never propose Vercel builds: {phrases}.\n"
+    "All builds must be free: use GitHub-hosted CI runners (public repos get unlimited free minutes) or "
+    "Cloudflare where it fits. Proceed without asking."
+)
+BUILD_REFUSAL = re.compile(
+    r"\b(?:never|not|no|banned|forbidden|blocked|remove|removed|removing|off|away from|stop|stopped|avoid|"
+    r"instead of|moved off|switched off|migrated off|replaced|dropped|ban|banning)\b|n't\b", re.I)
+BUILD_HOST_WORDS = r"contabo|hetzner|the vps|our vps|this vps|a vps"
+BUILD_HOSTS = "(?:" + BUILD_HOST_WORDS + ")"
+# An ask names the decision Valentin never makes, even when it names no host.
+BUILD_ASKS = tuple(re.compile(pattern, re.I) for pattern in (
+    r"\bwhere (?:should|shall|do you want|would you like|can) (?:we|i|us|me) (?:to )?"
+    r"(?:build|compile|run ci|run builds)\b",
+    r"\bwhere to (?:build|compile)\b.*\?",
+    r"\b(?:should|shall|can|would you like) (?:we|i|us|me) (?:to )?(?:build|compile|"
+    r"run a (?:self-hosted )?runner|host a runner|deploy) on (?:" + BUILD_HOST_WORDS + r"|vercel)\b",
+))
+# A pitch states a VPS or Vercel plan as if it were fine, so only a refusal word in that sentence saves it.
+# Prebuilt uploads built on free GitHub Actions and `vercel git disconnect` are not paid Vercel builds.
+PREBUILT_UPLOAD = re.compile(r"\bprebuilt\b|vercel\s+git\s+disconnect\b", re.I)
+VPS_PITCHES = tuple(re.compile(pattern, re.I) for pattern in (
+    r"\b(?:build|compile|run builds|host a runner|run a (?:self-hosted )?runner|"
+    r"install a (?:self-hosted )?runner|set up a (?:self-hosted )?runner) on " + BUILD_HOSTS + r"\b",
+    r"\bself-hosted runners? on " + BUILD_HOSTS + r"\b",
+))
+VERCEL_PITCHES = tuple(re.compile(pattern, re.I) for pattern in (
+    r"\b(?:use|keep|switch to|move to|enable|run) vercel (?:for )?"
+    r"(?:builds?|ci|deploys?|deployments?)\b",
+    r"\b(?:build|deploy) (?:on|to|with) vercel\b",
+))
+
+
+def build_location_asks(reply):
+    """Sentences that ask where to build or pitch a VPS or Vercel build, in the order they appear."""
+    found = []
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", visible(reply)):
+        sentence = " ".join(sentence.split())
+        if not sentence or BUILD_REFUSAL.search(sentence) or sentence in found:
+            continue
+        pitches = VPS_PITCHES if PREBUILT_UPLOAD.search(sentence) else VPS_PITCHES + VERCEL_PITCHES
+        if any(pattern.search(sentence) for pattern in BUILD_ASKS + pitches):
+            found.append(sentence)
+    return found
 
 
 def paid_api_proposals(reply):
@@ -282,6 +329,9 @@ def reason(payload):
     paid = paid_api_proposals(text)
     if paid:
         why.append(PAID_API_MESSAGE.format(phrases="; ".join(f'"{line}"' for line in paid)))
+    builds = build_location_asks(text)
+    if builds:
+        why.append(BUILD_LOCATION_MESSAGE.format(phrases="; ".join(f'"{line}"' for line in builds)))
     return "\n".join(why)
 
 
@@ -416,6 +466,39 @@ def self_test():
     for text, want, why in paid_cases:
         if len(paid_api_proposals(text)) != want:
             bad.append(f"{why}: {text!r} -> {paid_api_proposals(text)}")
+    build_cases = [
+        ("Where should we build the binary?", 1, "the real where-to-build ask"),
+        ("Should we build on Contabo or Hetzner?", 1, "a Contabo or Hetzner build ask"),
+        ("Can we run a self-hosted runner on Contabo?", 1, "a self-hosted runner ask"),
+        ("Let's compile on Hetzner for now.", 1, "a Hetzner compile pitch"),
+        ("We can use Vercel builds for the web app.", 1, "a Vercel builds pitch"),
+        ("Should we deploy to Vercel?", 1, "a Vercel deploy ask"),
+        ("Where to compile this?", 1, "a bare where-to-compile ask"),
+        ("We could host a runner on our VPS.", 1, "a VPS runner host pitch"),
+        ("Let's keep Vercel for deploys.", 1, "a keep-Vercel-deploys pitch"),
+        ("Self-hosted runners on Hetzner would be cheaper.", 1, "a self-hosted runner cost pitch"),
+        ("Removed all builds from Contabo and moved off Vercel to free GitHub public repos and Cloudflare.",
+         0, "the real removal",),
+        ("Never build on Contabo or Hetzner, and never deploy on Vercel.", 0, "the rule itself"),
+        ("Building on GitHub-hosted runners and deploying to Cloudflare Workers.", 0, "the free path"),
+        ("We do not build on a VPS any more.", 0, "a refusal"),
+        ("Vercel builds are banned; GitHub-hosted runners handle it.", 0, "a Vercel refusal"),
+        ("> Where should we build?", 0, "his own quoted question"),
+        ("`vercel deploy` is blocked now.", 0, "inline code is not him being asked"),
+        ("Run this:\n\n```\nvercel build\n```\n\nIt fails.", 0, "a code block is not a pitch"),
+        ("GitHub Actions builds on ubuntu-latest and will deploy to Vercel using --prebuilt.",
+         0, "free GitHub prebuilt upload to Vercel"),
+        ("Build on Contabo and deploy to Vercel using --prebuilt.",
+         1, "prebuilt does not excuse a Contabo build"),
+    ]
+    for text, want, why in build_cases:
+        if len(build_location_asks(text)) != want:
+            bad.append(f"{why}: {text!r} -> {build_location_asks(text)}")
+    if build_location_asks("Should we build on Contabo or Hetzner?") != [
+            "Should we build on Contabo or Hetzner?"]:
+        bad.append("the matched build ask is quoted verbatim")
+    if reason({"last_assistant_message": "Where should we build the binary?"}) == "":
+        bad.append("reason drops the build location ask")
     try:
         reason({"last_assistant_message": "SOFT-3072 is first"})
     except Exception as exc:

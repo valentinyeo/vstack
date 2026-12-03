@@ -46,6 +46,26 @@ GATED = ('lane', 'ci-release', 'verify')
 SETUP_FILES = {'.ship-lane', '.verify-exempt', 'CLAUDE.md', 'AGENTS.md'}
 SETUP_PATHS = (re.compile(r'^\.github/workflows/'),
                re.compile(r'^\.(?:claude|agents)/skills/verify[^/]*/.+'))
+# Valentin, 2026-12-09 (VSTA-412): building on any VPS, on a self-hosted runner, or on Vercel costs money
+# this shared server no longer has, so the build location is decided by the hook, not by a chat.
+VERCEL_MESSAGE = ('Cost guard: Vercel builds and deploys are banned to save cost. Build for free on '
+                  'GitHub-hosted CI runners (public repos get unlimited free minutes) or Cloudflare.')
+RUNNER_MESSAGE = ('Shared server guard: self-hosted runners on Contabo-UK or Hetzner are forbidden. '
+                  'Use free GitHub-hosted CI runners (ubuntu-latest / windows-latest / macos-latest) '
+                  'or Cloudflare.')
+VERCEL_FLAGS = ('--prod', '--prebuilt')
+VERCEL_ACTIONS = ('build', 'deploy')
+PACKAGE_RUNNERS = ('npx', 'pnpx', 'bunx', 'pnpm', 'npm', 'yarn', 'bun', 'corepack')
+# Naming a tool to read, search, remove or commit is not running it.
+INFRA_QUIET = frozenset({'echo', 'printf', 'grep', 'egrep', 'fgrep', 'rg', 'ag', 'ack', 'cat', 'less',
+                         'more', 'head', 'tail', 'man', 'which', 'whereis', 'type', 'hash', 'ls',
+                         'find', 'locate', 'rm', 'rmdir', 'mv', 'cp', 'git', 'diff', 'sed', 'awk'})
+RUNNER_PATHS = re.compile(r'actions-runner|runsvc|runner\.listener', re.I)
+RUNNER_SCRIPTS = re.compile(r'(?:^|/)(?:svc|config)\.sh$', re.I)
+# Watching, stopping, disabling or removing a runner frees the VPS instead of using it.
+RUNNER_QUIET = frozenset({'stop', 'disable', 'status', 'is-active', 'is-enabled', 'cat', 'show',
+                          'list-units', 'list-unit-files', 'reset-failed', 'remove', 'uninstall',
+                          'kill', 'daemon-reload'})
 WRAPPERS = {
     'env': {'-u', '--unset', '-C', '--chdir'},
     'timeout': {'-s', '--signal', '-k', '--kill-after'},
@@ -235,6 +255,74 @@ def paid_api_block(command, depth=0):
             return PAID_API_MESSAGE
         if paid_provider(rest):
             return PAID_API_MESSAGE
+    return None
+
+
+def vercel_index(args):
+    """Where the vercel CLI sits in the argv, ignoring a package-runner prefix; None when absent."""
+    lead = Path(args[0]).name
+    for i, arg in enumerate(args):
+        if Path(arg).name != 'vercel':
+            continue
+        if i == 0:
+            return i
+        prefix = args[:i]
+        if lead in PACKAGE_RUNNERS and all(
+                word.startswith('-') or word in ('dlx', 'exec', 'x', '--') for word in prefix[1:]):
+            return i
+    return None
+
+
+def vercel_deploys(rest):
+    """True when the vercel CLI here builds or deploys, rather than reading or removing."""
+    if any(arg in HELP_FLAGS for arg in rest):
+        return False
+    if any(arg in VERCEL_FLAGS for arg in rest):
+        return True
+    words = [arg.lower() for arg in rest if not arg.startswith('-')]
+    return not words or words[0] in VERCEL_ACTIONS
+
+
+def runner_install(args):
+    """True when the argv installs, configures or starts a GitHub self-hosted runner."""
+    name = Path(args[0]).name.lower()
+    rest = args[1:]
+    if name in INFRA_QUIET:
+        return False
+    action = next((arg.lower() for arg in rest if not arg.startswith('-')), '')
+    if action in RUNNER_QUIET:
+        return False
+    if RUNNER_PATHS.search(' '.join(args)):
+        return True
+    if not RUNNER_SCRIPTS.search(args[0].lower()):
+        return False
+    if name == 'svc.sh':
+        return not action or action in ('install', 'start', 'restart', 'run', 'update', 'configure')
+    # A bare ./config.sh only counts when it points at a GitHub repository.
+    return any(re.match(r'https?://github\.com/', arg) for arg in rest) or any(
+        arg.split('=', 1)[0] in ('--url', '--token', '--pat') for arg in rest)
+
+
+def build_infra_block(command, depth=0):
+    """Vercel builds and VPS self-hosted runners: owner chats and workers alike are blocked."""
+    if depth > 4 or not isinstance(command, str):
+        return None
+    for args in groups(command):
+        name, rest = Path(args[0]).name, args[1:]
+        if name in ('sh', 'bash', 'zsh'):
+            for i, arg in enumerate(rest[:-1]):
+                if arg.startswith('-') and not arg.startswith('--') and 'c' in arg:
+                    found = build_infra_block(rest[i + 1], depth + 1)
+                    if found:
+                        return found
+            continue
+        if name in INFRA_QUIET:
+            continue
+        index = vercel_index(args)
+        if index is not None and vercel_deploys(args[index + 1:]):
+            return VERCEL_MESSAGE
+        if runner_install(args):
+            return RUNNER_MESSAGE
     return None
 
 
@@ -641,9 +729,38 @@ def paid_api_self_test():
         assert paid_api_block(command) is None, command
 
 
+def build_infra_self_test():
+    """The build-off-GitHub-CI commands a chat has tried, and the free ones that must still pass."""
+    for command in ('vercel build', 'vercel deploy', 'vercel --prod', 'vercel',
+                    'npx vercel --prod', 'npx vercel deploy', 'pnpm dlx vercel build',
+                    'pnpm exec vercel --prod', 'bunx vercel deploy', 'yarn dlx vercel build',
+                    "bash -lc 'vercel build'", 'cd web && vercel --prod',
+                    './actions-runner/config.sh --url https://github.com/o/r',
+                    './config.sh --url https://github.com/o/r --token x',
+                    './svc.sh install', './runsvc.sh', './actions-runner/run.sh',
+                    'ops/actions-runner/bin/Runner.Listener run',
+                    'systemctl --user start actions-runner',
+                    'systemd-run --user --no-block ./runsvc.sh',
+                    "bash -c './svc.sh install'"):
+        assert build_infra_block(command), command
+    assert build_infra_block('vercel --prod') == VERCEL_MESSAGE
+    assert build_infra_block('./svc.sh install') == RUNNER_MESSAGE
+    for command in ('wrangler deploy', 'npx wrangler deploy', 'vercel --help', 'vercel --version',
+                    'vercel whoami', 'vercel env ls', 'vercel projects ls', 'vercel remove my-app',
+                    'rm -rf actions-runner', 'systemctl --user stop actions-runner',
+                    'systemctl --user disable actions-runner', './config.sh remove',
+                    'echo vercel deploy', 'grep -rn vercel hooks', 'echo ./runsvc.sh',
+                    'git commit -m "block vercel deploy"', 'pnpm install vercel',
+                    'gh run view 42 --log | grep actions-runner',
+                    "cat > brief.txt <<'EOF'\nvercel build\nEOF",
+                    'pnpm --filter web build', 'cargo build --release'):
+        assert build_infra_block(command) is None, command
+
+
 def main():
     if '--self-test' in sys.argv:
         paid_api_self_test()
+        build_infra_self_test()
         for command in (
                 'cargo test', 'timeout 60 cargo build', 'pnpm build', 'npm test',
                 'pytest tests', 'python3 -m unittest', "bash -lc 'pnpm build'",
@@ -700,7 +817,9 @@ def main():
             command = shlex.join(command)
         agy = '--harness' in sys.argv and 'agy' in sys.argv
         blocked = isinstance(command, str) and heavy(command)
+        # build_infra_block sits outside quota_block, so PLAN_PICK_WORKER=1 workers get no exemption.
         reason = None if blocked else (paid_api_block(command) or gh_api_block(command)
+                                       or build_infra_block(command)
                                        or quota_block(payload, data, command, cwd, agy))
         if not blocked and not reason and isinstance(command, str):
             reason = ship_block(command, cwd)
