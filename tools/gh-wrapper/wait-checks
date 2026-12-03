@@ -18,14 +18,17 @@ import time
 
 INTERVAL = 60
 MAX_MINUTES = 30
-GH = os.environ.get("GH_WAIT_CHECKS_GH") or os.environ.get("GH_REAL") or "gh"
+GH = os.environ.get("GH_WAIT_CHECKS_GH") or "gh"
 
 
 def read_once(repo: str, pr: str):
     """(exit code, stdout, stderr) from one `gh pr checks` through the wrapper."""
     argv = [GH, "pr", "checks", str(pr), "--repo", repo]
+    env = dict(os.environ)
+    if os.environ.get("MULTIBOT_SESSION_ID"):
+        env.setdefault("HT_SESSION_NAME", f"mb-{os.environ['MULTIBOT_SESSION_ID'][:8]}")
     try:
-        result = subprocess.run(argv, capture_output=True, text=True, timeout=180)
+        result = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=180)
     except FileNotFoundError:
         return 127, "", "%s: command not found\n" % GH
     except (OSError, subprocess.SubprocessError) as error:

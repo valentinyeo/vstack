@@ -106,6 +106,70 @@ class AgentLoop(unittest.TestCase):
         self.assertFalse(self.state.exists())
         self.assertFalse(self.units.exists())
 
+    def test_github_checks_reject_fast_intervals_without_writing_any_files(self):
+        before = sorted(self.home.rglob('*'))
+        for every in ('60s', '120s', '4m', '4min'):
+            with self.subTest(every=every):
+                result = self.run_loop('start', '--name', 'github', '--session', 'mb-1',
+                                       '--every', every, '--check', 'gh api repos/o/r/pulls/12',
+                                       '--prompt', 'p')
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(f'GitHub checks must run at --every 5m or slower (got {every})',
+                              result.stderr)
+                self.assertIn('wait-checks', result.stderr)
+                self.assertEqual(sorted(self.home.rglob('*')), before)
+
+    def test_forbidden_github_checks_reject_even_at_five_minutes(self):
+        before = sorted(self.home.rglob('*'))
+        for check in ('gh pr view 4086 --json state,mergeStateStatus,statusCheckRollup',
+                      "bash -lc 'gh pr view 4086'", 'gh api graphql',
+                      'GH_WRAPPER_TTL=0 gh api repos/o/r/pulls/12',
+                      'while true; do gh run list; sleep 10; done'):
+            with self.subTest(check=check):
+                result = self.run_loop('start', '--name', 'graphql', '--session', 'mb-1',
+                                       '--every', '5m', '--check', check, '--prompt', 'p')
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn('GitHub API conduct', result.stderr)
+                self.assertEqual(sorted(self.home.rglob('*')), before)
+
+    def test_cached_rest_at_five_minutes_and_fast_local_checks_are_accepted(self):
+        for every, check in (('5m', 'gh api repos/o/r/pulls/12 --jq .state'),
+                             ('300s', 'gh run list'), ('5min', 'gh release list'),
+                             ('1h', 'gh api repos/o/r/pulls/12'),
+                             ('30s', 'test -f /tmp/done')):
+            with self.subTest(every=every, check=check):
+                result = self.run_loop('start', '--name', 'allowed', '--session', 'mb-1',
+                                       '--every', every, '--check', check, '--prompt', 'p',
+                                       '--no-enable')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(all(path.exists() for path in self.files('allowed')))
+                self.assertEqual(json.loads(self.files('allowed')[0].read_text())['every'], every)
+        self.assert_no_systemctl()
+
+    def test_span_seconds(self):
+        module = load_loop_module()
+        for span, seconds in (('30s', 30), ('5m', 300), ('5min', 300), ('2h', 7200)):
+            self.assertEqual(module.span_seconds(span), seconds)
+
+    def test_tick_attributes_checks_to_its_own_budget_bucket(self):
+        self.env.pop('HT_SESSION_NAME', None)
+        self.start(check='printf "%s" "$HT_SESSION_NAME"')
+        self.assertEqual(self.run_loop('tick', '--name', 'pr-watch').returncode, 0)
+        self.assertIn('loop-pr-watch', self.sent()[0])
+
+    def test_tick_preserves_explicit_budget_bucket(self):
+        self.env['HT_SESSION_NAME'] = 'owner-checks'
+        self.start(check='printf "%s" "$HT_SESSION_NAME"')
+        self.run_loop('tick', '--name', 'pr-watch')
+        self.assertIn('owner-checks', self.sent()[0])
+
+    def test_tick_truncates_default_bucket_to_32_characters(self):
+        self.env.pop('HT_SESSION_NAME', None)
+        name = 'a' * 41
+        self.start(name=name, check='printf "%s" "$HT_SESSION_NAME"')
+        self.run_loop('tick', '--name', name)
+        self.assertEqual(self.sent(), ['mb-1\nWake: PR changed.\n\nloop-' + 'a' * 27 + '\n'])
+
     def test_failing_check_never_wakes(self):
         self.start(check='echo nothing yet; exit 1')
         result = self.run_loop('tick', '--name', 'pr-watch')

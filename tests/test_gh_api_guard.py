@@ -1,0 +1,175 @@
+"""GitHub rate-limit mistakes are refused before a shell command can execute."""
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+HOOK = ROOT / 'hooks/pacer-guard.py'
+SPEC = importlib.util.spec_from_file_location('gh_api_guard', ROOT / 'hooks/gh_api_guard.py')
+GUARD = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(GUARD)
+
+# Commands reported from calls.tsv and ps.txt on the shared host (VSTA-403).
+MISTAKES = (
+    'gh pr view 93 --repo valentinyeo/multibot --json state,mergeStateStatus,statusCheckRollup',
+    'gh pr list --state open', 'gh pr checks 123', 'gh api graphql', 'gh api /graphql',
+    'curl https://api.github.com/repos/o/r/pulls', '/usr/bin/gh.real api repos/o/r/pulls',
+    '/opt/gh-release/gh run list', 'GH_WRAPPER_NO_CACHE=1 gh api repos/o/r/pulls',
+    'env GH_WRAPPER_TTL=0 gh api repos/o/r/pulls', 'gh --no-cache api repos/o/r/pulls',
+    'export GH_WRAPPER_NO_CACHE=1; gh api repos/o/r/pulls',
+    'while true; do gh run list; sleep 10; done',
+    'for n in 1 2; do gh api repos/o/r/pulls/$n; done', "bash -lc 'gh pr view 4086'",
+)
+SAFE = (
+    'gh api repos/valentinyeo/vstack/pulls?state=open',
+    'gh api repos/valentinyeo/vstack/pulls/469',
+    'gh api repos/valentinyeo/vstack/commits/abc1234/check-runs',
+    'gh api -X PUT repos/o/r/pulls/12/merge -f merge_method=squash',
+    'gh pr merge 12 --squash --auto', 'gh pr create --fill', 'gh pr edit 12',
+    'gh pr comment 12', 'gh pr ready 12', 'gh pr close 12', 'gh pr diff 12', 'gh pr checkout 12',
+    'gh run list -R valentinyeo/vstack --limit 5', 'gh run view 12345',
+    'gh release list', 'gh release view v1.0', 'gh budget', 'gh auth status',
+    '~/.local/share/vstack/tools/gh-wrapper/wait-checks valentinyeo/vstack 12',
+    'gh pr view --help', 'echo gh pr list', 'printf "gh pr view"',
+    'grep -rn "gh pr view" scripts', 'rg "gh pr list" scripts',
+    'git commit -m "block gh pr view"', "cat <<'EOF'\ngh pr list\nEOF",
+)
+
+
+class GitHubApiGuard(unittest.TestCase):
+    def test_past_mistakes_are_blocked(self):
+        for command in MISTAKES:
+            with self.subTest(command=command):
+                reason = GUARD.gh_api_block(command)
+                self.assertIsNotNone(reason)
+                self.assertIn('GitHub API conduct', reason)
+                self.assertTrue(GUARD.uses_github(command))
+
+    def test_replacements_name_exact_cached_rest_commands(self):
+        replacements = {
+            'list': 'gh api "repos/<owner>/<repo>/pulls?state=open&per_page=30"',
+            'view 93': 'gh api repos/<owner>/<repo>/pulls/<n>',
+            'checks 123': 'gh api repos/<owner>/<repo>/commits/<sha>/check-runs',
+            'status': 'gh api "repos/<owner>/<repo>/pulls?state=open"',
+        }
+        for action, replacement in replacements.items():
+            for prefix in ('gh', 'gh -R owner/repo', 'gh --repo=owner/repo'):
+                with self.subTest(action=action, prefix=prefix):
+                    self.assertIn(replacement, GUARD.gh_api_block(f'{prefix} pr {action}'))
+        self.assertIn('gh api repos/<owner>/<repo>/...', GUARD.gh_api_block('gh api graphql'))
+
+    def test_cached_rest_and_non_graphql_commands_pass(self):
+        for command in SAFE:
+            with self.subTest(command=command):
+                self.assertIsNone(GUARD.gh_api_block(command))
+
+    def test_direct_http_clients_must_use_the_cache(self):
+        for tool in ('curl', 'wget', 'http', 'https', 'xh', 'httpie', 'node', 'python', 'python3.12'):
+            command = f'{tool} https://api.github.com/repos/o/r/pulls'
+            with self.subTest(tool=tool):
+                self.assertIn('gh api repos/<owner>/<repo>/...', GUARD.gh_api_block(command))
+                self.assertTrue(GUARD.uses_github(command))
+        for command in ('node -e "fetch(\'https://api.github.com/repos/o/r/pulls\')"',
+                        'python3 -c \'import requests; requests.get("https://api.github.com/repos/o/r/pulls")\''):
+            self.assertIsNotNone(GUARD.gh_api_block(command))
+
+    def test_nested_shells_substitutions_and_wrappers(self):
+        for command in ('gh pr view 4086', 'gh api graphql', 'curl https://api.github.com/repos/o/r',
+                        'GH_WRAPPER_TTL=0 gh api repos/o/r/pulls'):
+            for wrapper in ('sh -c {}', 'bash -lc {}', 'zsh -c {}', 'env CI=1 timeout 60 bash -lc {}'):
+                with self.subTest(command=command, wrapper=wrapper):
+                    wrapped = wrapper.format(shlex.quote(command))
+                    self.assertIsNotNone(GUARD.gh_api_block(wrapped))
+                    self.assertTrue(GUARD.uses_github(wrapped))
+            for wrapped in (f'echo "$({command})"', f'printf "%s" `{command}`',
+                            f'x=$(echo "$({command})")'):
+                self.assertIsNotNone(GUARD.gh_api_block(wrapped), wrapped)
+        command = 'gh pr view 4086'
+        for _ in range(4):
+            command = 'bash -lc ' + shlex.quote(command)
+        self.assertIsNotNone(GUARD.gh_api_block(command))
+
+    def test_only_executed_commands_count(self):
+        for command in ("echo '$(gh pr list)'", "printf '%s' '`gh pr view 93`'",
+                        "cat <<-'EOF'\n\tgh pr list\n\tEOF", 'gh pr list -h',
+                        'gh pr view --version', 'gh pr checks -V',
+                        'echo GH_WRAPPER_NO_CACHE=1', 'grep api.github.com notes',
+                        '# gh pr list\necho okay', "bash -lc 'echo api.github.com'",
+                        "watch 'grep api.github.com notes'"):
+            with self.subTest(command=command):
+                self.assertIsNone(GUARD.gh_api_block(command))
+                self.assertFalse(GUARD.uses_github(command))
+        self.assertIsNotNone(GUARD.gh_api_block("cat <<'EOF'\ngh budget\nEOF\ngh pr list"))
+
+    def test_polling_is_blocked_but_budget_and_unrelated_loops_pass(self):
+        for command in ('until gh run list; do sleep 10; done', 'watch -n 10 "gh run list"',
+                        'while true; do curl https://api.github.com/repos/o/r; done',
+                        'while true; do echo "$(gh api repos/o/r/pulls)"; done',
+                        'while true; do { gh run list; }; done',
+                        'while true; do if test -f /tmp/done; then true; else gh run list; fi; done',
+                        "for n in 1 2; do bash -lc 'gh run list'; done"):
+            with self.subTest(command=command):
+                reason = GUARD.gh_api_block(command)
+                self.assertIn('wait-checks <owner>/<repo> <pr>', reason)
+                self.assertIn('agent-loop start --every 5m', reason)
+        for command in ('while true; do gh budget; sleep 10; done',
+                        'for n in 1 2; do echo gh run list; done',
+                        'for gh in 1 2; do echo $gh; done',
+                        'for url in https://api.github.com; do echo "$url"; done',
+                        'for n in 1 2; do echo $n; done; gh api repos/o/r/pulls'):
+            self.assertIsNone(GUARD.gh_api_block(command), command)
+
+    def test_github_usage_includes_allowed_api_calls_not_local_helpers(self):
+        for command in ('gh api repos/o/r/pulls', 'gh pr merge 12 --squash', 'gh run list',
+                        "bash -lc 'gh release view v1.0'", 'echo $(gh api repos/o/r/pulls)'):
+            self.assertTrue(GUARD.uses_github(command), command)
+        for command in ('gh budget', 'gh auth status', 'gh --version', 'gh --help',
+                        'gh -R o/r auth status',
+                        '~/.local/share/vstack/tools/gh-wrapper/wait-checks o/r 12', 'test -f /tmp/done'):
+            self.assertFalse(GUARD.uses_github(command), command)
+
+
+class GitHubHook(unittest.TestCase):
+    def test_all_harnesses_block_real_mistakes_even_for_plan_pick_workers(self):
+        payloads = {
+            'claude': lambda command: {'tool_input': {'command': command}},
+            'codex': lambda command: {'arguments': json.dumps({'cmd': command})},
+            'agy': lambda command: {'toolCall': {'args': {'CommandLine': command}}},
+        }
+        for worker in ('0', '1'):
+            for harness, payload in payloads.items():
+                for command in MISTAKES:
+                    with self.subTest(worker=worker, harness=harness, command=command):
+                        result = subprocess.run(
+                            [sys.executable, str(HOOK), '--harness', harness],
+                            input=json.dumps(payload(command)), capture_output=True, text=True,
+                            env={**os.environ, 'PLAN_PICK_WORKER': worker}, timeout=10)
+                        if harness == 'agy':
+                            self.assertEqual(result.returncode, 0, result.stderr)
+                            response = json.loads(result.stdout)
+                            self.assertEqual(response['decision'], 'deny')
+                            self.assertIn('GitHub API conduct', response['reason'])
+                        else:
+                            self.assertEqual(result.returncode, 2, result.stderr)
+                            self.assertIn('GitHub API conduct', result.stderr)
+
+    def test_safe_commands_pass_through_the_hook(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            for command in SAFE:
+                with self.subTest(command=command):
+                    result = subprocess.run(
+                        [sys.executable, str(HOOK), '--harness', 'agy'], cwd=scratch,
+                        input=json.dumps({'tool_input': {'command': command}}),
+                        capture_output=True, text=True, timeout=10)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(json.loads(result.stdout), {'decision': 'allow'})
+
+
+if __name__ == '__main__':
+    unittest.main()

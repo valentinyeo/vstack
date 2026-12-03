@@ -14,6 +14,8 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from host_units import quoted
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'hooks'))
+from gh_api_guard import gh_api_block, uses_github
 
 SLUG = re.compile(r'[a-z0-9][a-z0-9-]{0,40}')
 SPAN = re.compile(r'[1-9][0-9]*(s|m|min|h)')
@@ -74,7 +76,21 @@ def session_status(binary, session):
     return None
 
 
+def span_seconds(span):
+    match = SPAN.fullmatch(span)
+    return int(span[:match.start(1)]) * {'s': 1, 'm': 60, 'min': 60, 'h': 3600}[match[1]]
+
+
 def start(args):
+    reason = gh_api_block(args.check)
+    if reason:
+        print('agent-loop: ' + reason, file=sys.stderr)
+        return 2
+    if uses_github(args.check) and span_seconds(args.every) < 300:
+        print(f'agent-loop: GitHub checks must run at --every 5m or slower (got {args.every}). '
+              'Use --every 5m, or ~/.local/share/vstack/tools/gh-wrapper/wait-checks for one PR.',
+              file=sys.stderr)
+        return 2
     script = quoted(str(Path(__file__).absolute()).replace('$', '$$'))
     service = ('[Unit]\nDescription=agent-loop ' + args.name + '\n\n[Service]\nType=oneshot\n'
                + 'Environment=' + quoted(f'PATH=/usr/local/bin:/usr/bin:/bin:{Path.home()}/.local/bin')
@@ -119,8 +135,10 @@ def tick(args):
         binary = multibot_bin()
         if not binary or session_status(binary, config['session']) != 'idle':
             return 0
-        check = subprocess.run(['/bin/bash', '-lc', config['check']], capture_output=True,
-                               text=True, timeout=60, check=False)
+        check_env = dict(os.environ)
+        check_env.setdefault('HT_SESSION_NAME', f'loop-{args.name}'[:32])
+        check = subprocess.run(['/bin/bash', '-lc', config['check']], env=check_env,
+                               capture_output=True, text=True, timeout=60, check=False)
         now = time.time()
         if check.returncode or now - config.get('last_wake_at', 0) < config.get('cooldown', 0):
             return 0

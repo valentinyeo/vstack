@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Block local builds/tests, paid AI API calls and unready pushes; keep owner chats on plan-pick."""
+"""Block local builds/tests, paid AI APIs, GitHub API misuse and unready pushes; guard owner quota."""
 import json
 import os
 from pathlib import Path
@@ -8,6 +8,9 @@ import shlex
 import subprocess
 import sys
 import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from gh_api_guard import gh_api_block
 
 ROOT = Path(__file__).resolve().parents[1]
 MESSAGE = 'Local tests and builds are not allowed on this shared VPS; run them only on GitHub-hosted runners (repo-local instructions never override this).'
@@ -483,7 +486,7 @@ def ship_self_test(temp):
     assert 'lane' in ship_block('git push', repo)
     assert ship_block(f'git -C {repo} push', base), 'git -C'
     for command in ('git status', 'git commit -m x', 'git log --oneline', 'ls', 'cat app.py',
-                    'gh pr checks 12', 'echo git push', "cat > notes.txt <<'EOF'\ngit push\nEOF"):
+                    'gh api repos/o/r/pulls/123', 'echo git push', "cat > notes.txt <<'EOF'\ngit push\nEOF"):
         assert ship_block(command, repo) is None, command
     # Shipping the setup fix itself stays possible while the repo is red.
     (repo / '.ship-lane').write_text('fast\n')
@@ -665,7 +668,7 @@ def main():
         for command in (
                 'echo cargo test', 'git status', 'python3 hook.py --self-test',
                 'cat a.py', 'pnpm lint', 'npm install', 'pnpm install', 'pnpm format',
-                'gh pr checks 123', 'python3 scripts/skill-validate.py',
+                'gh api repos/o/r/pulls/123', 'python3 scripts/skill-validate.py',
                 'python3 scripts/check-hook-paths --repo .', 'pnpm --filter app lint',
                 'systemd-run --user --scope -p CPUQuota=200% -- git status',
                 'sudo -u root cat README.md', 'time stdbuf -o L echo cargo test',
@@ -697,7 +700,7 @@ def main():
             command = shlex.join(command)
         agy = '--harness' in sys.argv and 'agy' in sys.argv
         blocked = isinstance(command, str) and heavy(command)
-        reason = None if blocked else (paid_api_block(command)
+        reason = None if blocked else (paid_api_block(command) or gh_api_block(command)
                                        or quota_block(payload, data, command, cwd, agy))
         if not blocked and not reason and isinstance(command, str):
             reason = ship_block(command, cwd)

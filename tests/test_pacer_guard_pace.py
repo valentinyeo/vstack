@@ -44,7 +44,7 @@ class PacerGuard(unittest.TestCase):
                      *({'tool_input': {'command': command}} for command in (
                          'echo text > app.py', 'git merge feature', 'npm install', 'pnpm lint',
                          'python3 hooks/pacer-guard.py --self-test', 'echo cargo test',
-                         'gh pr checks 123', 'cat README.md', 'pnpm install', 'pnpm format',
+                         'gh api repos/o/r/pulls/123', 'cat README.md', 'pnpm install', 'pnpm format',
                          'python3 scripts/skill-validate.py', 'python3 scripts/check-hook-paths',
                          'systemd-run --user -p CPUQuota=200% -- git status',
                          "cat > brief.txt <<'EOF'\npytest tests\nEOF"))):

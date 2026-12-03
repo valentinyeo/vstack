@@ -183,7 +183,7 @@ class ShipGate(unittest.TestCase):
     def test_non_shipping_commands_never_wait_on_setup(self):
         repo = self.repo({'app.py': 'feature\n'})
         for command in ('git status', 'git commit -m wip', 'git log --oneline', 'ls',
-                        'cat app.py', 'gh pr checks 12', 'echo git push',
+                        'cat app.py', 'gh api repos/o/r/pulls/123', 'echo git push',
                         "cat > notes.txt <<'EOF'\ngit push\nEOF"):
             with self.subTest(command=command):
                 self.assert_allowed(command, cwd=repo)

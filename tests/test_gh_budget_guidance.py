@@ -9,7 +9,9 @@ pointing at nothing. These tests hold the paths, the file contents and the helpe
 import os
 import stat
 import subprocess
+import types
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -62,6 +64,40 @@ class BudgetGuidanceTests(unittest.TestCase):
         self.assertIn('SHARE=${VSTACK_DIR:-$HOME/.local/share/vstack}', text)
         self.assertIn('ln -sfn "$ROOT" "$SHARE"', text,
                       "install no longer exposes %s via the shared checkout link" % INSTALLED)
+
+
+class WaitChecksEnvironment(unittest.TestCase):
+    def load_helper(self):
+        module = types.ModuleType('wait_checks')
+        exec(compile(WAIT_CHECKS.read_text(), str(WAIT_CHECKS), 'exec'), module.__dict__)
+        return module
+
+    def test_default_gh_ignores_gh_real_and_keeps_explicit_test_override(self):
+        for override, expected in ((None, 'gh'), ('', 'gh'), ('/tmp/fake-gh', '/tmp/fake-gh')):
+            env = {'GH_REAL': '/usr/bin/gh.real'}
+            if override is not None:
+                env['GH_WAIT_CHECKS_GH'] = override
+            with self.subTest(override=override), patch.dict(os.environ, env, clear=True):
+                module = self.load_helper()
+                with patch.object(module.subprocess, 'run') as run:
+                    run.return_value = subprocess.CompletedProcess([], 0, 'passed', '')
+                    self.assertEqual(module.read_once('o/r', '12'), (0, 'passed', ''))
+                self.assertEqual(run.call_args.args[0][0], expected)
+
+    def test_budget_name_defaults_to_multibot_and_preserves_explicit_name(self):
+        cases = (({'MULTIBOT_SESSION_ID': '12345678-abcdef'}, 'mb-12345678'),
+                 ({'MULTIBOT_SESSION_ID': 'short'}, 'mb-short'),
+                 ({'MULTIBOT_SESSION_ID': '12345678', 'HT_SESSION_NAME': 'owner'}, 'owner'),
+                 ({}, None))
+        for env, expected in cases:
+            with self.subTest(env=env), patch.dict(os.environ, env, clear=True):
+                module = self.load_helper()
+                with patch.object(module.subprocess, 'run') as run:
+                    run.return_value = subprocess.CompletedProcess([], 0, '', '')
+                    module.read_once('o/r', '12')
+                child_env = run.call_args.kwargs['env']
+                self.assertEqual(child_env.get('HT_SESSION_NAME'), expected)
+                self.assertEqual(dict(os.environ), env, 'helper must not mutate its parent environment')
 
 
 if __name__ == "__main__":

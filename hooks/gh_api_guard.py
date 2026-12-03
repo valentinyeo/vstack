@@ -1,0 +1,253 @@
+#!/usr/bin/env python3
+"""Shared GitHub API conduct checks for shell hooks and agent-loop."""
+from pathlib import Path
+import re
+import shlex
+import sys
+
+RULE = 'GitHub API conduct: '
+REST = 'Use cached REST: gh api repos/<owner>/<repo>/...'
+WAIT = '~/.local/share/vstack/tools/gh-wrapper/wait-checks <owner>/<repo> <pr>'
+HELP = {'--help', '-h', '--version', '-V'}
+SHELLS = ('sh', 'bash', 'zsh')
+READS = {
+    'list': 'gh api "repos/<owner>/<repo>/pulls?state=open&per_page=30"',
+    'view': 'gh api repos/<owner>/<repo>/pulls/<n>',
+    'checks': 'gh api repos/<owner>/<repo>/commits/<sha>/check-runs or ' + WAIT,
+    'status': 'gh api "repos/<owner>/<repo>/pulls?state=open"',
+}
+WRAPPERS = {
+    'env': {'-u', '--unset', '-C', '--chdir'}, 'export': set(), 'command': set(), 'exec': {'-a'},
+    'timeout': {'-s', '--signal', '-k', '--kill-after'}, 'nice': {'-n'},
+    'sudo': {'-u', '-g'}, 'nohup': set(), 'rtk': set(), 'setsid': set(),
+    'time': {'-f', '--format', '-o', '--output'}, 'stdbuf': {'-i', '-o', '-e'},
+    'systemd-run': {'-p', '--property', '-u', '--unit', '--setenv'},
+}
+HOST = re.compile(r'\bapi\.github\.com\b', re.I)
+
+
+def _without_heredocs(command):
+    lines, delimiters = [], []
+    for line in command.splitlines():
+        if delimiters:
+            if line.strip() == delimiters[0]:
+                delimiters.pop(0)
+            continue
+        delimiters.extend(re.findall(r"<<-?\s*['\"]?(\w+)['\"]?", line))
+        lines.append(line)
+    return '\n'.join(lines)
+
+
+def _sub_end(text, start, closing):
+    """Find a substitution's end without treating quoted parentheses as syntax."""
+    i, quote, balance = start, None, 1
+    while i < len(text):
+        char = text[i]
+        if char == '\\' and quote != "'":
+            i += 2
+            continue
+        if quote != "'" and text.startswith('$(', i):
+            i = _sub_end(text, i + 2, ')') + 1
+            continue
+        if char == closing and closing == '`' and quote is None:
+            return i
+        if char == '`' and quote != "'":
+            i = _sub_end(text, i + 1, '`') + 1
+            continue
+        if char in "\"'" and (quote is None or quote == char):
+            quote = None if quote else char
+        elif quote is None and closing == ')':
+            balance += (char == '(') - (char == ')')
+            if balance == 0:
+                return i
+        i += 1
+    return len(text)
+
+
+def _substitutions(command):
+    text, nested, quote, i = [], {}, None, 0
+    while i < len(command):
+        char = command[i]
+        if char == '\\' and quote != "'":
+            text.append(command[i:i + 2])
+            i += 2
+            continue
+        if quote != "'" and (command.startswith('$(', i) or char == '`'):
+            start = i + (2 if char == '$' else 1)
+            end = _sub_end(command, start, ')' if char == '$' else '`')
+            marker = f'__gh_sub_{len(nested)}__'
+            nested[marker] = command[start:end]
+            text.append(marker)
+            i = end + 1
+            continue
+        if char in "\"'" and (quote is None or quote == char):
+            quote = None if quote else char
+        text.append(char)
+        i += 1
+    return ''.join(text), nested
+
+
+def _unwrap(args):
+    while args:
+        if re.match(r'^\w+=', args[0]):
+            args = args[1:]
+            continue
+        name = Path(args[0]).name
+        if name not in WRAPPERS:
+            break
+        args = args[1:]
+        while args and args[0].startswith('-'):
+            flag, args = args[0], args[1:]
+            if flag in WRAPPERS[name]:
+                args = args[1:]
+        if name == 'nice' and args and re.fullmatch(r'[+-]?\d+', args[0]):
+            args = args[1:]
+        if name == 'timeout':
+            args = args[1:]
+    return args
+
+
+def _invocations(command, depth=0, loop=False):
+    """Yield (argv, in_loop), including executed shell strings and substitutions."""
+    if depth > 4 or not isinstance(command, str):
+        return
+    command, nested = _substitutions(_without_heredocs(command))
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=';&|()\n')
+    lexer.whitespace = ' \t\r'
+    lexer.whitespace_split = True
+    try:
+        words = list(lexer)
+    except ValueError:
+        return
+    groups = [[]]
+    for word in words:
+        if word and all(c in ';&|()\n' for c in word):
+            groups.append([])
+        else:
+            groups[-1].append(word)
+    level = 0
+    for args in groups:
+        for_header = False
+        while args and args[0] in ('while', 'until', 'for', 'do', 'done', 'if', 'then', 'else', 'elif', '{', '}', '!'):
+            keyword, args = args[0], args[1:]
+            for_header |= keyword == 'for'
+            level += (keyword in ('while', 'until', 'for')) - (keyword == 'done' and level > 0)
+        if not args:
+            continue
+        for marker, body in nested.items():
+            if any(marker in arg for arg in args):
+                yield from _invocations(body, depth + 1, loop or level > 0)
+        if for_header:
+            continue
+        # Retain assignments for cache-bypass detection before removing wrappers.
+        original, args = args, _unwrap(args)
+        if not args:
+            yield original, loop or level > 0
+            continue
+        name, rest = Path(args[0]).name, args[1:]
+        if name in ('echo', 'printf', 'grep', 'rg') or (name == 'git' and 'commit' in rest):
+            continue
+        if any(arg in HELP for arg in rest):
+            continue
+        yield original, loop or level > 0
+        if name in SHELLS:
+            for i, arg in enumerate(rest[:-1]):
+                if arg.startswith('-') and not arg.startswith('--') and 'c' in arg:
+                    yield from _invocations(rest[i + 1], depth + 1, loop or level > 0)
+        if name == 'watch':
+            while rest and rest[0].startswith('-'):
+                flag, rest = rest[0], rest[1:]
+                if flag in ('-n', '--interval'):
+                    rest = rest[1:]
+            yield from _invocations(' '.join(rest), depth + 1, True)
+
+
+def _gh_args(args):
+    rest = args[1:]
+    while rest and rest[0].startswith('-'):
+        flag, rest = rest[0], rest[1:]
+        if flag in ('-R', '--repo', '--hostname', '--config'):
+            rest = rest[1:]
+    return rest
+
+
+def uses_github(command) -> bool:
+    for original, _ in _invocations(command):
+        args = _unwrap(original)
+        if not args:
+            continue
+        if Path(args[0]).name in ('gh', 'gh.real'):
+            if _gh_args(args)[:1] not in (['budget'], ['auth']):
+                return True
+        elif Path(args[0]).name not in (*SHELLS, 'watch') and any(HOST.search(arg) for arg in args):
+            return True
+    return False
+
+
+def gh_api_block(command, depth=0) -> str | None:
+    for original, loop in _invocations(command, depth):
+        args = _unwrap(original)
+        env_args = original[:len(original) - len(args)]
+        if any(arg in ('GH_WRAPPER_NO_CACHE=1', 'GH_WRAPPER_TTL=0') for arg in env_args):
+            return RULE + 'shared cache bypass is forbidden. ' + REST
+        if not args:
+            continue
+        name, rest = Path(args[0]).name, _gh_args(args)
+        host = name not in (*SHELLS, 'watch') and any(HOST.search(arg) for arg in args)
+        if loop and ((name in ('gh', 'gh.real') and rest[:1] != ['budget']) or host):
+            return RULE + f'no shell polling loops hitting GitHub. Use {WAIT} or ~/.local/bin/agent-loop start --every 5m ...'
+        if name == 'gh.real' or args[0].endswith('gh-release/gh') or (name == 'gh' and '--no-cache' in args):
+            return RULE + 'shared cache bypass is forbidden. ' + REST
+        if name == 'gh' and rest[:1] == ['pr'] and len(rest) > 1 and rest[1] in READS:
+            return RULE + 'GraphQL PR reads are forbidden. Use cached REST: ' + READS[rest[1]]
+        if name == 'gh' and rest[:1] == ['api'] and any(arg in ('graphql', '/graphql') for arg in rest[1:]):
+            return RULE + 'raw GraphQL is forbidden. ' + REST
+        if host and (name in ('curl', 'wget', 'http', 'https', 'xh', 'httpie', 'node') or name.startswith('python')):
+            return RULE + 'direct api.github.com HTTP calls are forbidden. ' + REST
+    return None
+
+
+def self_test():
+    # Past calls.tsv PR reads and ps.txt polling commands from VSTA-403.
+    blocked = (
+        'gh pr view 93 --repo valentinyeo/multibot --json state,mergeStateStatus,statusCheckRollup',
+        'gh pr list --state open', 'gh pr checks 123', 'gh pr status',
+        'gh -R owner/repo pr view 4086', 'gh --repo=owner/repo pr list',
+        'gh api graphql', 'gh api /graphql', 'curl https://api.github.com/repos/o/r/pulls',
+        '/usr/bin/gh.real api repos/o/r/pulls', '/opt/gh-release/gh pr list',
+        'GH_WRAPPER_NO_CACHE=1 gh api repos/o/r/pulls', 'env GH_WRAPPER_TTL=0 gh run list',
+        'gh api --no-cache repos/o/r/pulls', 'while true; do gh run list; sleep 10; done',
+        'for n in 1 2; do gh api repos/o/r/pulls/$n; done', 'until gh run list; do sleep 10; done',
+        'watch -n 10 "gh run list"', "bash -lc 'gh pr view 4086'",
+        'echo "$(gh pr list)"', 'echo `gh pr checks 123`', 'x=$(echo "$(gh pr view 93)")',
+    )
+    safe = (
+        'gh api repos/valentinyeo/vstack/pulls?state=open', 'gh api repos/valentinyeo/vstack/pulls/469',
+        'gh api repos/valentinyeo/vstack/commits/abc1234/check-runs',
+        'gh api -X PUT repos/o/r/pulls/12/merge -f merge_method=squash',
+        *(f'gh pr {action} 12' for action in ('merge', 'create', 'edit', 'comment', 'ready', 'close', 'diff', 'checkout')),
+        'gh run list -R valentinyeo/vstack --limit 5', 'gh run view 12345',
+        'gh release list', 'gh release view v1.0', 'gh budget', 'gh auth status',
+        WAIT, 'gh pr view --help', 'echo gh pr list', 'printf "gh pr view"',
+        'grep -rn "gh pr view" scripts', 'rg "gh pr list"', 'git commit -m "block gh pr view"',
+        "cat <<'EOF'\ngh pr list\nEOF", "echo '$(gh pr list)'", 'while true; do gh budget; done',
+    )
+    for command in blocked:
+        assert (gh_api_block(command) or '').startswith(RULE), command
+    for shell in SHELLS:
+        assert gh_api_block(f"{shell} -lc 'gh pr view 4086'")
+    for tool in ('curl', 'wget', 'http', 'https', 'xh', 'httpie', 'node', 'python3'):
+        assert gh_api_block(f'{tool} https://api.github.com/repos/o/r/pulls')
+    for command in safe:
+        assert gh_api_block(command) is None, command
+    for command in ('gh api repos/o/r/pulls/12', "bash -lc 'gh run list'", 'echo $(gh api repos/o/r/pulls)'):
+        assert uses_github(command), command
+    for command in ('gh budget', 'gh auth status', 'gh --help', 'gh --version', 'echo gh api',
+                    'grep api.github.com notes', "bash -lc 'echo api.github.com'",
+                    "cat <<'EOF'\ngh api repos/o/r/pulls\nEOF"):
+        assert not uses_github(command), command
+    print('gh_api_guard self-test ok')
+
+
+if __name__ == '__main__' and '--self-test' in sys.argv:
+    self_test()

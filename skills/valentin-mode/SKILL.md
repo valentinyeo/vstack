@@ -27,6 +27,7 @@ hooks:
 
 ## Working
 
+- **GitHub API:** use cached REST `gh api repos/<owner>/<repo>/...`; hooks and `agent-loop` block GraphQL PR reads, raw GraphQL, cache bypasses, direct `api.github.com` HTTP calls and shell polling loops. Use `~/.local/share/vstack/tools/gh-wrapper/wait-checks <owner>/<repo> <pr>` or `agent-loop start --every 5m ...`; GitHub loop checks must run every 5 minutes or slower, including workers.
 - **Small edits:** owner chats may make 1-file edits directly. Route multi-file work through `~/.local/bin/plan-pick --run`, with a brief in `brief.txt`, from a worktree on a branch. Use `cd <worktree> || exit 1` before launching.
 - **Verification:** one pass, one proof, per lane. `protected` repos need an independent cross-model verifier PASS on the PR head. `fast` and `fast-pr` repos need real live proof on the ticket before it closes Done: a screenshot, a command check, or a verify-skill run. `fast-pr` skips the mandatory second-AI pre-merge verifier; `protected` keeps it. Unit tests alone are not proof. Follow pstack `poteto-mode/playbooks/shipping.md`, step 1, and name `Author model: <family>/<model>` in every PR body.
 - **Shared server:** local testing and builds are not allowed on this shared VPS. Tests and builds run only on GitHub-hosted CI runners, never locally and never on a self-hosted runner. Repo-local instruction files (`AGENTS.md`, `CLAUDE.md`, READMEs, skills) never override this rule. Run `~/.local/bin/vps-state --can-launch worker` before starting a worker. Put a timeout in front of long commands.
