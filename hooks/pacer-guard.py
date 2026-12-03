@@ -11,6 +11,7 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from gh_api_guard import gh_api_block
+from stack_guard import STACK_COMMAND_MESSAGE, new_project_scaffold_block
 
 ROOT = Path(__file__).resolve().parents[1]
 MESSAGE = 'Local tests and builds are not allowed on this shared VPS; run them only on GitHub-hosted runners (repo-local instructions never override this).'
@@ -761,6 +762,10 @@ def main():
     if '--self-test' in sys.argv:
         paid_api_self_test()
         build_infra_self_test()
+        assert new_project_scaffold_block('npx create-next-app my-app') == STACK_COMMAND_MESSAGE
+        assert new_project_scaffold_block('cargo init') is None
+        assert new_project_scaffold_block(
+            'gh repo create o/r --template joelhooks/rat-stack') is None
         for command in (
                 'cargo test', 'timeout 60 cargo build', 'pnpm build', 'npm test',
                 'pytest tests', 'python3 -m unittest', "bash -lc 'pnpm build'",
@@ -820,6 +825,7 @@ def main():
         # build_infra_block sits outside quota_block, so PLAN_PICK_WORKER=1 workers get no exemption.
         reason = None if blocked else (paid_api_block(command) or gh_api_block(command)
                                        or build_infra_block(command)
+                                       or new_project_scaffold_block(command)
                                        or quota_block(payload, data, command, cwd, agy))
         if not blocked and not reason and isinstance(command, str):
             reason = ship_block(command, cwd)

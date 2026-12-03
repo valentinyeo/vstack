@@ -36,6 +36,9 @@ import re
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from stack_guard import STACK_REPLY_MESSAGE, off_stack_new_project_pitches  # noqa: E402
+
 KEY = re.compile(r"(?<![A-Za-z0-9_/-])([A-Z]{2,6}-\d{2,6})(?![A-Za-z0-9_])")
 FENCE = re.compile(r"^[ ]{0,3}(?:(?P<backticks>`{3,})(?!`)[^`\n]*|(?P<tildes>~{3,})(?!~)[^\n]*)"
                    r"(?:\n|\Z).*?(?:^[ ]{0,3}(?:(?P=backticks)`*|(?P=tildes)~*)[ \t]*(?:\n|\Z)|\Z)",
@@ -332,6 +335,9 @@ def reason(payload):
     builds = build_location_asks(text)
     if builds:
         why.append(BUILD_LOCATION_MESSAGE.format(phrases="; ".join(f'"{line}"' for line in builds)))
+    stacks = off_stack_new_project_pitches(visible(text))
+    if stacks:
+        why.append(STACK_REPLY_MESSAGE.format(phrases="; ".join(f'"{line}"' for line in stacks)))
     return "\n".join(why)
 
 
@@ -499,6 +505,10 @@ def self_test():
         bad.append("the matched build ask is quoted verbatim")
     if reason({"last_assistant_message": "Where should we build the binary?"}) == "":
         bad.append("reason drops the build location ask")
+    if reason({"last_assistant_message": "Let's scaffold a new Next.js app."}) == "":
+        bad.append("reason drops the off-stack new project pitch")
+    if reason({"last_assistant_message": "Let's start the new web app on ratstack.sh."}) != "":
+        bad.append("reason blocks the Rat Stack default")
     try:
         reason({"last_assistant_message": "SOFT-3072 is first"})
     except Exception as exc:

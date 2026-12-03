@@ -45,7 +45,7 @@ hooks:
 - **Decisions:** Follow pstack `principle-never-block-on-the-human` on every bug report and reversible task: when Valentin reports a bug (even when phrased as "investigate") and there is a clear fix with no decision below, file the ticket, fix it, verify it, and ship it immediately without stopping to ask for go-ahead. Valentin decides only money, keys, deleting live data, and exposing an existing private repo with customer or proprietary product code. For those four gates, ask once with your pick. Make reversible design choices yourself; show needs-design variants before building.
 - **Public repos:** default new scaffolding and tool repos to public to save GitHub minutes, and always scrub secrets, credentials, personal emails, customer data, and private host details before pushing. Never block to ask whether to make scaffolding public or whether to scrub sensitive data; follow pstack Never Block on the Human. Start with `new-public-repo`, never GitHub's template or fork button. No commit carries a real email.
 - **GitHub billing:** when checks fail with "recent account payments have failed", note it once on the ticket. Never verify on this server or merge around the check.
-- **Cloudflare:** new work starts from https://github.com/joelhooks/rat-stack.
+- **New projects (Rust or Rat Stack):** default every new project to **Rust** or **Rat Stack** (ratstack.sh / https://github.com/joelhooks/rat-stack) because strict rules and types give much stronger AI coding (Cloudflare web apps always start from Rat Stack). Only pick something else when Rust and Rat Stack genuinely do not fit: small scripts may use Python, small Windows tools may use Zig, and any other stack needs a clear reason why neither fits plus Valentin's go-ahead.
 
 ## Designing
 
