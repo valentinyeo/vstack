@@ -35,6 +35,11 @@ session, including `PLAN_PICK_WORKER=1` workers.
    defaults it to `mb-<first 8 characters of MULTIBOT_SESSION_ID>` for a Multibot session.
 5. Merge with `gh api -X PUT repos/O/R/pulls/N/merge -f merge_method=squash`.
    PR writes, diffs, checkouts, runs, releases and auth commands remain allowed.
+   Download CI artifacts with `gh run download <run-id> -R <owner>/<repo> -D <dir>` and logs
+   with `gh run view <run-id> --log` (or `--log-failed`), never binary `gh api
+   .../actions/artifacts/<id>/zip`, `.../actions/runs/<id>/logs`, `.../zipball` or
+   `.../tarball`. The hook blocks those because `/usr/bin/gh` crashes decoding the binary
+   zip stream as UTF-8. Artifact JSON listings and metadata still pass through `gh api`.
 6. Check your own use with `gh budget`: this session's count, the busiest sessions this hour,
    and live rate-limit headroom.
 7. At 300 calls in an hour a warn line names you. At 600 a read is refused with exit 75 until

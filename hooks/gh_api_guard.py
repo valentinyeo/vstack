@@ -29,6 +29,20 @@ API_VALUES = {
     '-H', '--header', '-q', '--jq', '--hostname', '--cache', '--input', '--preview',
     '-t', '--template',
 }
+# Every `gh api` flag whose next word is a value, so the endpoint path is never a flag value.
+API_VALUE_FLAGS = API_VALUES | {'-X', '--method', '-f', '-F', '--field', '--raw-field'}
+# Binary endpoints /usr/bin/gh crashes on: it decodes the download with text=True.
+API_BINARY = (
+    (re.compile(r'/actions/artifacts/[^/]+/zip$', re.I),
+     RULE + 'gh api on binary artifact zip crashes /usr/bin/gh with a UTF-8 decode error. '
+     'Use: gh run download <run-id> -R <owner>/<repo> [-n <artifact>] -D <dir>'),
+    (re.compile(r'/actions/runs/[^/]+/(?:attempts/[^/]+/)?logs$', re.I),
+     RULE + 'gh api on binary run logs zip crashes /usr/bin/gh with a UTF-8 decode error. '
+     'Use: gh run view <run-id> -R <owner>/<repo> --log (or --log-failed)'),
+    (re.compile(r'/(?:zipball|tarball)(?:/.*)?$', re.I),
+     RULE + 'gh api on binary zipball/tarball crashes /usr/bin/gh with a UTF-8 decode error. '
+     'Use git archive or gh release download instead.'),
+)
 
 
 def _without_heredocs(command):
@@ -200,6 +214,39 @@ def _api_missing_method(rest):
     return None
 
 
+def _api_path(rest):
+    """Return the endpoint path of `gh api`, skipping flag names and their values."""
+    args, i = rest[1:], 0
+    while i < len(args):
+        arg = args[i]
+        name, has_equals, _ = arg.partition('=')
+        if arg in API_VALUE_FLAGS:
+            i += 2
+        elif has_equals and name in API_VALUE_FLAGS:
+            i += 1
+        elif len(arg) > 2 and arg[0] == '-' and arg[:2] in API_VALUE_FLAGS:
+            i += 1
+        elif arg.startswith('-'):
+            i += 1
+        else:
+            return arg
+    return None
+
+
+def _api_binary_endpoint(rest):
+    """Block binary artifact, log and archive downloads through `gh api` (VSTA-406)."""
+    if rest[:1] != ['api']:
+        return None
+    path = _api_path(rest)
+    if not path:
+        return None
+    path = re.sub(r'\?.*$', '', path).rstrip('/')
+    for pattern, message in API_BINARY:
+        if pattern.search(path):
+            return message
+    return None
+
+
 def uses_github(command) -> bool:
     for original, _ in _invocations(command):
         args = _unwrap(original)
@@ -232,9 +279,9 @@ def gh_api_block(command, depth=0) -> str | None:
         if name == 'gh' and rest[:1] == ['api'] and any(arg in ('graphql', '/graphql') for arg in rest[1:]):
             return RULE + 'raw GraphQL is forbidden. ' + REST
         if name == 'gh':
-            missing = _api_missing_method(rest)
-            if missing:
-                return missing
+            for reason in (_api_missing_method(rest), _api_binary_endpoint(rest)):
+                if reason:
+                    return reason
         if host and (name in ('curl', 'wget', 'http', 'https', 'xh', 'httpie', 'node') or name.startswith('python')):
             return RULE + 'direct api.github.com HTTP calls are forbidden. ' + REST
     return None
@@ -260,6 +307,13 @@ def self_test():
         'gh api repos/o/r/pulls -F draft=true',
         'gh api repos/o/r/pulls -ftitle=Fix',
         'gh api -H "Accept: application/vnd.github+json" repos/o/r/pulls -f title=Fix',
+        # VSTA-406: binary downloads crash /usr/bin/gh with a UTF-8 decode error.
+        'gh api repos/valentinyeo/postbox/actions/artifacts/12345/zip',
+        'gh api /repos/valentinyeo/postbox/actions/artifacts/12345/zip > out.zip',
+        'gh api repos/valentinyeo/postbox/actions/runs/999/logs',
+        'gh api repos/valentinyeo/postbox/actions/runs/999/attempts/2/logs',
+        'gh api repos/valentinyeo/postbox/zipball/main',
+        'gh api repos/valentinyeo/postbox/tarball/v1.0',
     )
     safe = (
         'gh api repos/valentinyeo/vstack/pulls?state=open', 'gh api repos/valentinyeo/vstack/pulls/469',
@@ -268,6 +322,12 @@ def self_test():
         *(f'gh pr {action} 12' for action in ('merge', 'create', 'edit', 'comment', 'ready', 'close', 'diff', 'checkout')),
         'gh run list -R valentinyeo/vstack --limit 5', 'gh run view 12345',
         'gh release list', 'gh release view v1.0', 'gh budget', 'gh auth status',
+        'gh run download 999 -R valentinyeo/postbox -n verify-evidence -D /tmp/out',
+        'gh run view 999 -R valentinyeo/postbox --log-failed',
+        'gh release download v1.0 -R valentinyeo/postbox',
+        'gh api repos/valentinyeo/postbox/actions/artifacts',
+        'gh api repos/valentinyeo/postbox/actions/runs/999/artifacts',
+        'gh api repos/valentinyeo/postbox/actions/artifacts/12345',
         WAIT, 'gh pr view --help', 'echo gh pr list', 'printf "gh pr view"',
         'gh api -X POST repos/hypertask-ai/hypertask/pulls -f title="Fix" -f head="feat/x" -f base="production"',
         'gh api --method POST repos/o/r/pulls -f title=Fix',

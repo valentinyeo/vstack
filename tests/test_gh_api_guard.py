@@ -50,6 +50,23 @@ IMPLICIT_POST = (
     'gh api -H "Accept: application/vnd.github+json" repos/o/r/pulls -f title=Fix',
     'gh api repos/o/r/pulls -f title=Fix --jq .title',
 )
+# VSTA-406: binary zip/log/archive downloads crash /usr/bin/gh decoding the stream as UTF-8.
+BINARY_DOWNLOAD = (
+    'gh api repos/valentinyeo/postbox/actions/artifacts/12345/zip',
+    'gh api /repos/valentinyeo/postbox/actions/artifacts/12345/zip > out.zip',
+    'gh api repos/valentinyeo/postbox/actions/runs/999/logs',
+    'gh api repos/valentinyeo/postbox/actions/runs/999/attempts/2/logs',
+    'gh api repos/valentinyeo/postbox/zipball/main',
+    'gh api repos/valentinyeo/postbox/tarball/v1.0',
+)
+BINARY_DOWNLOAD_WORKING = (
+    'gh run download 999 -R valentinyeo/postbox -n verify-evidence -D /tmp/out',
+    'gh run view 999 -R valentinyeo/postbox --log-failed',
+    'gh release download v1.0 -R valentinyeo/postbox',
+    'gh api repos/valentinyeo/postbox/actions/artifacts',
+    'gh api repos/valentinyeo/postbox/actions/runs/999/artifacts',
+    'gh api repos/valentinyeo/postbox/actions/artifacts/12345',
+)
 EXPLICIT_METHOD = (
     'gh api -X POST repos/hypertask-ai/hypertask/pulls -f title="Fix" -f head="feat/x" -f base="production"',
     'gh api --method POST repos/o/r/pulls -f title=Fix',
@@ -204,6 +221,78 @@ class ImplicitPostRegression(unittest.TestCase):
                 capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads(result.stdout), {'decision': 'allow'})
+
+
+class BinaryDownloadRegression(unittest.TestCase):
+    """VSTA-406: `gh api` binary downloads must point at `gh run download` and `gh run view --log`."""
+
+    def test_artifact_zip_points_at_run_download(self):
+        reason = GUARD.gh_api_block(BINARY_DOWNLOAD[0])
+        self.assertIn('gh run download <run-id> -R <owner>/<repo>', reason)
+        self.assertIn('UTF-8 decode error', reason)
+
+    def test_run_logs_point_at_run_view_log(self):
+        for command in BINARY_DOWNLOAD[2:4]:
+            with self.subTest(command=command):
+                reason = GUARD.gh_api_block(command)
+                self.assertIn('gh run view <run-id> -R <owner>/<repo> --log', reason)
+
+    def test_source_archive_points_at_archive_tools(self):
+        for command in BINARY_DOWNLOAD[4:]:
+            with self.subTest(command=command):
+                reason = GUARD.gh_api_block(command)
+                self.assertIn('Use git archive or gh release download instead.', reason)
+
+    def test_artifact_json_listings_and_metadata_still_pass(self):
+        for command in BINARY_DOWNLOAD_WORKING:
+            with self.subTest(command=command):
+                self.assertIsNone(GUARD.gh_api_block(command), command)
+
+    def test_flag_values_are_never_read_as_the_endpoint_path(self):
+        for command in ('gh api -H "Accept: application/zip" repos/o/r/pulls',
+                        'gh api --jq .zipball repos/o/r/pulls',
+                        'gh api -X GET repos/o/r/pulls/1 -f body=zipball',
+                        'gh api -X GET -fnothing=zipball repos/o/r/pulls'):
+            with self.subTest(command=command):
+                self.assertIsNone(GUARD.gh_api_block(command), command)
+        self.assertIn('binary artifact zip',
+                      GUARD.gh_api_block('gh api -X GET repos/o/r/actions/artifacts/1/zip'))
+
+    def test_pacer_guard_blocks_binary_downloads_for_workers(self):
+        for worker in ('0', '1'):
+            payload = json.dumps({'tool_input': {'command': BINARY_DOWNLOAD[0]}})
+            with self.subTest(worker=worker):
+                result = subprocess.run(
+                    [sys.executable, str(HOOK), '--harness', 'claude'], input=payload,
+                    capture_output=True, text=True,
+                    env={**os.environ, 'PLAN_PICK_WORKER': worker}, timeout=10)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn('gh run download', result.stderr)
+
+    def test_every_harness_blocks_workers_and_allows_the_fix(self):
+        payloads = {
+            'claude': lambda command: {'tool_input': {'command': command}},
+            'codex': lambda command: {'arguments': json.dumps({'cmd': command})},
+            'agy': lambda command: {'toolCall': {'args': {'CommandLine': command}}},
+        }
+        for worker in ('0', '1'):
+            for harness, payload in payloads.items():
+                for command in BINARY_DOWNLOAD:
+                    with self.subTest(worker=worker, harness=harness, command=command):
+                        result = subprocess.run(
+                            [sys.executable, str(HOOK), '--harness', harness],
+                            input=json.dumps(payload(command)), capture_output=True, text=True,
+                            env={**os.environ, 'PLAN_PICK_WORKER': worker}, timeout=10)
+                        self.assertIn('GitHub API conduct', result.stdout + result.stderr)
+                        if harness != 'agy':
+                            self.assertEqual(result.returncode, 2, result.stderr)
+                for command in BINARY_DOWNLOAD_WORKING:
+                    with self.subTest(worker=worker, harness=harness, allow=command):
+                        result = subprocess.run(
+                            [sys.executable, str(HOOK), '--harness', harness],
+                            input=json.dumps(payload(command)), capture_output=True, text=True,
+                            env={**os.environ, 'PLAN_PICK_WORKER': worker}, timeout=10)
+                        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 class GitHubHook(unittest.TestCase):
