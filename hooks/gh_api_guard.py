@@ -214,8 +214,8 @@ def _api_missing_method(rest):
     return None
 
 
-def _api_path(rest):
-    """Return the endpoint path of `gh api`, skipping flag names and their values."""
+def _api_option_words(rest):
+    """Yield `gh api` words that are not a flag's value, so a jq filter or header never reads as a flag."""
     args, i = rest[1:], 0
     while i < len(args):
         arg = args[i]
@@ -226,11 +226,14 @@ def _api_path(rest):
             i += 1
         elif len(arg) > 2 and arg[0] == '-' and arg[:2] in API_VALUE_FLAGS:
             i += 1
-        elif arg.startswith('-'):
-            i += 1
         else:
-            return arg
-    return None
+            yield arg
+            i += 1
+
+
+def _api_path(rest):
+    """Return the endpoint path of `gh api`, skipping flag names and their values."""
+    return next((word for word in _api_option_words(rest) if not word.startswith('-')), None)
 
 
 def _api_binary_endpoint(rest):
@@ -244,6 +247,17 @@ def _api_binary_endpoint(rest):
     for pattern, message in API_BINARY:
         if pattern.search(path):
             return message
+    return None
+
+
+def _api_unbounded_pagination(rest):
+    """Block `gh api --paginate/--slurp`, which fires dozens of calls in one command (VSTA-414)."""
+    if rest[:1] != ['api']:
+        return None
+    for arg in _api_option_words(rest):
+        if arg in ('--paginate', '--slurp'):
+            return (RULE + 'unbounded gh api --paginate/--slurp is forbidden on this shared host. '
+                    'Fetch one bounded page instead: gh api "repos/<owner>/<repo>/...?per_page=30"')
     return None
 
 
@@ -278,8 +292,12 @@ def gh_api_block(command, depth=0) -> str | None:
             return RULE + 'GraphQL PR reads are forbidden. Use cached REST: ' + READS[rest[1]]
         if name == 'gh' and rest[:1] == ['api'] and any(arg in ('graphql', '/graphql') for arg in rest[1:]):
             return RULE + 'raw GraphQL is forbidden. ' + REST
+        if name == 'gh' and rest[:2] == ['run', 'watch']:
+            return (RULE + 'gh run watch tight-polls GitHub and starves other repos. '
+                    f'Use {WAIT} or ~/.local/bin/agent-loop start --every 5m --once ...')
         if name == 'gh':
-            for reason in (_api_missing_method(rest), _api_binary_endpoint(rest)):
+            for reason in (_api_missing_method(rest), _api_binary_endpoint(rest),
+                           _api_unbounded_pagination(rest)):
                 if reason:
                     return reason
         if host and (name in ('curl', 'wget', 'http', 'https', 'xh', 'httpie', 'node') or name.startswith('python')):
@@ -314,6 +332,12 @@ def self_test():
         'gh api repos/valentinyeo/postbox/actions/runs/999/attempts/2/logs',
         'gh api repos/valentinyeo/postbox/zipball/main',
         'gh api repos/valentinyeo/postbox/tarball/v1.0',
+        # VSTA-414: gh run watch tight-polls and unbounded pagination starves other repos.
+        'timeout 1500 gh run watch --repo valentinyeo/multibot 47195483123 --exit-status --interval 30',
+        'gh run watch 12345', 'gh -R owner/repo run watch 12345', "bash -lc 'gh run watch 12345'",
+        'gh api --paginate repos/valentinyeo/vstack/pulls',
+        'gh api repos/valentinyeo/vstack/issues --paginate',
+        'gh api --slurp repos/valentinyeo/vstack/pulls',
     )
     safe = (
         'gh api repos/valentinyeo/vstack/pulls?state=open', 'gh api repos/valentinyeo/vstack/pulls/469',
@@ -321,6 +345,12 @@ def self_test():
         'gh api -X PUT repos/o/r/pulls/12/merge -f merge_method=squash',
         *(f'gh pr {action} 12' for action in ('merge', 'create', 'edit', 'comment', 'ready', 'close', 'diff', 'checkout')),
         'gh run list -R valentinyeo/vstack --limit 5', 'gh run view 12345',
+        'gh run view 47195483123 --log-failed',
+        'gh run rerun --repo valentinyeo/multibot 47195483123 --failed',
+        'gh run download 47195483123 -R valentinyeo/multibot',
+        'gh api "repos/valentinyeo/vstack/pulls?state=open&per_page=30"',
+        'gh api repos/valentinyeo/vstack/pulls --jq \'.[] | "--paginate"\'',
+        'gh api -H "X-Note: --slurp" repos/valentinyeo/vstack/pulls',
         'gh release list', 'gh release view v1.0', 'gh budget', 'gh auth status',
         'gh run download 999 -R valentinyeo/postbox -n verify-evidence -D /tmp/out',
         'gh run view 999 -R valentinyeo/postbox --log-failed',

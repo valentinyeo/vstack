@@ -78,6 +78,23 @@ EXPLICIT_METHOD = (
     'gh api repos/o/r/pulls --jq \'.[] | select(.title == "-f")\'',
     'gh api -X GET repos/o/r/pulls -H "X-Note: -f"',
 )
+# VSTA-414: `gh run watch` tight-polls and unbounded pagination starves other repos.
+WATCH_AND_PAGINATION = (
+    'timeout 1500 gh run watch --repo valentinyeo/multibot 47195483123 --exit-status --interval 30',
+    'gh run watch 12345', 'gh -R owner/repo run watch 12345',
+    "bash -lc 'gh run watch 12345'",
+    'gh api --paginate repos/valentinyeo/vstack/pulls',
+    'gh api repos/valentinyeo/vstack/issues --paginate',
+    'gh api --slurp repos/valentinyeo/vstack/pulls',
+)
+FAIR_SHARE_WORKING = (
+    'gh run view 47195483123 --log-failed',
+    'gh run rerun --repo valentinyeo/multibot 47195483123 --failed',
+    'gh run download 47195483123 -R valentinyeo/multibot',
+    'gh run list -R valentinyeo/multibot --limit 5',
+    'gh api "repos/valentinyeo/vstack/pulls?state=open&per_page=30"',
+    'gh api repos/valentinyeo/vstack/pulls --jq \'.[] | "--paginate"\'',
+)
 
 
 class GitHubApiGuard(unittest.TestCase):
@@ -293,6 +310,71 @@ class BinaryDownloadRegression(unittest.TestCase):
                             input=json.dumps(payload(command)), capture_output=True, text=True,
                             env={**os.environ, 'PLAN_PICK_WORKER': worker}, timeout=10)
                         self.assertEqual(result.returncode, 0, result.stderr)
+
+
+class FairShareRegression(unittest.TestCase):
+    """VSTA-414: `gh run watch` and unbounded pagination spend the shared token on one repo."""
+
+    def test_gh_run_watch_is_blocked(self):
+        command = WATCH_AND_PAGINATION[0]
+        reason = GUARD.gh_api_block(command)
+        self.assertIn('gh run watch tight-polls GitHub', reason)
+        self.assertIn('wait-checks <owner>/<repo> <pr>', reason)
+        self.assertIn('agent-loop start --every 5m', reason)
+
+    def test_every_watch_and_pagination_form_is_blocked(self):
+        for command in WATCH_AND_PAGINATION:
+            with self.subTest(command=command):
+                reason = GUARD.gh_api_block(command)
+                self.assertIsNotNone(reason, command)
+                self.assertIn('GitHub API conduct', reason)
+                self.assertTrue(GUARD.uses_github(command))
+
+    def test_pagination_message_names_one_bounded_page(self):
+        for command in WATCH_AND_PAGINATION[-3:]:
+            with self.subTest(command=command):
+                reason = GUARD.gh_api_block(command)
+                self.assertIn('unbounded gh api --paginate/--slurp is forbidden', reason)
+                self.assertIn('?per_page=30', reason)
+
+    def test_bounded_reads_and_run_inspection_still_pass(self):
+        for command in FAIR_SHARE_WORKING:
+            with self.subTest(command=command):
+                self.assertIsNone(GUARD.gh_api_block(command), command)
+
+    def test_pacer_guard_blocks_watch_for_workers_and_harnesses(self):
+        payloads = {
+            'claude': lambda command: {'tool_input': {'command': command}},
+            'agy': lambda command: {'toolCall': {'args': {'CommandLine': command}}},
+        }
+        for worker in ('0', '1'):
+            for harness, payload in payloads.items():
+                for command in WATCH_AND_PAGINATION:
+                    with self.subTest(worker=worker, harness=harness, command=command):
+                        result = subprocess.run(
+                            [sys.executable, str(HOOK), '--harness', harness],
+                            input=json.dumps(payload(command)), capture_output=True, text=True,
+                            env={**os.environ, 'PLAN_PICK_WORKER': worker}, timeout=10)
+                        self.assertIn('GitHub API conduct', result.stdout + result.stderr)
+                        if harness == 'agy':
+                            self.assertEqual(result.returncode, 0, result.stderr)
+                            self.assertEqual(json.loads(result.stdout)['decision'], 'deny')
+                        else:
+                            self.assertEqual(result.returncode, 2, result.stderr)
+                for command in FAIR_SHARE_WORKING:
+                    with self.subTest(worker=worker, harness=harness, allow=command):
+                        result = subprocess.run(
+                            [sys.executable, str(HOOK), '--harness', harness],
+                            input=json.dumps(payload(command)), capture_output=True, text=True,
+                            env={**os.environ, 'PLAN_PICK_WORKER': worker}, timeout=10)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_valentin_mode_explains_shared_host_fair_share(self):
+        body = (ROOT / 'skills/valentin-mode/SKILL.md').read_text()
+        for phrase in ('gh budget', 'gh run watch', 'per_page', '5,000/hr',
+                       'no worker exemption', 'only the owner chat watches CI'):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, body)
 
 
 class GitHubHook(unittest.TestCase):
