@@ -34,6 +34,11 @@ A goal-owning session that reports open gaps or a <100% scorecard and stops is b
 unless it armed a persistent recurring (once=false) agent-loop for its MULTIBOT_SESSION_ID, or the reply
 is explicitly `Blocked:` on Valentin. See hooks/mission_loop_guard.py.
 
+A reply that re-asks a policy decision the repo already settled and shipped is blocked too
+(VSTA-421), and the settled decision, its date and its live evidence are quoted back. The decisions
+live in `<repo>/.claude/reference/settled-decisions.json`, read from the hook payload's `cwd`.
+See hooks/settled_decisions_guard.py.
+
 Declared in skills/valentin-mode/SKILL.md's Stop hook. Reads the last assistant
 reply directly and fails open on missing or unreadable transcripts.
 
@@ -48,6 +53,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from mission_loop_guard import MISSION_LOOP_MESSAGE, mission_loop_violation  # noqa: E402
+from settled_decisions_guard import (SETTLED_DECISION_MESSAGE,  # noqa: E402
+                                     settled_decision_reasks)
 from stack_guard import STACK_REPLY_MESSAGE, off_stack_new_project_pitches  # noqa: E402
 
 KEY = re.compile(r"(?<![A-Za-z0-9_/-])([A-Z]{2,6}-\d{2,6})(?![A-Za-z0-9_])")
@@ -351,6 +358,7 @@ def reply_text(payload):
 
 def reason(payload):
     text = reply_text(payload)
+    cwd = payload.get("cwd") or os.getcwd()
     why = []
     found = bare_ids(text)
     if found:
@@ -379,6 +387,9 @@ def reason(payload):
     mission = mission_loop_violation(visible(text))
     if mission:
         why.append(MISSION_LOOP_MESSAGE.format(phrases="; ".join(f'"{line}"' for line in mission)))
+    settled = settled_decision_reasks(visible(text), cwd=cwd)
+    if settled:
+        why.append(SETTLED_DECISION_MESSAGE.format(details="; ".join(settled)))
     return "\n".join(why)
 
 
@@ -624,6 +635,24 @@ def self_test():
         with patch.dict(os.environ, env):
             if reason({'last_assistant_message': goal}):
                 bad.append('an armed recurring mission loop still blocks')
+        repo = Path(raw) / 'settled-repo'
+        (repo / '.git').mkdir(parents=True)
+        (repo / '.claude/reference').mkdir(parents=True)
+        (repo / '.claude/reference/settled-decisions.json').write_text(json.dumps({
+            'version': 1, 'decisions': [{
+                'id': 'auto-release-option', 'decidedDate': '2026-12-02',
+                'decision': 'Option 1 auto-release is settled.',
+                'liveEvidence': 'PR #4106 merged and live.',
+                'reaskPatterns': [r'option\s*1\s*(?:vs\.?|or)\s*option\s*2.*auto[- ]?release'],
+            }],
+        }))
+        with patch.dict(os.environ, {'SETTLED_DECISIONS_PATH': ''}):
+            reask = 'Should we pick Option 1 vs Option 2 for auto-release?'
+            if 'PR #4106' not in reason({'cwd': str(repo), 'last_assistant_message': reask}):
+                bad.append('a settled decision re-ask is blocked with its live evidence')
+            if reason({'cwd': str(repo / 'src'),
+                       'last_assistant_message': 'Option 1 auto-release is already settled.'}):
+                bad.append('a settled statement from a nested directory passes')
     print("no-bare-ids self-test ok" if not bad else f"no-bare-ids self-test FAILED {bad}")
     return 1 if bad else 0
 
