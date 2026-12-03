@@ -286,7 +286,16 @@ class AgentEvents(unittest.TestCase):
     def test_bad_body_and_unsafe_agent_path_are_rejected(self):
         for raw in (b'not-json', b'[]', b'{"actor":"not-an-object"}', b'{"agentId":"../escape"}'):
             self.assertEqual(self.http('/events', raw)[0], 400)
-        self.assertEqual(self.http('/events/agent-1', b'x' * (1024 * 1024 + 1))[0], 413)
+        # Send the oversized Content-Length header without streaming 1 MiB into a closing socket.
+        import http.client
+        conn = http.client.HTTPConnection('127.0.0.1', self.httpd.server_port, timeout=2)
+        try:
+            conn.putrequest('POST', '/events/agent-1')
+            conn.putheader('Content-Length', str(1024 * 1024 + 1))
+            conn.endheaders()
+            self.assertEqual(conn.getresponse().status, 413)
+        finally:
+            conn.close()
         self.assertEqual(self.post(payload={'deliveryId': None})[0], 400)
         self.assertFalse(self.dispatched.is_set())
 
