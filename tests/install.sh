@@ -177,8 +177,10 @@ def commands(groups):
 
 
 codex = json.loads((home / '.codex/hooks.json').read_text())
-assert set(codex['hooks']) == {'PreToolUse', 'UserPromptSubmit'}
+assert set(codex['hooks']) == {'PreToolUse', 'Stop', 'UserPromptSubmit'}
 assert json.dumps(codex).count('pacer-guard.py') == 1
+assert any('no-bare-ids.py" --harness codex' in command
+           for command in commands(codex['hooks']['Stop']))
 # All three runtimes carry the version-aware startup/update hook (VSTA-384).
 assert any('harness-start.py" --harness codex --event prompt' in command
            for command in commands(codex['hooks']['UserPromptSubmit']))
