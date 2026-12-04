@@ -184,6 +184,7 @@ link_one ship-ready-check "$ROOT/skills/ship-ready/ship-ready-check" "$HOME/.loc
 link_one vps-state "$ROOT/skills/vps-state/vps-state" "$HOME/.local/bin"
 link_one excalidraw-share "$ROOT/skills/excalidraw/excalidraw-share" "$HOME/.local/bin"
 link_one ci-key-set "$ROOT/tools/ci-key-set" "$HOME/.local/bin"
+link_one yeo-key-set "$ROOT/scripts/yeo-key-set" "$HOME/.local/bin"
 link_one host-tidy "$ROOT/scripts/host-tidy" "$HOME/.local/bin"
 link_one agent-loop "$ROOT/scripts/agent-loop" "$HOME/.local/bin"
 link_one board-check "$ROOT/scripts/board-check" "$HOME/.local/bin"

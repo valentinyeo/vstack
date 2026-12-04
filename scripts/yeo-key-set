@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""Save or rotate one concealed 1Password field without exposing its value."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+
+VAULT = 'Yeo UX Agents'
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        # argparse's default error includes rejected arguments, which may be secrets.
+        self.exit(2, 'yeo-key-set: invalid arguments; pass the value on stdin or --from-env VAR, '
+                  'never as a positional argument. See --help.\n')
+
+
+def main():
+    parser = Parser(description=__doc__)
+    parser.add_argument('title', nargs='?')
+    parser.add_argument('field', nargs='?', default='credential')
+    parser.add_argument('--category', default='API Credential')
+    parser.add_argument('--from-env', metavar='VAR')
+    parser.add_argument('--allow-short', action='store_true')
+    parser.add_argument('--self-test', action='store_true')
+    args = parser.parse_args()
+    if args.self_test:
+        return self_test()
+    if not args.title or not args.title.strip() or args.title.startswith('-'):
+        parser.error('title required')
+    if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_ -]*', args.field):
+        parser.error('invalid field')
+    if args.from_env is not None:
+        value = os.environ.get(args.from_env, '')
+    elif not sys.stdin.isatty():
+        value = sys.stdin.read()
+    else:
+        parser.error('stdin required')
+    compact = ''.join(value.split())
+    if not compact:
+        parser.exit(2, 'yeo-key-set: refused an empty value; use stdin or --from-env VAR.\n')
+    if (any(word in compact.lower() for word in ('your_api_key', 'placeholder', 'example', 'changeme'))
+            or compact.startswith(('op://', '$'))):
+        parser.exit(2, 'yeo-key-set: refused a placeholder; supply the actual value on stdin or --from-env.\n')
+    if len(compact) < 8 and not args.allow_short:
+        parser.exit(2, 'yeo-key-set: refused fewer than 8 non-whitespace characters; '
+                      'use --allow-short only if intended.\n')
+    if '\x00' in value:
+        parser.error('invalid value')
+    try:
+        token_file = Path(os.environ.get('YEO_KEY_TOKEN_FILE',
+                                        '~/.config/yeo-ux-agents/op-service-account.env')).expanduser()
+        token = ''
+        for line in token_file.read_text().splitlines():
+            match = re.match(r'^\s*(?:export\s+)?OP_SERVICE_ACCOUNT_TOKEN\s*=\s*(.*)$', line)
+            if match:
+                parts = shlex.split(match[1], comments=True)
+                token = parts[0] if len(parts) == 1 else ''
+        if not token:
+            raise ValueError('missing token')
+        env = dict(os.environ, OP_SERVICE_ACCOUNT_TOKEN=token)
+        op = os.environ.get('YEO_KEY_OP_BIN', 'op')
+        common = {'env': env, 'capture_output': True, 'stdin': subprocess.DEVNULL}
+        found = subprocess.run([op, 'item', 'get', args.title, '--vault', VAULT,
+                                '--format', 'json'], **common)
+        assignment = f'{args.field}[concealed]={value}'
+        command = ([op, 'item', 'edit', args.title, '--vault', VAULT] if found.returncode == 0 else
+                   [op, 'item', 'create', '--vault', VAULT, '--category', args.category,
+                    '--title', args.title])
+        saved = subprocess.run(command + [assignment], **common)
+        if saved.returncode:
+            raise ValueError('op failed')
+    except (OSError, ValueError, subprocess.SubprocessError):
+        print('yeo-key-set: could not save; check service-account setup and vault access '
+              '(diagnostics redacted).', file=sys.stderr)
+        return 1
+    print(f'yeo-key-set: saved {args.title}/{args.field} in vault {VAULT} (value redacted)')
+    return 0
+
+
+def self_test():
+    with tempfile.TemporaryDirectory() as raw:
+        root = Path(raw)
+        stub = root / 'op'
+        stub.write_text('''#!/usr/bin/env python3
+import json, os, pathlib, sys
+args = sys.argv[1:]
+state = pathlib.Path(os.environ['STUB_STATE'])
+assert os.environ['OP_SERVICE_ACCOUNT_TOKEN'] == 'stub-service-token'
+if args[:2] == ['item', 'get']:
+    sys.exit(0 if state.exists() else 1)
+if args[:2] not in (['item', 'create'], ['item', 'edit']):
+    sys.exit(2)
+old = json.loads(state.read_text()) if state.exists() else []
+state.write_text(json.dumps(old + [args]))
+print(args[-1])
+print(args[-1], file=sys.stderr)
+sys.exit(int(os.environ.get('STUB_FAIL', '0')))
+''')
+        stub.chmod(0o700)
+        token_file = root / 'token.env'
+        token_file.write_text("export OP_SERVICE_ACCOUNT_TOKEN='stub-service-token'\n")
+        state = root / 'state.json'
+        secret = 'stub-sensitive-1234; $()\n'  # gitleaks:allow trufflehog:ignore (stub value)
+        env = dict(os.environ, HOME=raw, YEO_KEY_OP_BIN=str(stub),
+                   YEO_KEY_TOKEN_FILE=str(token_file), STUB_STATE=str(state),
+                   STUB_FAIL='0', STUB_VALUE=secret)
+
+        def run(args, value='', code=0):
+            result = subprocess.run([sys.executable, __file__] + args, input=value,
+                                    text=True, capture_output=True, env=env)
+            assert result.returncode == code, 'unexpected exit status'
+            assert secret not in result.stdout + result.stderr, 'value leaked'
+            assert 'stub-service-token' not in result.stdout + result.stderr, 'token leaked'
+            return result
+
+        try:
+            expected = 'yeo-key-set: saved Stub/credential in vault Yeo UX Agents (value redacted)\n'
+            assert run(['Stub'], secret).stdout == expected
+            assert run(['Stub', 'credential', '--from-env', 'STUB_VALUE']).stdout == expected
+            history = json.loads(state.read_text())
+            assert [entry[1] for entry in history] == ['create', 'edit']
+            assert all(entry[-1] == f'credential[concealed]={secret}' for entry in history)
+            assert history[0][2:-1] == ['--vault', VAULT, '--category', 'API Credential', '--title', 'Stub']
+            assert history[1][2:-1] == ['Stub', '--vault', VAULT]
+            refusal = run(['Stub', 'credential', secret], code=2)
+            assert 'stdin' in refusal.stderr and '--from-env' in refusal.stderr
+            for value in ('', '   ', 'short', ' a b c d e f g ', 'your_api_key', 'placeholder',
+                          'example', 'changeme', 'op://vault/item/field', '$VAR'):
+                run(['Stub'], value, 2)
+            assert len(json.loads(state.read_text())) == 2
+            run(['Stub', 'password', '--allow-short'], 'short')
+            env['STUB_FAIL'] = '1'
+            run(['Stub'], secret, 1)
+        except (AssertionError, OSError, ValueError):
+            print('yeo-key-set self-test FAILED (details redacted)', file=sys.stderr)
+            return 1
+    print('yeo-key-set self-test ok')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

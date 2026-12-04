@@ -57,6 +57,9 @@ from settled_decisions_guard import (SETTLED_DECISION_MESSAGE,  # noqa: E402
                                      settled_decision_reasks)
 from stack_guard import STACK_REPLY_MESSAGE, off_stack_new_project_pitches  # noqa: E402
 
+OP_TOKEN = re.compile(r"ops_eyJ[A-Za-z0-9_-]{20,}")
+OP_TOKEN_MESSAGE = ("BLOCKED by no-bare-ids: remove the 1Password service account token from your reply. "
+                    "Never paste secrets; use yeo-key (read/inject) or yeo-key-set (save/rotate).")
 KEY = re.compile(r"(?<![A-Za-z0-9_/-])([A-Z]{2,6}-\d{2,6})(?![A-Za-z0-9_])")
 FENCE = re.compile(r"^[ ]{0,3}(?:(?P<backticks>`{3,})(?!`)[^`\n]*|(?P<tildes>~{3,})(?!~)[^\n]*)"
                    r"(?:\n|\Z).*?(?:^[ ]{0,3}(?:(?P=backticks)`*|(?P=tildes)~*)[ \t]*(?:\n|\Z)|\Z)",
@@ -358,6 +361,8 @@ def reply_text(payload):
 
 def reason(payload):
     text = reply_text(payload)
+    if OP_TOKEN.search(text):
+        return OP_TOKEN_MESSAGE
     cwd = payload.get("cwd") or os.getcwd()
     why = []
     found = bare_ids(text)
@@ -395,6 +400,13 @@ def reason(payload):
 
 def self_test():
     bad = []
+    fake_token = 'ops_' + 'eyJ' + 'a' * 24
+    for text in (fake_token, f'`{fake_token}`', f'```\n{fake_token}\n```', f'> {fake_token}',
+                 f'https://example.com/{fake_token}'):
+        if reason({'last_assistant_message': text}) != OP_TOKEN_MESSAGE:
+            bad.append('service account token was not blocked with redacted diagnostics')
+    if reason({'last_assistant_message': 'Use yeo-key, never paste ops_ tokens.'}):
+        bad.append('service account token advice was blocked')
     cases = [
         ("SOFT-3072 is first", ["SOFT-3072"], "a bare key is caught"),
         ("the idle-stop removal: https://app.hypertask.ai/detail/project-2060/3072", [],
@@ -607,6 +619,9 @@ def self_test():
                 (['--harness', 'agy'], {'last_assistant_message': 'SOFT-3072'}, 'continue'),
                 ([], {'hookEventName': 'Stop', 'transcriptPath': str(transcript)}, 'continue'),
                 ([], {'stop_hook_active': True, 'last_assistant_message': 'SOFT-3072'}, None),
+                ([], {'stop_hook_active': True, 'last_assistant_message': fake_token}, 'block'),
+                (['--harness', 'agy'], {'continuationActive': True,
+                                       'last_assistant_message': fake_token}, 'continue'),
                 (['--harness', 'agy'], {'last_assistant_message': 'The cleanup is ready.'}, None),
                 ([], {'hookEventName': 'Stop', 'last_assistant_message': 'Ready.'}, None),
                 ([], {'transcriptPath': '/nonexistent/transcript.jsonl'}, None),
@@ -668,7 +683,8 @@ def main():
         payload = {}
     agy = (any(sys.argv[i:i + 2] == ['--harness', 'agy'] for i in range(1, len(sys.argv)))
            or payload.get("hookEventName") == "Stop" or "transcriptPath" in payload)
-    if payload.get("stop_hook_active") or payload.get("continuationActive"):
+    if ((payload.get("stop_hook_active") or payload.get("continuationActive"))
+            and not OP_TOKEN.search(reply_text(payload))):
         if agy:
             print('{}')
         return 0

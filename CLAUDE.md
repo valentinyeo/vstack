@@ -18,7 +18,7 @@
 | Never reopen settled decisions | `hooks/settled_decisions_guard.py` |
 | Use the approved stack | `hooks/stack_guard.py` |
 | Keep detached workers visible | `hooks/worker_visibility_guard.py` |
-| Never store plaintext secrets | `hooks/secret_storage_guard.py` |
+| Never store plaintext secrets | `scripts/yeo-key-set`, `hooks/secret_storage_guard.py` |
 | Audit harness startup wiring | `hooks/harness-start.py` |
 | Gate shipping on current verify and formal-verify skills | `skills/ship-ready/ship-ready-check`, `hooks/pacer-guard.py` |
 | Prove loop and guard invariants | `.claude/skills/verify-formal/check-invariants.py` |

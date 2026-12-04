@@ -3,24 +3,39 @@
 
 Valentin, 2026-12-03 (VSTA-419): "agents must save tokens in 1password cli right?" Prose in the
 skill did not stop a chat from writing `CLOUDFLARE_API_TOKEN=...` into `.env`, so this guard blocks
-that write. The 1Password CLI itself, `yeo-key`, `ci-key-set`, `.env.example` placeholders,
-`op://` references, test fixtures and the Hypertask agent credentials directory stay untouched.
+that write. Only `yeo-key`, `yeo-key-set` and `ci-key-set` may access 1Password secrets.
+`.env.example` placeholders, `op://` references, test fixtures and Hypertask credentials stay untouched.
 
 secret_storage_guard.py --self-test
 """
 from pathlib import Path
 import re
+import shlex
 import sys
 
 SECRET_STORAGE_MESSAGE = (
-    'Secret storage guard: save tokens and API keys in 1Password CLI (vault "Yeo UX Agents" via '
-    '`op item create`/`op item edit` using `~/.config/yeo-ux-agents/op-service-account.env`), '
-    'read them at runtime with `yeo-key`, and push to GitHub Actions with `ci-key-set`. '
-    'Never save raw tokens or secrets to plaintext files.'
+    'Secret storage guard: save tokens and API keys in 1Password vault "Yeo UX Agents" '
+    'with `yeo-key-set "<Item>" <field>` (stdin or --from-env), read/inject with `yeo-key`, '
+    'and push to GitHub Actions with `ci-key-set`. Never save raw secrets to plaintext files.'
+)
+TOKEN_READ_MESSAGE = (
+    'Secret storage guard: never read op-service-account.env or print OP_SERVICE_ACCOUNT_TOKEN. '
+    'Use yeo-key (read/inject) or yeo-key-set (save/rotate).'
+)
+SECRET_PRINT_MESSAGE = (
+    'Secret storage guard: never print 1Password secrets to stdout or transcripts. '
+    'Inject them with yeo-key --env "<Item>" -- <cmd> or export VAR="$(yeo-key "<Item>" FIELD)" '
+    '(use yeo-key --list to discover item names).'
+)
+RAW_OP_MESSAGE = (
+    'Secret storage guard: do not call raw op directly (it bypasses op-cache and '
+    'service-account loading). Use yeo-key --list, yeo-key --env "<Item>" -- <cmd>, '
+    'yeo-key-set "<Item>" <field>, or ci-key-set.'
 )
 WRITE_TOOLS = frozenset({'write', 'edit', 'multiedit', 'write_file', 'edit_file',
                          'replace_file_content', 'multi_replace_file_content'})
-PATH_KEYS = ('file_path', 'filepath', 'target_file', 'targetfile', 'path', 'file')
+PATH_KEYS = ('file_path', 'filepath', 'target_file', 'targetfile', 'path', 'file',
+             'absolute_path', 'absolutepath')
 CONTENT_KEYS = ('content', 'new_string', 'replacement', 'code_edit', 'new_content', 'text')
 PLACEHOLDER_SUFFIXES = frozenset({'.env.example', '.env.sample', '.env.template',
                                   '.env.schema', '.env.dist'})
@@ -45,7 +60,8 @@ REDIRECT = re.compile(r'(?<![<>\d&])>>?\s*([^\s;|&<>]+)')
 TEE = re.compile(r'(?:^|[\s;|&(])tee\s+(?:-\w+\s+)*([^\s;|&<>]+)')
 SEGMENT = re.compile(r'[;|&\n]+')
 # Naming a read-only or 1Password tool is not saving a secret to a file.
-QUIET = frozenset({'op', 'yeo-key', 'ci-key-set', 'grep', 'egrep', 'fgrep', 'rg', 'ag', 'cat'})
+QUIET = frozenset({'op', 'yeo-key', 'yeo-key-set', 'ci-key-set', 'grep', 'egrep', 'fgrep',
+                   'rg', 'ag', 'cat'})
 PREFIX_WORDS = frozenset({'sudo', 'env', 'command', 'exec', 'nohup', 'time', 'nice', 'timeout'})
 
 
@@ -160,8 +176,12 @@ def written_targets(segment):
 
 
 def secret_storage_block(payload, data, command):
-    """Block a write that would park a real secret in a plaintext file."""
+    """Keep secret access on sanctioned tools and block plaintext secret writes."""
     values = fields(data)
+    if tool_name(payload) in ('read', 'read_file', 'read_file_content', 'view_file'):
+        if any(isinstance(values.get(key), str)
+               and Path(values[key]).name.lower() == 'op-service-account.env' for key in PATH_KEYS):
+            return TOKEN_READ_MESSAGE
     if tool_name(payload) in WRITE_TOOLS:
         path = next((values[key] for key in PATH_KEYS if isinstance(values.get(key), str)), None)
         if path and is_secret_target(path) and has_literal_secret(written_text(values)):
@@ -169,6 +189,42 @@ def secret_storage_block(payload, data, command):
         return None
     if not isinstance(command, str) or not command.strip():
         return None
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=';|&()<>\n')
+    lexer.whitespace_split = True
+    lexer.whitespace = ' \t\r'
+    lexer.commenters = ''
+    try:
+        words = list(lexer)
+    except ValueError:
+        words = command.split()
+    names = [Path(word).name or word for word in words]
+    readers = {'cat', 'head', 'tail', 'sed', 'awk', 'grep', 'rg', 'less', 'more', 'cp',
+               'source', '.'}
+    if ('op-service-account.env' in command and
+            (any(name in readers or name.startswith('python') for name in names)
+             or re.search(r'<\s*[^;|&\n]*op-service-account\.env', command))):
+        return TOKEN_READ_MESSAGE
+    if 'OP_SERVICE_ACCOUNT_TOKEN' in command and any(name in ('echo', 'printf') for name in names):
+        return TOKEN_READ_MESSAGE
+    for index, name in enumerate(names):
+        rest = words[index + 1:]
+        end = next((i for i, word in enumerate(rest) if re.fullmatch(r'[;|&()<>\n]+', word)), len(rest))
+        rest = rest[:end]
+        if name in ('bash', 'sh', 'zsh', 'dash'):
+            nested = next((i + 1 for i, word in enumerate(rest)
+                           if re.fullmatch(r'-[a-z]*c[a-z]*', word)), len(rest))
+            if nested < len(rest):
+                blocked = secret_storage_block({}, {}, rest[nested])
+                if blocked:
+                    return blocked
+        if name == 'yeo-key' and any(word.split('=')[0] == '--print' for word in rest):
+            return SECRET_PRINT_MESSAGE
+        if name == 'op':
+            if (rest[:1] == ['read'] or rest[:2] in (['document', 'get'], ['item', 'get'])):
+                return SECRET_PRINT_MESSAGE
+            if any(word in {'item', 'read', 'document', 'vault', 'account', 'signin', 'run', 'inject'}
+                   for word in rest):
+                return RAW_OP_MESSAGE
     for segment in SEGMENT.split(command):
         if read_only(segment):
             continue
@@ -207,7 +263,14 @@ def self_test():
         (f'echo "CLOUDFLARE_API_TOKEN={FAKE_CFAT}" > .env', True),
         (f"cat > .dev.vars <<'EOF'\\nGITHUB_TOKEN={FAKE_GH}\\nEOF", True),
         ("printf 'SECRET_KEY=real_secret_value_12345\\\\n' | tee ~/.config/app/app.token", True),
-        ('op item create --vault "Yeo UX Agents" --category "API Credential" --title "T"', False),
+        ('op item create --vault "Yeo UX Agents" --category "API Credential" --title "T"', True),
+        ('yeo-key-set "My Token" credential < /dev/null', False),
+        ('printf %s "$VAL" | yeo-key-set "My Token" credential', False),
+        ('yeo-key --list', False),
+        ('op --version', False),
+        ('op --help', False),
+        ('op --version\necho item', False),
+        ('export VAR="$(yeo-key "Item" credential)"', False),
         ('yeo-key --env "Yeoux Site Share" -- cmd', False),
         ('yeo-key "Item" credential | ci-key-set valentinyeo/repo MY_SECRET', False),
         ('gh secret set MY_SECRET --body "$VALUE"', False),
@@ -218,6 +281,30 @@ def self_test():
     for command, blocked in shell:
         if bool(secret_storage_block({}, {}, command)) != blocked:
             bad.append(f'shell: {command}')
+    for name, key in (('Read', 'file_path'), ('read_file', 'path'), ('view_file', 'AbsolutePath'),
+                      ('read_file_content', 'TargetFile')):
+        data = {key: '~/.config/yeo-ux-agents/op-service-account.env'}
+        for payload in ({'tool_name': name}, {'toolName': name}, {'toolCall': {'name': name}}):
+            if secret_storage_block(payload, data, '') != TOKEN_READ_MESSAGE:
+                bad.append(f'token read: {name}')
+    token_reads = [f'{reader} ~/.config/yeo-ux-agents/op-service-account.env'
+                   for reader in ('cat', 'head', 'tail', 'sed', 'awk', 'grep', 'less', 'more',
+                                  'cp', 'python', 'python3', '/usr/bin/python3', 'source', '.')]
+    token_reads += ['echo "$OP_SERVICE_ACCOUNT_TOKEN"', 'printf %s "${OP_SERVICE_ACCOUNT_TOKEN}"',
+                    'value=$(< ~/.config/yeo-ux-agents/op-service-account.env)']
+    prints = ['yeo-key --print "Item" credential', 'yeo-key "Item" --print',
+              'op read op://vault/item/credential', 'op document get "Item"',
+              'op item get "Item"', 'op item get "Item" --reveal',
+              'op item get "Item" --fields credential']
+    raw = [f'op item {verb} "Item"' for verb in ('create', 'edit', 'delete', 'list')]
+    raw += [f'op {verb}' for verb in ('vault', 'account', 'signin', 'run', 'inject', 'document')]
+    raw += ['env X=1 /usr/bin/op item list', 'bash -c "op item list"',
+            'bash -lc "op item list"', 'op --account foo item list']
+    for commands, message in ((token_reads, TOKEN_READ_MESSAGE), (prints, SECRET_PRINT_MESSAGE),
+                              (raw, RAW_OP_MESSAGE)):
+        for command in commands:
+            if secret_storage_block({}, {}, command) != message:
+                bad.append(f'secret access: {command}')
     print('secret_storage_guard self-test ok' if not bad
           else f'secret_storage_guard self-test FAILED {bad}')
     return 1 if bad else 0

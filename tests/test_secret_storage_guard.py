@@ -3,8 +3,8 @@
 Valentin, 2026-12-03: "agents must save tokens in 1password cli right?" A bullet in the skill did
 not stop a chat from writing `CLOUDFLARE_API_TOKEN=...` into `.env`, so pacer-guard now blocks a
 literal secret written to a plaintext secret file from an owner chat and from a
-`PLAN_PICK_WORKER=1` worker alike. The `op` CLI, `yeo-key`, `ci-key-set`, `.env.example`
-placeholders, `op://` references, test fixtures and the Hypertask agent credentials stay allowed.
+`PLAN_PICK_WORKER=1` worker alike. Only `yeo-key`, `yeo-key-set` and `ci-key-set` may access
+1Password secrets. Placeholders, references, fixtures and Hypertask credentials stay allowed.
 """
 import json
 import os
@@ -38,9 +38,30 @@ BLOCKED_COMMANDS = (
     f'echo "API_TOKEN={LIVE}" > .env',
     f"cat > .dev.vars <<'EOF'\nGITHUB_TOKEN={GH}\nEOF",
     "printf 'SECRET_KEY=real_secret_value_12345\\n' | tee ~/.config/app/app.token",
+    'op item create --vault "Yeo UX Agents" --category "API Credential" --title "My Token"',
+    'op item edit "My Token"', 'op item delete "My Token"', 'op item list',
+    'op read op://vault/item/credential', 'op document get "My Token"',
+    'op item get "My Token"', 'op item get "My Token" --reveal',
+    'op item get "My Token" --fields credential', 'yeo-key --print "My Token"',
+    'op vault list', 'op account list', 'op signin', 'op run -- env', 'op inject -i config',
+    'bash -lc "op item list"', 'env X=1 /usr/bin/op item list',
+    'cat ~/.config/yeo-ux-agents/op-service-account.env',
+    'head ~/.config/yeo-ux-agents/op-service-account.env',
+    'tail ~/.config/yeo-ux-agents/op-service-account.env',
+    "sed -n 1p ~/.config/yeo-ux-agents/op-service-account.env",
+    "awk 1 ~/.config/yeo-ux-agents/op-service-account.env",
+    'grep TOKEN ~/.config/yeo-ux-agents/op-service-account.env',
+    'less ~/.config/yeo-ux-agents/op-service-account.env',
+    'more ~/.config/yeo-ux-agents/op-service-account.env',
+    'cp ~/.config/yeo-ux-agents/op-service-account.env /tmp/token',
+    'python3 -c \'print(open("op-service-account.env").read())\'',
+    'echo "$OP_SERVICE_ACCOUNT_TOKEN"', 'printf %s "${OP_SERVICE_ACCOUNT_TOKEN}"',
 )
 ALLOWED_COMMANDS = (
-    'op item create --vault "Yeo UX Agents" --category "API Credential" --title "My Token"',
+    'yeo-key-set "My Token" credential < /dev/null',
+    'printf %s "$VAL" | yeo-key-set "My Token" credential',
+    'yeo-key --list', 'op --version', 'op --help',
+    'export VAR="$(yeo-key "Item" credential)"',
     'yeo-key --env "Yeoux Site Share" -- cmd',
     'yeo-key "Item" credential | ci-key-set valentinyeo/repo MY_SECRET',
 )
@@ -79,7 +100,7 @@ class SecretStorageGuard(unittest.TestCase):
 
     def assert_allowed(self, payload, label):
         for worker in (False, True):
-            for harness in ('claude', 'agy'):
+            for harness in ('claude', 'codex', 'agy'):
                 with self.subTest(label=label, harness=harness, worker=worker):
                     result = self.run_pacer(payload, harness, worker)
                     if harness == 'agy':
@@ -122,6 +143,14 @@ class SecretStorageGuard(unittest.TestCase):
         for command in BLOCKED_COMMANDS:
             for payload in self.shell(command):
                 self.assert_denied(payload, command)
+
+    def test_service_account_file_reads_are_blocked(self):
+        path = '~/.config/yeo-ux-agents/op-service-account.env'
+        for name, key in (('Read', 'file_path'), ('read_file', 'path'), ('view_file', 'AbsolutePath')):
+            data = {key: path}
+            for payload in ({'tool_name': name, 'tool_input': data},
+                            {'toolName': name, 'toolCall': {'name': name, 'args': data}}):
+                self.assert_denied(payload, name)
 
     def test_one_password_and_placeholder_work_passes(self):
         for command in ALLOWED_COMMANDS:
@@ -168,11 +197,11 @@ class SecretStorageGuard(unittest.TestCase):
 
     def test_skill_and_rule_table_document_it(self):
         skill = SKILL.read_text()
-        for phrase in ('1Password', 'Yeo UX Agents', 'op item create', 'op item edit',
-                       'yeo-key', 'ci-key-set'):
+        for phrase in ('1Password', 'Yeo UX Agents', 'yeo-key-set', 'yeo-key', 'ci-key-set'):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, skill)
         self.assertIn('hooks/secret_storage_guard.py', RULES.read_text())
+        self.assertIn('scripts/yeo-key-set', RULES.read_text())
 
 
 if __name__ == '__main__':
