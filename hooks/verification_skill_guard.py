@@ -152,8 +152,20 @@ def documented_commands(skill):
         text = skill.read_text(errors='replace')
     except OSError:
         return set()
+    spans, in_fence = [], False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith('```'):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            cmd = stripped.split('#', 1)[0].strip()
+            if cmd:
+                spans.append(cmd)
+        else:
+            spans.extend(DOC_SPAN.findall(line))
     names = set()
-    for span in DOC_SPAN.findall(text):
+    for span in spans:
         invocation = DOC_CLI.match(span)
         if invocation:
             names.add(invocation.group(1))
@@ -740,6 +752,12 @@ def self_test():
             record_verification_activity(ci, {'file_path': artifact}, '', gate)
             assert ci_push() is None
         assert QUICK.search('/tmp/premise.json')
+        # Documented fenced code block commands (e.g. Hypertask formal-verification SKILL.md) also count.
+        fenced_formal = repo / '.agents/skills/app-fenced-formal/SKILL.md'
+        fenced_formal.parent.mkdir(parents=True, exist_ok=True)
+        fenced_formal.write_text('```sh\nnode scripts/formal-verification/run.mjs seat-billing # one check\n```\n')
+        assert 'run.mjs' in documented_commands(fenced_formal), documented_commands(fenced_formal)
+        fenced_formal.unlink()
     if saved is not None:
         os.environ['HOME'] = saved
     else:
