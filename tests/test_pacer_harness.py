@@ -19,7 +19,8 @@ class PacerHarness(unittest.TestCase):
             old = lambda name: {'type': 'command', 'command': f'python3 ~/.claude/hooks/{name}.py'}
             target.write_text(json.dumps({'keep': True, 'hooks': {
                 'SessionStart': [{'hooks': [old('harness-start'), foreign]}],
-                'PreToolUse': [{'hooks': [old('pacer-guard')]}]}}))
+                'PreToolUse': [{'hooks': [old('pacer-guard')]}],
+                'Stop': [{'hooks': [old('no-bare-ids'), foreign]}]}}))
             target.chmod(0o600)
             agy = home / '.gemini/config/hooks.json'
             agy.parent.mkdir(parents=True)
@@ -39,6 +40,10 @@ class PacerHarness(unittest.TestCase):
             # The version check now runs on each prompt, not at session start.
             self.assertEqual(data['hooks']['UserPromptSubmit'], json.loads(
                 (ROOT / 'config/codex-hooks.json').read_text())['hooks']['UserPromptSubmit'])
+            self.assertEqual(data['hooks']['Stop'], [{'hooks': [foreign]}] + json.loads(
+                (ROOT / 'config/codex-hooks.json').read_text())['hooks']['Stop'])
+            self.assertIn('no-bare-ids.py" --harness codex',
+                          data['hooks']['Stop'][1]['hooks'][0]['command'])
             self.assertEqual(target.stat().st_mode & 0o777, 0o600)
             data = json.loads(agy.read_text())
             self.assertEqual(data['other'], {'Stop': []})

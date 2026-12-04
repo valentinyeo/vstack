@@ -13,6 +13,7 @@
 | Rule | Enforcers |
 | --- | --- |
 | No bare ticket ids to Valentin | `hooks/no-bare-ids.py`, `tests/test_no_bare_ids.py` |
+| Keep replies short and scannable (pospeak + i-have-adhd) | `hooks/reply_brevity_guard.py`, `hooks/no-bare-ids.py`, `tests/test_reply_brevity_guard.py` |
 | No local tests or builds | `hooks/pacer-guard.py`, `tests/test_build_location_guard.py` |
 | Active verification, bugfix regression tests and two-failure retry breaker | `hooks/verification_skill_guard.py`, `playbooks/vps-bug-fix.md` |
 | Route verifier waits after tests stay green for 30 minutes | `tools/gh-wrapper/wait-checks`, `tests/test_wait_checks.py` |

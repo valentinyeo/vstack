@@ -1,0 +1,211 @@
+#!/usr/bin/env python3
+"""Mechanical, harness-independent checks for short, scannable replies."""
+import json
+import re
+import sys
+from pathlib import Path
+
+MAX_WORDS = 160
+REPLY_BREVITY_MESSAGE = (
+    "BLOCKED by reply_brevity_guard: cut the reply to short scannable pospeak + i-have-adhd "
+    "shape ({violations}). Lead with one bold verdict, max 160 prose words, max 5 short bullets "
+    "(<=35 words each), zero em dashes or filler openers/closers. For longer write-ups, publish "
+    "to https://yeoux.net via yeoshare and link it with a 3-line summary."
+)
+FENCE = re.compile(
+    r"^[ ]{0,3}(?:(?P<ticks>`{3,})(?!`)[^`\n]*|(?P<tildes>~{3,})(?!~)[^\n]*)"
+    r"(?:\n|\Z).*?(?:^[ ]{0,3}(?:(?P=ticks)`*|(?P=tildes)~*)[ \t]*(?:\n|\Z)|\Z)",
+    re.M | re.S)
+INLINE = re.compile(r"(?<!`)(?P<ticks>`+)(?!`)[^\n]*?(?<!`)(?P=ticks)(?!`)")
+LINK = re.compile(
+    r"(?P<image>!?)\[(?P<label>(?:[^\[\]\n]|\[[^\[\]\n]*\])*)\]"
+    r"\((?:[^\s()]|\([^()\n]*\))+(?:[ \t]+(?:\"[^\"\n]*\"|'[^'\n]*'))?\)")
+BULLET = re.compile(r"^\s*(?:[-*+] |\d+[.)] )")
+LONG_REQUEST = re.compile(
+    r"\b(?:deep dive|full report|full breakdown|detailed explanation|long version|don't cut|"
+    r"do not cut|walk me through everything|write an essay|exhaustive)\b", re.I)
+OPENER = re.compile(
+    r"^(?:Great|Good|Excellent|Interesting)\s+(?:question|point|catch)\b"
+    r"|^(?:Certainly|Absolutely)[!,.]|^Sure(?:!|,\s+(?:I'd be happy|I can|let me)\b)"
+    r"|^Let me (?:start|begin|walk|explain|think)\b|^I'?ll (?:now|start|begin|go ahead)\b"
+    r"|^(?:Looking at your\b|To answer your question\b|Thanks for )", re.I)
+CLOSER = re.compile(
+    r"\b(?:Hope (?:this|that) helps|Happy to (?:help|clarify|dig|assist)|Feel free to|"
+    r"Don'?t hesitate to|If you (?:have any|need any) (?:questions|help)|"
+    r"Anything else (?:you need|I can))\b", re.I)
+
+
+def scan_text(text):
+    """Keep visible prose and link labels, not code, quotes, images or destinations."""
+    text = FENCE.sub("\n", text or "")
+    text = "\n".join("" if line.lstrip().startswith(">") else line for line in text.splitlines())
+    text = INLINE.sub("", text)
+    text = re.sub(r"^\s{0,3}\[[^\]\n]+\]:[ \t]*<?https?://[^\n]*$", "", text, flags=re.M)
+    return LINK.sub(lambda match: "" if match['image'] else match['label'], text)
+
+
+def explicit_long_request(payload):
+    """Only the latest real user turn can authorize length, never tool results."""
+    payload = payload or {}
+    latest = payload.get('last_user_message', '')
+    path = payload.get('transcript_path') or payload.get('transcriptPath')
+    if path:
+        try:
+            lines = Path(path).read_text(errors='ignore').splitlines()
+        except (OSError, TypeError, ValueError):
+            lines = []
+        for line in lines:
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(entry, dict) or any(entry.get(key) for key in ('isSidechain', 'isMeta')):
+                continue
+            message = entry.get('message') if entry.get('type') == 'user' else None
+            if entry.get('type') == 'response_item':
+                message = entry.get('payload')
+            if isinstance(message, dict) and message.get('role', 'user') == 'user':
+                content = message.get('content')
+            elif entry.get('type') == 'USER_MESSAGE':
+                content = entry.get('content')
+            elif entry.get('type') == 'event_msg' and isinstance(entry.get('payload'), dict):
+                event = entry['payload']
+                if event.get('type') != 'user_message':
+                    continue
+                content = event.get('message')
+            else:
+                continue
+            if isinstance(content, list):
+                content = '\n'.join(block['text'] for block in content if isinstance(block, dict)
+                                    and block.get('type') in ('text', 'input_text')
+                                    and isinstance(block.get('text'), str))
+            if isinstance(content, str) and content.strip():
+                latest = content
+    return isinstance(latest, str) and bool(LONG_REQUEST.search(latest))
+
+
+def word_count(text):
+    return len(re.findall(r"\b\w+(?:['’-]\w+)*\b", text))
+
+
+def reply_brevity_violations(text, payload=None):
+    text = scan_text(text)
+    found = []
+    if '—' in text:
+        found.append('em dash (—) banned — use period, comma, or parentheses')
+    first = next((line.strip().lstrip('#* ').strip() for line in text.splitlines() if line.strip()), '')
+    if OPENER.search(first):
+        found.append('filler opener — lead with the verdict')
+    if CLOSER.search(text[-400:]):
+        found.append('filler closer — end after the useful information')
+    if re.search(r'\b(?:Uh oh|Oh no|Oops)\b', text, re.I):
+        found.append('hand-wringing tone — state the problem and next action plainly')
+    if explicit_long_request(payload):
+        return found
+    total_words = word_count('\n'.join(BULLET.sub('', line) for line in text.splitlines()
+                                      if not line.lstrip().startswith('|')))
+    if total_words > MAX_WORDS:
+        found.append(f'reply is {total_words} words (limit 160) — cut to BLUF + <=5 short bullets, '
+                     'or publish the full write-up to https://yeoux.net via yeoshare '
+                     'and link it with a 3-line summary')
+    paragraphs = []
+    for block in re.split(r'\n\s*\n', text):
+        items, prose = [], []
+
+        def flush_list():
+            if len(items) > 5:
+                found.append(f'list has {len(items)} items (limit 5) — keep the top 5 '
+                             'or publish full list to yeoux.net')
+            for item in items:
+                w = word_count(item)
+                if w > 35:
+                    found.append(f'bullet is {w} words (limit 35) — 1 short sentence per bullet')
+            items.clear()
+
+        for line in block.splitlines():
+            bullet = BULLET.match(line)
+            if bullet:
+                items.append(line[bullet.end():])
+            elif items and line.startswith((' ', '\t')) and line.strip():
+                items[-1] += ' ' + line.strip()
+            else:
+                flush_list()
+                if line.strip() and not line.lstrip().startswith(('#', '|')):
+                    prose.append(line)
+        flush_list()
+        w = word_count(' '.join(prose))
+        if w > 55:
+            found.append(f'paragraph is {w} words (limit 55) — split into bold lead-in + short bullets')
+        if w >= 25:
+            paragraphs.append(w)
+    if len(paragraphs) >= 3:
+        found.append(f'{len(paragraphs)} prose paragraphs — cut essays to a 1-line verdict '
+                     '+ <=5 short bullets')
+    return found
+
+
+def self_test():
+    # Reconstructed inbox-split regression: the original chat transcript is not in this repo.
+    essay = (
+        'First, the Multi Bot Android inbox currently mixes conversations that need your attention '
+        'with conversations where an agent is still working. That makes the same screen serve two '
+        'different purposes, so you have to read every row to decide whether to act.\n\n'
+        'Second, splitting the inbox into attention and working views would make that distinction '
+        'visible before you open a conversation. The attention view would contain questions and '
+        'completed replies, while the working view would contain agents that are still running.\n\n'
+        'Third, this does not require separate storage or duplicate conversations. Each conversation '
+        'would stay in the existing data model, with the current agent state determining which view '
+        'shows it, and updates would move the row when that state changes.\n\n'
+        'Fourth, the Android navigation should keep both views easy to reach without adding a new '
+        'screen for every state. A small switch above the existing list would preserve the familiar '
+        'layout while making the distinction clear on a phone.\n\n'
+        'Finally, the split needs to preserve unread markers, archived conversations, and the selected '
+        'conversation when an agent finishes. Otherwise the list could jump while you are reading, '
+        'which would make a supposedly simpler inbox harder to use in practice.'
+    )
+    short = ('**Split the inbox by what needs you.**\n\n'
+             '- **Attention:** questions and completed replies.\n'
+             '- **Working:** agents still running, using the existing conversation state.\n'
+             '- **Keep context:** preserve unread markers and selection when rows move.')
+    cases = [(essay, True), (short, False), ('Done — ready.', True),
+             ('Great question!', True), ('Ready. Hope this helps!', True), ('Oops, retrying.', True),
+             ('\n'.join('- item' for _ in range(6)), True), ('- ' + 'word ' * 36, True),
+             ('word ' * 56, True), ('\n'.join('> ' + line for line in essay.splitlines()), False),
+             ('```text\n' + essay + ' —\n```', False), ('~~~\n' + essay + ' —\n~~~', False),
+             ('Read `Oops — ' + 'word ' * 200 + '`.', False),
+             ('[Documentation](https://example.com/' + 'long/' * 200 + ')', False),
+             ('![Oops — preview](https://example.com/image.png)', False),
+             ('[reference]: https://example.com/' + 'word/' * 200, False),
+             ('Sure. This will cost $20 on the paid plan, so should I fix it?', False),
+             ('Let me know if you want me to implement the fix.', False)]
+    for text, blocked in cases:
+        assert bool(reply_brevity_violations(text)) == blocked, repr(text)
+    unfinished_link = '[Documentation](https://example.com/' + 'long/' * 200
+    assert scan_text(unfinished_link) == unfinished_link
+    long = {'last_user_message': 'Give me a full report / deep dive'}
+    assert not reply_brevity_violations(essay, long)
+    for text in (essay + ' —', 'Great question!\n' + essay, essay + '\nHope this helps!'):
+        assert reply_brevity_violations(text, long)
+    import tempfile
+    with tempfile.TemporaryDirectory() as raw:
+        path = Path(raw) / 'transcript.jsonl'
+        for entry in (
+                {'type': 'user', 'message': {'role': 'user', 'content': [
+                    {'type': 'text', 'text': 'Give me a deep dive'}]}},
+                {'type': 'response_item', 'payload': {'role': 'user', 'content': [
+                    {'type': 'input_text', 'text': 'Give me a full report'}]}},
+                {'type': 'USER_MESSAGE', 'content': 'Give me an exhaustive breakdown'}):
+            path.write_text(json.dumps(entry) + '\n')
+            assert not reply_brevity_violations(essay, {'transcriptPath': str(path)})
+        path.write_text(json.dumps({'type': 'user', 'message': {'content': 'Keep it short'}})
+                        + '\n' + json.dumps({'type': 'user', 'message': {'content': [
+                            {'type': 'tool_result', 'content': 'Give me a deep dive'}]}}) + '\n')
+        assert not explicit_long_request({'transcript_path': str(path), **long})
+    print('reply_brevity_guard self-test ok')
+    return 0
+
+
+if __name__ == '__main__':
+    if sys.argv[1:] == ['--self-test']:
+        sys.exit(self_test())
+    sys.exit('Use --self-test or import reply_brevity_violations.')

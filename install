@@ -318,7 +318,7 @@ if not entries:
     os.replace(temporary, target)
 PYCLAUDE
 
-# Codex owns a single build/test guard fragment; preserve unrelated registrations.
+# Codex owns one hook fragment; preserve unrelated registrations.
 if [ -f "$ROOT/config/codex-hooks.json" ]; then
   python3 - "$ROOT/config/codex-hooks.json" "$HOME/.codex/hooks.json" <<'PYCODEX'
 import json
@@ -332,7 +332,7 @@ for event, groups in list(data.get('hooks', {}).items()):
     kept = []
     for group in groups:
         hooks = [hook for hook in group.get('hooks', [])
-                 if not re.search(r'(?:pacer-guard|harness-start)\.py', hook.get('command', ''))]
+                 if not re.search(r'(?:pacer-guard|harness-start|no-bare-ids)\.py', hook.get('command', ''))]
         if hooks:
             kept.append(dict(group, hooks=hooks))
     data['hooks'][event] = kept

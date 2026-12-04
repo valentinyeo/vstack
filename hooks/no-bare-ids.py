@@ -57,6 +57,7 @@ from settled_decisions_guard import (SETTLED_DECISION_MESSAGE,  # noqa: E402
                                      settled_decision_reasks)
 from stack_guard import STACK_REPLY_MESSAGE, off_stack_new_project_pitches  # noqa: E402
 from verification_skill_guard import verification_reply_block
+from reply_brevity_guard import REPLY_BREVITY_MESSAGE, reply_brevity_violations
 
 OP_TOKEN = re.compile(r"ops_eyJ[A-Za-z0-9_-]{20,}")
 OP_TOKEN_MESSAGE = ("BLOCKED by no-bare-ids: remove the 1Password service account token from your reply. "
@@ -399,6 +400,9 @@ def reason(payload):
     settled = settled_decision_reasks(visible(text), cwd=cwd)
     if settled:
         why.append(SETTLED_DECISION_MESSAGE.format(details="; ".join(settled)))
+    brevity = reply_brevity_violations(text, payload)
+    if brevity:
+        why.append(REPLY_BREVITY_MESSAGE.format(violations="; ".join(brevity)))
     return "\n".join(why)
 
 
@@ -620,6 +624,11 @@ def self_test():
                                           'content': 'SOFT-3072'}) + "\n")
         for harness, payload, decision in (
                 ([], {'last_assistant_message': 'SOFT-3072'}, 'block'),
+                (['--harness', 'claude'], {'last_assistant_message': 'word ' * 161}, 'block'),
+                (['--harness', 'codex'], {'last_assistant_message': 'word ' * 161}, 'block'),
+                (['--harness', 'agy'], {'last_assistant_message': 'word ' * 161}, 'continue'),
+                (['--harness', 'codex'], {'last_assistant_message': '**Ready.**\n\n- Short reply.'}, None),
+                ([], {'stop_hook_active': True, 'last_assistant_message': 'word ' * 161}, None),
                 (['--harness', 'agy'], {'last_assistant_message': 'SOFT-3072'}, 'continue'),
                 ([], {'hookEventName': 'Stop', 'transcriptPath': str(transcript)}, 'continue'),
                 ([], {'stop_hook_active': True, 'last_assistant_message': 'SOFT-3072'}, None),
@@ -636,7 +645,7 @@ def self_test():
                     patch.object(sys, 'stdin', io.StringIO(json.dumps(payload))), \
                     contextlib.redirect_stdout(output):
                 main()
-            agy = bool(harness) or payload.get('hookEventName') == 'Stop' or 'transcriptPath' in payload
+            agy = 'agy' in harness or payload.get('hookEventName') == 'Stop' or 'transcriptPath' in payload
             if agy and decision is None and output.getvalue().strip() != '{}':
                 bad.append(f'Stop allow contract failed: {payload}')
             response = json.loads(output.getvalue()) if output.getvalue() else {}
