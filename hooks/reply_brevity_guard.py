@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Mechanical, harness-independent checks for short, scannable replies."""
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -51,7 +52,13 @@ def explicit_long_request(payload):
     path = payload.get('transcript_path') or payload.get('transcriptPath')
     if path:
         try:
-            lines = Path(path).read_text(errors='ignore').splitlines()
+            with Path(path).open('rb') as stream:
+                stream.seek(0, os.SEEK_END)
+                offset = max(0, stream.tell() - 512_000)
+                stream.seek(offset)
+                lines = stream.read().decode('utf-8', 'ignore').splitlines()
+            if offset > 0 and lines:
+                lines = lines[1:]
         except (OSError, TypeError, ValueError):
             lines = []
         for line in lines:
