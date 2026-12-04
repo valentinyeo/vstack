@@ -10,7 +10,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 AUDIT = ROOT / 'scripts/context-audit'
 READY = ROOT / 'skills/ship-ready/ship-ready-check'
-CHECK_IDS = ['lane', 'ci-release', 'verify', 'board-login', 'valentin-mode-workers']
+CHECK_IDS = ['lane', 'ci-release', 'verify', 'formal-verify', 'board-login', 'valentin-mode-workers']
 
 
 class ContextAudit(unittest.TestCase):
@@ -96,6 +96,7 @@ class ContextAudit(unittest.TestCase):
             fixtures = {
                 repo / '.ship-lane': 'fast\n',
                 repo / '.verify-exempt': 'pure docs: no app\n',
+                repo / '.formal-verify-exempt': 'pure docs: no stateful invariant\n',
                 repo / '.github/workflows/release.yml': 'on: push\njobs:\n  release:\n'
                 '    runs-on: ubuntu-latest\n    steps:\n      - run: release\n',
                 home / '.local/state/vstack/skills/valentin-mode/VERSION': 'count=1\nlatest=1\n',
