@@ -35,6 +35,7 @@ class VerificationUsage(unittest.TestCase):
             '.github/workflows/release.yml': 'on: push\njobs:\n  release:\n    runs-on: ubuntu-latest\n'
                 '    timeout-minutes: 10\n    steps:\n      - run: smoke && release\n',
             'core.py': 'base\n', 'other.py': 'base\n',
+            'scripts/drive-app': '#!/bin/sh\n', 'tools/app-proof': '#!/bin/sh\n',
         }.items():
             self.write(path, text)
         self.commit()
@@ -222,7 +223,9 @@ class VerificationUsage(unittest.TestCase):
                       self.hook('claude', 'gh pr merge 1 --squash', session='reader')[1])
 
     def test_one_of_two_verify_skills_satisfies_merge_and_done(self):
-        self.write('.claude/skills/verify-design/SKILL.md', 'Review the design.\n')
+        self.write('.claude/skills/verify-design/SKILL.md',
+                   '---\nname: verify-design\ndescription: Review the design.\n---\n'
+                   + 'Check layout.\n' * 10)
         self.write('other.py', 'fix\n')
         self.commit()
         for harness in ('claude', 'codex', 'agy'):
