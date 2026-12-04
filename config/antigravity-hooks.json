@@ -16,7 +16,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "run_command|edit_file|write_file|invoke_subagent",
+        "matcher": "run_command|edit_file|write_file|invoke_subagent|read_file",
         "hooks": [
           {
             "type": "command",

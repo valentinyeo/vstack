@@ -6,7 +6,8 @@ description: Exhaustively explore bounded vstack loop transitions and cross-harn
 # Verify vstack invariants
 
 Run from the checkout root before shipping loop or shell-guard changes.
-Read `scripts/agent-loop` and `hooks/pacer-guard.py` when changing the model.
+Read `scripts/agent-loop`, `hooks/pacer-guard.py` and `hooks/verification_skill_guard.py` when changing the model.
+Run `python3 hooks/verification_skill_guard.py --self-test` for skipped skills, verified-code drift, unmapped UI and Done/reply interception.
 Run `python3 .claude/skills/verify-formal/check-invariants.py`.
 Require exit 0 and a `PASS` line naming both explored state counts.
 The checker uses only the Python standard library and performs no external commands.

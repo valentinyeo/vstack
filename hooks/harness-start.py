@@ -10,6 +10,9 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from verification_skill_guard import formal_skills, repo_root, verify_skills
+
 ROOT = Path(__file__).resolve().parents[1]
 SKILLS = {'agy': '.gemini/config/skills/valentin-mode/SKILL.md',
           'codex': '.codex/skills/valentin-mode/SKILL.md',
@@ -182,6 +185,12 @@ def answer(payload, home, harness, event='start'):
     current = version_token(line)
     path = skill_path(home, harness)
     text = start_text(line, path)
+    repo = repo_root(payload.get('cwd'))
+    skills = verify_skills(repo) + formal_skills(repo) if repo else []
+    mandatory = ('\nMandatory: read/run ' + ', '.join(str(p.relative_to(repo)) for p in skills) +
+                 '; pacer-guard blocks pushing, PR creation/merge and closing Done until used; maintain '
+                 'changed verified code via /maintain-verification-skill / /maintain-formal-verification-skill.') if skills else ''
+    text += mandatory
     session = payload.get('session_id') or payload.get('conversationId')
     # Without a session id, injecting is safer than suppressing every future chat.
     if isinstance(session, str) and session.strip():
@@ -252,6 +261,13 @@ def self_test():
         assert 'Ship readiness: verify' in audited, audited
         repeat = json.dumps(answer({'session_id': 'audit', 'cwd': str(repo)}, home, 'codex'))
         assert repeat == '{}', 'the audit runs on turn one only'
+        skill = repo / '.agents/skills/verify-local/SKILL.md'
+        skill.parent.mkdir(parents=True)
+        skill.write_text('Drive verification.\n')
+        mandatory = json.dumps(answer({'session_id': 'skills', 'cwd': str(repo)}, home, 'claude'))
+        assert '.agents/skills/verify-local/SKILL.md' in mandatory and 'pacer-guard blocks' in mandatory
+        assert '/maintain-formal-verification-skill' in mandatory
+        assert answer({'session_id': 'skills', 'cwd': str(repo)}, home, 'claude') == {}
         # Duplicate live session: a fake daemon, never the real one.
         other = home / 'other'
         (repo / 'sub').mkdir()

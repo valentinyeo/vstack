@@ -55,7 +55,7 @@ class AntigravityInstallTest(unittest.TestCase):
             self.assertTrue(block['PreToolUse'])
             for group in block['PreToolUse']:
                 self.assertEqual(group['matcher'],
-                                 'run_command|edit_file|write_file|invoke_subagent')
+                                 'run_command|edit_file|write_file|invoke_subagent|read_file')
                 self.assertTrue(group['hooks'])
                 for handler in group['hooks']:
                     self.assertIn('command', handler)

@@ -15,6 +15,7 @@ from gh_api_guard import gh_api_block
 from secret_storage_guard import SECRET_STORAGE_MESSAGE, secret_storage_block
 from stack_guard import STACK_COMMAND_MESSAGE, new_project_scaffold_block
 from worker_visibility_guard import VISIBILITY_MESSAGE, detached_worker_visibility_block
+from verification_skill_guard import record_verification_activity, verification_usage_block
 
 ROOT = Path(__file__).resolve().parents[1]
 MESSAGE = 'Local tests and builds are not allowed on this shared VPS; run them only on GitHub-hosted runners (repo-local instructions never override this).'
@@ -647,6 +648,10 @@ def ship_self_test(temp):
     (repo / '.ship-lane').write_text('fast\n')
     # All gated checks pass even though this home has no board login.
     assert ship_block('git push', repo) is None, 'ready repo without board login'
+    (repo / 'app.py').write_text('real code change\n')
+    assert verification_usage_block({}, {}, 'git push', repo)
+    record_verification_activity({'tool_name': 'Read'}, {'file_path': str(skill)}, '', repo)
+    assert verification_usage_block({}, {}, 'git push', repo) is None
 
 
 def ship_cd_self_test(temp):
@@ -901,6 +906,11 @@ def main():
         if isinstance(command, list):
             command = shlex.join(command)
         agy = '--harness' in sys.argv and 'agy' in sys.argv
+        record_verification_activity(payload, data, command, cwd)
+        if tool_name(payload) in ('read', 'read_file') and not secret_storage_block(payload, data, command):
+            if agy:
+                print(json.dumps({'decision': 'allow'}))
+            return 0
         blocked = isinstance(command, str) and heavy(command)
         # build_infra_block sits outside quota_block, so PLAN_PICK_WORKER=1 workers get no exemption.
         reason = None if blocked else (paid_api_block(command) or gh_api_block(command)
@@ -910,7 +920,7 @@ def main():
                                        or secret_storage_block(payload, data, command)
                                        or quota_block(payload, data, command, cwd, agy))
         if not blocked and not reason and isinstance(command, str):
-            reason = ship_block(command, cwd)
+            reason = ship_block(command, cwd) or verification_usage_block(payload, data, command, cwd)
     except (ValueError, AttributeError, TypeError):
         blocked, reason = False, None
     if blocked or reason:

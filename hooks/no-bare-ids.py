@@ -56,6 +56,7 @@ from mission_loop_guard import MISSION_LOOP_MESSAGE, mission_loop_violation  # n
 from settled_decisions_guard import (SETTLED_DECISION_MESSAGE,  # noqa: E402
                                      settled_decision_reasks)
 from stack_guard import STACK_REPLY_MESSAGE, off_stack_new_project_pitches  # noqa: E402
+from verification_skill_guard import verification_reply_block
 
 OP_TOKEN = re.compile(r"ops_eyJ[A-Za-z0-9_-]{20,}")
 OP_TOKEN_MESSAGE = ("BLOCKED by no-bare-ids: remove the 1Password service account token from your reply. "
@@ -392,6 +393,9 @@ def reason(payload):
     mission = mission_loop_violation(visible(text))
     if mission:
         why.append(MISSION_LOOP_MESSAGE.format(phrases="; ".join(f'"{line}"' for line in mission)))
+    verification = verification_reply_block(visible(text), payload)
+    if verification:
+        why.append(verification)
     settled = settled_decision_reasks(visible(text), cwd=cwd)
     if settled:
         why.append(SETTLED_DECISION_MESSAGE.format(details="; ".join(settled)))

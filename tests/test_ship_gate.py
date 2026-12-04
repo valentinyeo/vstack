@@ -52,7 +52,7 @@ class ShipGate(unittest.TestCase):
         return repo
 
     def run_hook(self, command, harness, cwd=None):
-        data = {'tool_input': {'command': command}}
+        data = command if isinstance(command, dict) else {'tool_input': {'command': command}}
         if cwd:
             data['cwd'] = str(cwd)
         env = {**os.environ, 'HOME': str(self.home)}
@@ -92,8 +92,13 @@ class ShipGate(unittest.TestCase):
                               capture_output=True, text=True, timeout=60)
         return {row['id']: row['ok'] for row in json.loads(done.stdout)['checks']}
 
-    def ready_repo(self, name='ready'):
-        """A clone whose lane, ci-release and verify checks are green."""
+    def read_verify(self, repo):
+        result = self.run_hook({'tool_name': 'Read', 'tool_input': {
+            'file_path': str(repo / '.claude/skills/verify/SKILL.md')}}, 'claude', repo)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def ready_repo(self, name='ready', verified=True):
+        """A green clone, with a skill read unless testing skipped verification."""
         repo = self.repo({
             'app.py': 'feature\n',
             '.ship-lane': 'fast\n',
@@ -106,7 +111,21 @@ class ShipGate(unittest.TestCase):
         }, name=name)
         checks = self.readiness(repo)
         self.assertEqual([key for key in ('lane', 'ci-release', 'verify', 'formal-verify') if not checks[key]], [])
+        if verified:
+            self.read_verify(repo)
         return repo
+
+    def test_ready_code_push_requires_active_verification(self):
+        repo = self.ready_repo(verified=False)
+        for harness in HARNESSES:
+            result = self.run_hook('git push', harness, repo)
+            message = result.stdout + result.stderr
+            self.assertIn('Verification skills skipped', message)
+            self.assertEqual(result.returncode, 0 if harness == 'agy' else 2)
+            if harness == 'agy':
+                self.assertEqual(json.loads(result.stdout)['decision'], 'deny')
+        self.read_verify(repo)
+        self.assert_allowed('git push', repo)
 
     def test_cd_into_ready_clone_ships_from_an_unready_checkout(self):
         unready = self.repo({'app.py': 'feature\n'}, name='unready')
@@ -177,6 +196,7 @@ class ShipGate(unittest.TestCase):
         checks = self.readiness(repo)
         self.assertEqual([name for name in ('lane', 'ci-release', 'verify', 'formal-verify') if not checks[name]], [])
         self.assertFalse(checks['board-login'])
+        self.read_verify(repo)
         self.assert_allowed('git push', cwd=repo)
         self.assert_allowed('gh pr create --fill', cwd=repo)
         self.assert_allowed('gh pr merge 1 --squash', cwd=repo)

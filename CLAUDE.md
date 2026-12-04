@@ -13,6 +13,7 @@
 | --- | --- |
 | No bare ticket ids to Valentin | `hooks/no-bare-ids.py`, `tests/test_no_bare_ids.py` |
 | No local tests or builds | `hooks/pacer-guard.py`, `tests/test_build_location_guard.py` |
+| Active verification and maintenance | `hooks/verification_skill_guard.py` |
 | Cached REST reads only | `hooks/gh_api_guard.py` |
 | Keep goal loops running | `hooks/mission_loop_guard.py` |
 | Never reopen settled decisions | `hooks/settled_decisions_guard.py` |
