@@ -19,7 +19,13 @@ from urllib.parse import unquote, urlsplit
 BUILTIN_COMMANDS = frozenset({"/clear", "/rename", "/compact", "/loop"})
 REPO_PATH_PREFIXES = ("skills/", "hooks/", "scripts/", "tools/", "config/", "docs/", "playbooks/")
 PLACEHOLDER_CHARS = frozenset("<>{}*$…")
-PSTACK_COMMANDS = frozenset({"/create-verification-skill", "/poteto-mode"})
+PSTACK_COMMANDS = frozenset({
+    "/create-verification-skill",
+    "/create-formal-verification-skill",
+    "/maintain-verification-skill",
+    "/maintain-formal-verification-skill",
+    "/poteto-mode",
+})
 PSTACK_HOME = Path.home() / ".claude/plugins/cache/cursor-plugins/pstack"
 
 
