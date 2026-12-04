@@ -14,7 +14,8 @@
 | --- | --- |
 | No bare ticket ids to Valentin | `hooks/no-bare-ids.py`, `tests/test_no_bare_ids.py` |
 | No local tests or builds | `hooks/pacer-guard.py`, `tests/test_build_location_guard.py` |
-| Active verification and maintenance | `hooks/verification_skill_guard.py`, `playbooks/vps-bug-fix.md` |
+| Active verification, bugfix regression tests and two-failure retry breaker | `hooks/verification_skill_guard.py`, `playbooks/vps-bug-fix.md` |
+| Route verifier waits after tests stay green for 30 minutes | `tools/gh-wrapper/wait-checks`, `tests/test_wait_checks.py` |
 | Cached REST reads only | `hooks/gh_api_guard.py` |
 | Keep goal loops running | `hooks/mission_loop_guard.py` |
 | Never reopen settled decisions | `hooks/settled_decisions_guard.py` |

@@ -23,7 +23,7 @@ DOC_EXEC = re.compile(r'[\w.+-]+\.(?:py|sh|bash|mjs|cjs|js|ts|rb|exe)')
 DOC_CLI = re.compile(r'^\s*([a-z][a-z0-9]*(?:-[a-z0-9]+)+)\s+\S')
 # Tool calls worth a repo walk: verify work, hosted CI reads and pushes.
 QUICK = re.compile(r'verif(?:y|ier)|evidence|ci-log|premise|formal|check-invariants|\b(?:tlc|tla|quint|kani|alloy|z3)\b'
-                   r'|ship-ready-check|skill-validate|--self-test|\bgh\s+run\b|\bgh\s+api\b'
+                   r'|hypertask|multibotd|\.audit|ship-ready-check|skill-validate|--self-test|\bgh\s+run\b|\bgh\s+api\b'
                    r'|\bgit\s+push\b|(?:scripts|hooks|skills|tools)/[\w./@+-]+', re.I)
 # A red CI or verifier line, escaped or not, means the last push is not proven yet.
 FAILURE_SIGNAL = re.compile(
@@ -37,6 +37,12 @@ RETRY_KEY = '_push_retry'
 BLIND_RETRY = ('Blind retry blocked (Attack the Premise): CI or verifier failed since your last '
                'push. Inspect failed run logs or download verifier artifacts '
                '(gh run view --log-failed or gh run download) before pushing another retry.')
+CIRCUIT_BREAKER = ('Two-failure circuit breaker (Attack the Premise): two CI or verifier runs failed on this branch. '
+                   'Stop retrying blindly — write a premise diagnosis under .audit/premise-<branch>.md '
+                   'or file/route the setup defect ticket before pushing a third attempt.')
+TEST_FILE = re.compile(r'(^|/)(?:tests?|__tests__|spec)/|\.(?:test|spec)\.|_test\.py$|/test_[^/]+\.py$|^test_[^/]+\.py$')
+BUGFIX_TEST = ('Bugfix PR missing regression test: add a regression test for the fixed behavior before '
+               'opening a [BUGFIX] PR (or update an existing test covering the bug).')
 RUN_ONLY = ('Verification skills read but not run: {skills}. Run each one, or a command its '
             'SKILL.md documents, before merging or closing Done; a passive SKILL.md read is not a run.')
 CLAIM_RUN = ('Code completion claim skipped the verification run: {skills}. Run each skill, or a '
@@ -193,6 +199,9 @@ def evidence_command(command):
         return False
     for args in found:
         name, rest = Path(args[0]).name, args[1:]
+        if name in READ_ONLY and any(EVIDENCE_DIR.search('/' + arg.lstrip('/')) and
+                                     EVIDENCE_WORD.search(arg) for arg in rest):
+            return True
         if name != 'gh' or len(rest) < 2:
             continue
         if rest[0] == 'run' and (rest[1] == 'download' or
@@ -219,7 +228,10 @@ def track_retry_state(payload, repo, command, data):
         return
     pushed = bool(re.search(r'\bgit\s+push\b', command or ''))
     inspected = evidence_command(command) or evidence_read(data)
-    if not pushed and not inspected:
+    name = str(payload.get('tool_name') or payload.get('toolName') or
+               (payload.get('toolCall') or {}).get('name') or '').lower()
+    premise = premise_action(name, data, command)
+    if not pushed and not inspected and not premise:
         return
     path = ledger_path(repo)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -231,15 +243,19 @@ def track_retry_state(payload, repo, command, data):
         now = time.time()
         if inspected:
             state['evidence_read_at'] = now
-        if pushed:
-            state['previous_push_at'] = state.get('last_push_at', 0)
-            state['push_count'] = int(state.get('push_count', 0)) + 1
-            state['last_push_at'] = now
+        if premise:
+            state['premise_cleared_at'] = now
+        if (pushed and branch not in ('main', 'master') and state.get('push_count', 0) >= 1
+                and transcript_failure(payload)
+                and failure_marker(payload) != state.get('failure_at_push')
+                and state.get('last_push_at') not in state.get('failed_pushes', [])):
+            state['failed_cycles'] = int(state.get('failed_cycles', 0)) + 1
+            state.setdefault('failed_pushes', []).append(state.get('last_push_at'))
         write_ledger(path, ledger)
 
 
-def transcript_failure(payload):
-    """True when the session transcript holds a CI or verifier failure line."""
+def failure_marker(payload):
+    """Identify the last failure, unchanged when non-failure transcript lines are appended."""
     path = payload.get('transcript_path') or payload.get('transcriptPath') or ''
     if not path:
         return False
@@ -247,10 +263,16 @@ def transcript_failure(payload):
         with Path(str(path)).open('rb') as stream:
             stream.seek(0, os.SEEK_END)
             stream.seek(max(0, stream.tell() - 2_000_000))
-            tail = stream.read().decode('utf-8', 'replace')
+            offset = stream.tell()
+            tail = stream.read()
     except (OSError, ValueError):
-        return False
-    return bool(FAILURE_SIGNAL.search(tail))
+        return ''
+    matches = list(re.finditer(FAILURE_SIGNAL.pattern.encode(), tail, re.I))
+    return str(offset + matches[-1].end()) if matches else ''
+
+
+def transcript_failure(payload):
+    return bool(failure_marker(payload))
 
 
 def blind_retry_block(payload, repo):
@@ -260,12 +282,50 @@ def blind_retry_block(payload, repo):
         return None
     state = load_ledger(ledger_path(repo)).get(RETRY_KEY, {}).get(
         session(payload) + '|' + branch, {})
-    if int(state.get('push_count', 0)) < 2:
+    if int(state.get('push_count', 0)) < 1:
         return None
-    previous = float(state.get('previous_push_at') or 0)
+    previous = float(state.get('last_push_at') or 0)
+    if (int(state.get('failed_cycles', 0)) >= 2 and
+            float(state.get('premise_cleared_at') or 0) < previous):
+        return CIRCUIT_BREAKER
     if float(state.get('evidence_read_at') or 0) >= previous:
         return None
-    return BLIND_RETRY if transcript_failure(payload) else None
+    return BLIND_RETRY if (transcript_failure(payload) and
+                          failure_marker(payload) != state.get('failure_at_push')) else None
+
+
+def premise_action(name, data, command):
+    raw = next((str(data[k]) for k in ('file_path', 'path', 'filepath', 'targetfile', 'target_file')
+                if data.get(k)), '')
+    if (name in ('write', 'edit', 'write_file', 'edit_file', 'functions.write', 'functions.edit')
+            and re.search(r'(^|/)\.audit/(?:[^/]+/)*[^/]*premise[^/]*$', raw, re.I)):
+        return True
+    for args in import_module('pacer-guard').groups(command or ''):
+        tool = Path(args[0]).name
+        if ((tool == 'hypertask' and args[1:3] in (['task', 'create'], ['comment', 'add'])) or
+                (tool == 'multibotd' and args[1:3] == ['sessions', 'send'])):
+            return True
+        if (tool not in READ_ONLY + ('grep', 'rg', 'ls', 'echo', 'printf') and
+                re.search(r'(^|/)\.audit/(?:[^/]+/)*[^/\s]*premise[^/\s]*', shlex.join(args), re.I)):
+            return True
+        if tool in ('echo', 'printf', 'cat') and re.search(
+                r">+\s*['\"]?[^\s]*\.audit/[^\s]*premise", ' '.join(args), re.I):
+            return True
+    return False
+
+
+def record_push(payload, repo):
+    path = ledger_path(repo)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.with_suffix('.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        ledger = load_ledger(path)
+        state = ledger.setdefault(RETRY_KEY, {}).setdefault(session(payload) + '|' + current_branch(repo), {})
+        state['previous_push_at'] = state.get('last_push_at', 0)
+        state['last_push_at'] = time.time()
+        state['push_count'] = int(state.get('push_count', 0)) + 1
+        state['failure_at_push'] = failure_marker(payload)
+        write_ledger(path, ledger)
 
 
 def activity(payload, data, command, repo, cwd):
@@ -333,6 +393,23 @@ def record_verification_activity(payload, data, command, cwd):
     # Normal tool calls do not even walk the repo or invoke git.
     if not QUICK.search(str(data) + str(command)):
         return
+    if command:
+        guard = import_module('pacer-guard')
+        current = str(cwd or os.getcwd())
+        for args in guard.groups(command):
+            tool = Path(args[0]).name
+            if tool in ('cd', 'pushd') and len(args) > 1:
+                current = guard.resolved(args[1], current)
+            elif tool in ('sh', 'bash', 'zsh') and any(
+                    a.startswith('-') and not a.startswith('--') and 'c' in a for a in args[1:-1]):
+                record_verification_activity(payload, {}, args[-1], current)
+            else:
+                record_activity_at(payload, data, shlex.join(args), current)
+        return
+    record_activity_at(payload, data, command, cwd)
+
+
+def record_activity_at(payload, data, command, cwd):
     raw = next((data[k] for k in ('file_path', 'path', 'filepath', 'targetfile', 'target_file')
                 if isinstance(data.get(k), str)), '')
     start = Path(cwd or os.getcwd()) / raw if raw else cwd
@@ -510,9 +587,27 @@ def unrun_skills(payload, repo):
             if group and not any(p in executed for p in group) for p in group]
 
 
+def bugfix_test_block(repo, args):
+    title = ' '.join(a.split('=', 1)[1] if a.startswith('--title=') else args[i + 1]
+                     for i, a in enumerate(args) if a.startswith('--title=') or
+                     (a in ('--title', '-t') and i + 1 < len(args)))
+    if not (re.search(r'\[BUGFIX\]|\bfix[:(]', title, re.I) or
+            re.match(r'^(?:fix|bugfix|hotfix)/', current_branch(repo))):
+        return None
+    if not any((repo / directory).is_dir() for directory in ('tests', '__tests__', 'test', 'spec')):
+        return None
+    changed = changed_files(repo)
+    if any(TEST_FILE.search(p) for p in changed):
+        return None
+    code = [p for p in changed if Path(p).suffix.lower() not in
+            ('.md', '.txt', '.rst', '.adoc') and not p.startswith(('docs/', 'doc/'))]
+    return BUGFIX_TEST if code else None
+
+
 def verification_usage_block(payload, data, command, cwd):
     guard = import_module('pacer-guard')
     current = str(cwd or os.getcwd())
+    pushes = []
     for args in guard.groups(command):
         name = Path(args[0]).name
         if name in ('cd', 'pushd') and len(args) > 1:
@@ -538,6 +633,11 @@ def verification_usage_block(payload, data, command, cwd):
             blind = blind_retry_block(payload, repo)
             if blind:
                 return blind
+            pushes.append(repo)
+        if name == 'gh' and args[1:3] == ['pr', 'create']:
+            regression = bugfix_test_block(repo, args)
+            if regression:
+                return regression
         if not (verify_skills(repo) or formal_skills(repo)):
             continue
         changed, texts = code_changes(repo)
@@ -568,6 +668,8 @@ def verification_usage_block(payload, data, command, cwd):
             if touched and str(skill.relative_to(repo)) not in changed and not (set(relevant) & runs):
                 maintain = '/maintain-formal-verification-skill' if skill in formal_skills(repo) else '/maintain-verification-skill'
                 return f'Verified-code drift: {", ".join(touched)}. Run {maintain} for {skill.relative_to(repo)} or rerun its verification on the current HEAD tree.'
+    for repo in pushes:
+        record_push(payload, repo)
     return None
 
 
@@ -659,6 +761,15 @@ def self_test():
         assert ledger_path(wt) == ledger_path(repo), 'worktree shares ledger with main repo'
         assert set(verify_skills(wt) + formal_skills(wt)).issubset(
             transcript_skills({'transcriptPath': str(ag_tx)}, wt)), 'main-repo read counts in worktree'
+        (wt / 'core.py').write_text('worktree-only change')
+        git(wt, 'add', 'core.py')
+        git(wt, '-c', 'user.name=guard', '-c', 'user.email=guard@example.com', 'commit', '-qm', 'worktree')
+        assert head_revision(wt) != head_revision(repo)
+        for cd in ('cd', 'pushd'):
+            record_verification_activity({'tool_name': 'Bash'}, {},
+                                         f'{cd} {shlex.quote(str(wt))} && python3 .claude/skills/verify-formal/check-invariants.py', repo)
+            entry = load_ledger(ledger_path(wt))[session({})][str(formal_skills(wt)[0].relative_to(wt))]
+            assert entry['tree'] == head_revision(wt) and entry['run'], entry
         # Long single-component shell args (>255 bytes) must never raise ENAMETOOLONG in repo_root().
         record_verification_activity({'tool_name': 'Bash'}, {}, 'echo ' + ('verify_' * 60), repo)
         # VSTA-432: Nested features/rows/*.md and customer reference/feature-map/*.md count as feature maps.
@@ -731,27 +842,60 @@ def self_test():
                               '`probe.py`')
         assert documented_commands(documented) == {
             'agent-loop', 'ship-ready-check', 'probe', 'probe-live', 'probe.py'}
-        # A red CI transcript blocks a second push until the failure logs are read.
+        (gate / 'tests').mkdir()
+        for title in ('[bUgFiX] behavior', 'fix: behavior', 'fix(core): behavior'):
+            assert 'missing regression test' in gate_block(f'gh pr create --title {shlex.quote(title)}')
+        (gate / 'tests/test_app.py').write_text('regression')
+        assert gate_block('gh pr create --title "[BUGFIX] behavior"') is None
         ci_tx = Path(raw) / 'ci-transcript.jsonl'
-        ci_tx.write_text(json.dumps({'type': 'assistant', 'message': {'content': [
-            {'type': 'text',
-             'text': 'gh run view 42 --json conclusion => {"conclusion": "failure"}'}]}}) + '\n')
-        ci = {'transcript_path': str(ci_tx), 'cwd': str(gate)}
+        ci_tx.write_text('')
+        ci = {'transcript_path': str(ci_tx), 'cwd': str(gate), 'session_id': 'ci-tripwire'}
+        # MULTIBOT_SESSION_ID takes precedence over payload sessions.
+        load_ledger_path = ledger_path(gate)
+        ledger = load_ledger(load_ledger_path)
+        ledger.pop(RETRY_KEY, None)
+        write_ledger(load_ledger_path, ledger)
+        for skill in verify_skills(gate) + formal_skills(gate):
+            record_verification_activity({**ci, 'tool_name': 'Read'}, {'file_path': str(skill)}, '', gate)
 
         def ci_push():
             record_verification_activity(ci, {}, 'git push', gate)
             return verification_usage_block(ci, {}, 'git push', gate)
 
-        assert ci_push() is None, ci_push()
-        assert 'Blind retry blocked' in (ci_push() or ''), ci_push()
+        assert ci_push() is None
+        ci_tx.write_text('{"conclusion": "failure"}\n')
+        assert 'Blind retry blocked' in (ci_push() or '')
+        assert 'Blind retry blocked' in (ci_push() or '')
+        state = load_ledger(ledger_path(gate))[RETRY_KEY][session(ci) + '|feature']
+        assert state['push_count'] == 1 and state['failed_cycles'] == 1
+        assert evidence_command('cat .audit/verifier-plan.json')
+        assert evidence_command('cat /tmp/ci-log.txt')
         record_verification_activity(ci, {}, 'gh run view 42 --log-failed', gate)
-        assert ci_push() is None, ci_push()
+        assert ci_push() is None
+        ci_tx.write_text(ci_tx.read_text() + '{"conclusion": "failure"}\n')
         for artifact in ('/tmp/verifier-plan.json', '/tmp/evidence.json', '/tmp/ci-log.txt',
                          str(gate / '.audit/verifier-plan.json')):
-            assert 'Blind retry blocked' in (ci_push() or '')
             record_verification_activity(ci, {'file_path': artifact}, '', gate)
-            assert ci_push() is None
-        assert QUICK.search('/tmp/premise.json')
+            assert 'Two-failure circuit breaker' in (ci_push() or '')
+        assert not premise_action('Read', {'file_path': '.audit/premise-branch.md'}, '')
+        assert premise_action('write_file', {'path': '.audit/premise-branch.md'}, '')
+        assert premise_action('Bash', {}, 'printf diagnosis > .audit/premise-branch.md')
+        assert premise_action('Bash', {}, 'hypertask comment add VSTA-1 --body defect')
+        assert premise_action('Bash', {}, 'multibotd sessions send owner defect')
+        record_verification_activity(ci, {}, 'hypertask task create --name "Verifier setup defect"', gate)
+        assert ci_push() is None
+        ci_tx.write_text(ci_tx.read_text() + '{"conclusion": "failure"}\n')
+        assert 'Two-failure circuit breaker' in (ci_push() or '')
+        record_verification_activity({**ci, 'tool_name': 'write_file'},
+                                     {'path': '.audit/premise-branch.md'}, '', gate)
+        record_verification_activity(ci, {}, 'gh run download 42', gate)
+        assert ci_push() is None
+        ci_tx.write_text(ci_tx.read_text() + '{"conclusion": "failure"}\n')
+        assert 'Two-failure circuit breaker' in (ci_push() or '')
+        record_verification_activity(ci, {}, 'printf diagnosis > .audit/premise-branch.md', gate)
+        record_verification_activity(ci, {}, 'cat /tmp/ci-log.txt', gate)
+        assert ci_push() is None
+        assert all(QUICK.search(word) for word in ('hypertask', 'multibotd', 'premise', '.audit'))
         # Documented fenced code block commands (e.g. Hypertask formal-verification SKILL.md) also count.
         fenced_formal = repo / '.agents/skills/app-fenced-formal/SKILL.md'
         fenced_formal.parent.mkdir(parents=True, exist_ok=True)

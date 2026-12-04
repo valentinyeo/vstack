@@ -56,7 +56,7 @@ class VerificationUsage(unittest.TestCase):
         self.git('add', '-A')
         self.git('commit', '-qm', '[REFACTOR] fixture')
 
-    def hook(self, harness, command='', read=None, worker=False, session='owner', extra=None, reply=None):
+    def hook(self, harness, command='', read=None, worker=False, session='owner', extra=None, reply=None, extra_payload=None):
         if harness == 'claude':
             payload = {'tool_name': 'Read' if read else 'Bash', 'tool_input':
                        {'file_path': str(self.repo / read)} if read else {'command': command}}
@@ -66,6 +66,7 @@ class VerificationUsage(unittest.TestCase):
         else:
             payload = {'toolCall': {'name': 'read_file' if read else 'run_command', 'args':
                        {'TargetFile': str(self.repo / read)} if read else {'CommandLine': command}}}
+        payload.update(extra_payload or {})
         payload.update({'cwd': str(self.repo), 'session_id': session})
         payload.update(extra or {})
         hook = 'pacer-guard.py'
@@ -255,34 +256,130 @@ class VerificationUsage(unittest.TestCase):
             'probe', 'check-live', 'drive-live', 'check.sh', 'check.bash',
             'check.mjs', 'check.cjs', 'check.js', 'check.ts', 'check.rb', 'check.exe'})
 
+    def test_cd_verification_records_worktree_head(self):
+        wt = self.home / 'worktree with spaces'
+        self.git('worktree', 'add', '-q', '-b', 'worktree-test', str(wt))
+        (wt / 'core.py').write_text('worktree-only invariant\n')
+        subprocess.run(['git', '-C', str(wt), 'add', 'core.py'], check=True, env=self.env)
+        subprocess.run(['git', '-C', str(wt), '-c', 'user.name=fixture',
+                        '-c', 'user.email=fixture@example.com', 'commit', '-qm', 'worktree'],
+                       check=True, env=self.env)
+        head = subprocess.check_output(['git', '-C', str(wt), 'rev-parse', 'HEAD'], text=True).strip()
+        for cd in ('cd', 'pushd'):
+            with self.subTest(cd=cd):
+                command = f'{cd} "{wt}" && python3 .claude/skills/verify-formal/check-invariants.py'
+                self.assertFalse(self.hook('claude', command)[0])
+                ledgers = list((self.home / '.local/state/vstack/verify-usage').glob('*.json'))
+                entry = json.loads(ledgers[0].read_text())['owner'][FORMAL]
+                self.assertEqual(entry['tree'], head)
+                self.assertTrue(entry['run'])
+
+    def test_bugfix_pr_requires_test_for_code_changes(self):
+        self.write('tests/existing.py', 'base\n')
+        self.commit()
+        self.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+        self.write('other.py', 'fixed\n')
+        self.commit()
+        self.read_both()
+        for title in ('[BUGFIX] behavior', '[bugfix] behavior', 'fix: behavior', 'fix(core): behavior'):
+            for flag in ('--title', '--title='):
+                command = f'gh pr create {flag}{" " if flag == "--title" else ""}"{title}"'
+                self.assertIn('Bugfix PR missing regression test', self.hook('claude', command)[1])
+        self.assertFalse(self.hook('claude', 'gh pr create --title "refactor: behavior"')[0])
+        for branch in ('fix/behavior', 'bugfix/behavior', 'hotfix/behavior'):
+            self.git('checkout', '-qb', branch)
+            self.assertIn('Bugfix PR missing regression test', self.hook('claude', 'gh pr create --fill')[1])
+        self.write('tests/existing.py', 'regression coverage\n')
+        self.assertFalse(self.hook('claude', 'gh pr create --fill')[0])
+
+    def test_bugfix_without_test_suite_or_with_only_docs_is_allowed(self):
+        self.read_both()
+        self.write('other.py', 'fixed\n')
+        self.assertFalse(self.hook('claude', 'gh pr create --title "[BUGFIX] behavior"')[0])
+        self.commit()
+        self.write('tests/existing.py', 'base\n')
+        self.commit()
+        self.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+        self.write('docs/guide.md', 'documentation fix\n')
+        self.assertFalse(self.hook('claude', 'gh pr create --title "fix: docs"')[0])
+
+    def test_bugfix_test_file_patterns(self):
+        self.read_both()
+        self.write('tests/existing.py', 'base\n')
+        self.commit()
+        self.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+        self.write('other.py', 'fixed\n')
+        for path in ('tests/regression.py', 'test/regression.rb', '__tests__/regression.js',
+                     'spec/regression.rb', 'src/app.test.ts', 'src/app.spec.ts',
+                     'app_test.py', 'src/test_app.py', 'test_app.py'):
+            with self.subTest(path=path):
+                self.write(path, 'regression\n')
+                self.assertFalse(self.hook('claude', 'gh pr create --title "[BUGFIX] behavior"')[0])
+                (self.repo / path).unlink()
+
+    def test_two_failure_breaker_requires_premise_action(self):
+        self.read_both()
+        transcript = self.home / 'ci.jsonl'
+        for action in ('file', 'ticket', 'comment', 'route', 'shell'):
+            with self.subTest(action=action):
+                transcript.write_text('')
+                extra = {'transcript_path': str(transcript)}
+                def call(command='', **kwargs):
+                    return self.hook('claude', command, session=action, extra=extra, **kwargs)
+                self.read_both(session=action)
+                self.assertFalse(call('git push')[0])
+                transcript.write_text('{"conclusion": "failure"}\n')
+                for _ in range(3):
+                    self.assertIn('Blind retry blocked', call('git push')[1])
+                self.assertFalse(call('gh run view 42 --log-failed')[0])
+                self.assertFalse(call('git push')[0])
+                transcript.write_text(transcript.read_text() + '{"conclusion": "failure"}\n')
+                self.assertFalse(call('gh run download 43 --dir /tmp/verifier')[0])
+                self.assertIn('Two-failure circuit breaker', call('git push')[1])
+                self.assertFalse(call(read='.audit/premise-branch.md')[0])
+                self.assertIn('Two-failure circuit breaker', call('git push')[1])
+                if action == 'file':
+                    payload = {'tool_name': 'write_file', 'tool_input':
+                               {'file_path': str(self.repo / '.audit/premise-branch.md'),
+                                'content': 'The verifier setup, not the product code, is broken.'}}
+                    self.assertFalse(call(extra_payload=payload)[0])
+                else:
+                    command = {'ticket': 'hypertask task create --name "Verifier setup defect"',
+                               'comment': 'hypertask comment add VSTA-434 --body "Setup defect"',
+                               'route': 'multibotd sessions send ci-owner "Verifier defect"',
+                               'shell': 'printf diagnosis > .audit/premise-branch.md'}[action]
+                    self.assertFalse(call(command)[0])
+                self.assertFalse(call('git push')[0])
+
     def test_blind_push_retry_needs_failure_logs(self):
         self.write('other.py', 'fix\n')
         self.commit()
         self.read_both()
         transcript = self.home / 'ci.jsonl'
-        transcript.write_text(json.dumps({'type': 'user', 'message': {'content': [
-            {'type': 'tool_result',
-             'content': 'gh run view 42 --json conclusion\n{"conclusion": "failure"}'}]}}) + '\n')
+        transcript.write_text('')
         extra = {'transcript_path': str(transcript)}
         self.assertFalse(self.hook('claude', 'git push', extra=extra)[0])
+        transcript.write_text('{"conclusion": "failure"}\n')
         blocked, why = self.hook('claude', 'git push', extra=extra)
         self.assertTrue(blocked)
         self.assertIn('Blind retry blocked', why)
         self.assertIn('gh run view --log-failed', why)
         self.assertFalse(self.hook('claude', 'gh run view 42 --log-failed', extra=extra)[0])
         self.assertFalse(self.hook('claude', 'git push', extra=extra)[0])
-        # gh run download also counts as reading the failure evidence.
-        transcript.write_text(transcript.read_text() + json.dumps({'type': 'user', 'message': {
-            'content': [{'type': 'tool_result', 'content': '{"conclusion": "failure"}'}]}}) + '\n')
-        self.assertTrue(self.hook('claude', 'git push', extra=extra)[0])
-        self.assertFalse(self.hook('claude', 'gh run download 42 --dir /tmp/verifier', extra=extra)[0])
+        # A repeated push with no new failure must not count another failed cycle.
         self.assertFalse(self.hook('claude', 'git push', extra=extra)[0])
-        for artifact in ('/tmp/verifier-plan.json', '/tmp/evidence.json', '/tmp/ci-log.txt',
-                         '.audit/verifier-plan.json'):
+        for i, artifact in enumerate(('/tmp/verifier-plan.json', '/tmp/evidence.json',
+                                      '/tmp/ci-log.txt', '.audit/verifier-plan.json')):
             with self.subTest(artifact=artifact):
-                self.assertIn('Blind retry blocked', self.hook('claude', 'git push', extra=extra)[1])
-                self.assertFalse(self.hook('claude', read=artifact, extra=extra)[0])
-                self.assertFalse(self.hook('claude', 'git push', extra=extra)[0])
+                session = f'artifact-{i}'
+                self.read_both(session=session)
+                self.assertFalse(self.hook('claude', 'git push', session=session, extra=extra)[0])
+                transcript.write_text(transcript.read_text() + '{"conclusion": "failure"}\n')
+                self.assertIn('Blind retry blocked',
+                              self.hook('claude', 'git push', session=session, extra=extra)[1])
+                self.assertFalse(self.hook('claude', read=artifact, session=session, extra=extra)[0])
+                self.assertFalse(self.hook('claude', 'git push', session=session, extra=extra)[0])
+
 
 
 if __name__ == '__main__':

@@ -5,13 +5,18 @@
 
 Every poll asks `gh pr checks` through the shared wrapper, so the 60 second cache makes a
 minute of waiting cost one upstream call. Prints one line and exits when no check is pending:
-0 every check passed, 1 a check failed, 2 still pending at the 30 minute cap (run it again).
-On a failed check the line names the checks that failed.
+0 every check passed, 1 a check failed, 2 still pending at the 30 minute cap (run it again),
+3 tests passed but other checks have stalled for --bottleneck-minutes (default 30).
+The green-tests timer persists in --state-dir across invocations until checks pass or fail.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import os
+from pathlib import Path
+import re
 import subprocess
 import sys
 import time
@@ -50,32 +55,60 @@ def failed(text: str) -> list:
     return names
 
 
-def wait(repo: str, pr: str, runner=read_once, sleeper=time.sleep, clock=time.monotonic,
-         interval: int = INTERVAL, max_minutes: int = MAX_MINUTES, out=None, err=None) -> int:
+def wait(repo: str, pr: str, runner=read_once, sleeper=time.sleep, clock=time.time,
+         interval: int = INTERVAL, max_minutes: int = MAX_MINUTES, out=None, err=None,
+         bottleneck_minutes: int = 30, state_dir=None) -> int:
     out = out or sys.stdout
     err = err or sys.stderr
     every = max(60, int(interval))
     started = clock()
     polls = 0
+    directory = Path(state_dir).expanduser() if state_dir is not None else Path.home() / '.local/state/vstack/wait-checks'
+    state = directory / (hashlib.sha256(f'{repo}#{pr}'.encode()).hexdigest() + '.json')
+    try:
+        tests_passed_at = float(json.loads(state.read_text())['tests_passed_at'])
+    except (OSError, ValueError, KeyError, TypeError):
+        tests_passed_at = None
     while True:
         polls += 1
         code, text, message = runner(repo, pr)
         names = failed(text)
         if names:
+            state.unlink(missing_ok=True)
             out.write("wait-checks: %s#%s %d check(s) failed: %s\n" % (
                 repo, pr, len(names), ", ".join(names[:5])))
             out.flush()
             return 1
         if code == 0 and not pending(text):
+            state.unlink(missing_ok=True)
             out.write("wait-checks: %s#%s all checks passed, after %d minute(s) and %d poll(s)\n" % (
                 repo, pr, int((clock() - started) // 60), polls))
             out.flush()
             return 0
         if code not in (0, 8) and not pending(text):
+            state.unlink(missing_ok=True)
             err.write("wait-checks: %s#%s gh pr checks exited %s: %s\n" % (
                 repo, pr, code, " ".join((message or text).split())[:160]))
             err.flush()
             return 1
+        fields = [line.split('\t') for line in (text or '').splitlines()]
+        pending_names = [row[0] for row in fields if len(row) > 1 and row[1] == 'pending']
+        tests_passed = any(len(row) > 1 and row[1] == 'pass' and
+                           re.search(r'test|ci-tests|checks|lint|unit', row[0], re.I) for row in fields)
+        if pending_names and tests_passed and tests_passed_at is None:
+            tests_passed_at = clock()
+            directory.mkdir(parents=True, exist_ok=True)
+            temporary = state.with_suffix(f'.{os.getpid()}.tmp')
+            temporary.write_text(json.dumps({'tests_passed_at': tests_passed_at}))
+            temporary.replace(state)
+        if (pending_names and tests_passed_at is not None and
+                clock() - tests_passed_at >= bottleneck_minutes * 60):
+            out.write('wait-checks: VERIFIER_BOTTLENECK %s#%s unit tests passed %d minute(s) ago '
+                      'while %s is still pending; stop waiting and route the verifier or harness defect '
+                      '(Attack the Premise)\n' % (repo, pr, int((clock() - tests_passed_at) // 60),
+                                                ', '.join(pending_names)))
+            out.flush()
+            return 3
         if clock() - started >= max_minutes * 60:
             out.write("wait-checks: %s#%s still pending after %d minutes; run this command again\n" % (
                 repo, pr, max_minutes))
@@ -90,9 +123,12 @@ def main(argv=None) -> int:
     parser.add_argument("pr")
     parser.add_argument("--interval", type=int, default=INTERVAL)
     parser.add_argument("--max-minutes", type=int, default=MAX_MINUTES)
+    parser.add_argument('--bottleneck-minutes', type=int, default=30)
+    parser.add_argument('--state-dir', default=None)
     options = parser.parse_args(argv)
     return wait(options.repo, options.pr, interval=max(60, options.interval),
-                max_minutes=options.max_minutes)
+                max_minutes=options.max_minutes, bottleneck_minutes=options.bottleneck_minutes,
+                state_dir=options.state_dir)
 
 
 if __name__ == "__main__":
