@@ -581,10 +581,48 @@ def executed_skills(payload, repo):
     return executed
 
 
-def unrun_skills(payload, repo):
+def formal_covered_paths(repo, skill, text):
+    """Repo files outside formal skill/model folders named in a formal skill."""
+    skill_dir = str(skill.parent.relative_to(repo)) + '/'
+    candidates = set(re.findall(
+        r'(?<![\w./-])([\w./-]+\.(?:py|ts|tsx|js|jsx|mjs|cjs|rs|go|rb|java|kt|swift|c|cpp|h|zig))(?![\w./-])',
+        text))
+    for span in DOC_SPAN.findall(text):
+        for token in re.split(r'[\s;,()\[\]"\'`]+', span):
+            if '/' in token:
+                candidates.add(token)
+    covered = set()
+    for raw in candidates:
+        path = raw.lstrip('./')
+        if not path or path.startswith(skill_dir) or '/formal' in path.lower() or path.lower().startswith('formal'):
+            continue
+        try:
+            if (repo / path).is_file():
+                covered.add(path)
+        except OSError:
+            continue
+    return covered
+
+
+def formal_relevant(repo, changed, texts):
+    """True when formal verification models any changed file (or lists no specific files)."""
+    for skill in formal_skills(repo):
+        text = texts.get(skill, '')
+        skill_dir = str(skill.parent.relative_to(repo)) + '/'
+        if any(p.startswith(skill_dir) for p in changed):
+            return True
+        covered = formal_covered_paths(repo, skill, text)
+        if not covered or (covered & changed):
+            return True
+    return False
+
+
+def unrun_skills(payload, repo, changed=None, texts=None):
     executed = executed_skills(payload, repo)
-    return [p for group in (verify_skills(repo), formal_skills(repo))
-            if group and not any(p in executed for p in group) for p in group]
+    groups = [verify_skills(repo)]
+    if formal_skills(repo) and (changed is None or texts is None or formal_relevant(repo, changed, texts)):
+        groups.append(formal_skills(repo))
+    return [p for group in groups if group and not any(p in executed for p in group) for p in group]
 
 
 def bugfix_test_block(repo, args):
@@ -649,7 +687,7 @@ def verification_usage_block(payload, data, command, cwd):
                     + '. Read/run them before shipping or closing Done; use /maintain-verification-skill '
                     'or /maintain-formal-verification-skill when verified code changes. No refactor exemption.')
         if done or (name == 'gh' and args[1:3] == ['pr', 'merge']):
-            unrun = unrun_skills(payload, repo)
+            unrun = unrun_skills(payload, repo, changed, texts)
             if unrun:
                 return RUN_ONLY.format(skills=', '.join(str(p.relative_to(repo)) for p in unrun))
         maps = feature_map_files(repo)
@@ -680,11 +718,12 @@ def verification_reply_block(reply, payload):
                 r'\b(?:not|never|pending|waiting|will|before|if|once|status|reported)\b|n.t\b|\?', sentence, re.I):
             continue
         repo = repo_root(payload['cwd']) if payload.get('cwd') else None
-        if repo and (verify_skills(repo) or formal_skills(repo)) and code_changes(repo)[0]:
+        changed, texts = code_changes(repo) if repo else (set(), {})
+        if repo and (verify_skills(repo) or formal_skills(repo)) and changed:
             missing, _ = usage(payload, repo)
             if missing:
                 return 'Code completion claim skipped verification: read/run ' + ', '.join(str(p.relative_to(repo)) for p in missing) + '.'
-            unrun = unrun_skills(payload, repo)
+            unrun = unrun_skills(payload, repo, changed, texts)
             if unrun:
                 return CLAIM_RUN.format(skills=', '.join(str(p.relative_to(repo)) for p in unrun))
     return None
@@ -902,6 +941,9 @@ def self_test():
         fenced_formal.write_text('```sh\nnode scripts/formal-verification/run.mjs seat-billing # one check\n```\n')
         assert 'run.mjs' in documented_commands(fenced_formal), documented_commands(fenced_formal)
         fenced_formal.unlink()
+        # Formal verification runs are only demanded when changed files overlap covered files.
+        assert formal_relevant(repo, {'core.py'}, {formal_skills(repo)[0]: formal_skills(repo)[0].read_text()})
+        assert not formal_relevant(repo, {'unrelated.py'}, {formal_skills(repo)[0]: formal_skills(repo)[0].read_text()})
     if saved is not None:
         os.environ['HOME'] = saved
     else:
