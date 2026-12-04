@@ -66,8 +66,20 @@ def session(payload):
     return str(os.environ.get('MULTIBOT_SESSION_ID') or payload.get('session_id') or 'default')
 
 
+def common_git_dir(repo):
+    try:
+        meta = Path(repo) / '.git'
+        if meta.is_file():
+            meta = (Path(repo) / meta.read_text().split(':', 1)[1].strip()).resolve()
+        if (meta / 'commondir').is_file():
+            return (meta / (meta / 'commondir').read_text().strip()).resolve()
+        return meta.resolve()
+    except (OSError, ValueError, IndexError):
+        return Path(repo).resolve()
+
+
 def ledger_path(repo):
-    key = hashlib.sha256(str(repo).encode()).hexdigest()
+    key = hashlib.sha256(str(common_git_dir(repo)).encode()).hexdigest()
     return Path.home() / '.local/state/vstack/verify-usage' / (key + '.json')
 
 
@@ -113,13 +125,23 @@ def activity(payload, data, command, repo, cwd):
             if checker and not reading:
                 found.update({p: True for p in formal_skills(repo)})
             paths.extend((str(Path(current) / arg), not reading) for arg in args if current)
+    common = common_git_dir(repo)
     for raw, ran in paths:
-        if not raw:
+        cleaned = str(raw or '').strip().strip('"\'')
+        if not cleaned or len(cleaned) > 512 or '\n' in cleaned or '\0' in cleaned:
             continue
-        path = Path(raw).expanduser()
-        path = (Path(cwd or repo) / path).resolve() if not path.is_absolute() else path.resolve()
+        try:
+            path = Path(cleaned).expanduser()
+            path = (Path(cwd or repo) / path).resolve() if not path.is_absolute() else path.resolve()
+        except (OSError, ValueError):
+            continue
+        path_repo = repo_root(path)
+        same_repo = path_repo is not None and common_git_dir(path_repo) == common
+        rel = path.relative_to(path_repo) if same_repo else None
         for skill in skills:
-            if path == skill.parent.resolve() or skill.parent.resolve() in path.parents:
+            skill_rel = skill.parent.relative_to(repo)
+            if (path == skill.parent.resolve() or skill.parent.resolve() in path.parents or
+                    (rel is not None and (rel == skill_rel or skill_rel in rel.parents))):
                 found[skill] = found.get(skill, False) or ran
     return found
 
@@ -161,34 +183,82 @@ def record_verification_activity(payload, data, command, cwd):
 
 def transcript_used_skills(payload, repo):
     found = set()
+    required_groups = [grp for grp in (verify_skills(repo), formal_skills(repo)) if grp]
+    if not required_groups:
+        return found
+    skills = [p for grp in required_groups for p in grp]
+    skill_rels = [(p, p.parent.resolve(), p.parent.relative_to(repo)) for p in skills]
+    common = common_git_dir(repo)
+    quick = re.compile(r'verify|formal|check-invariants|\b(?:tlc|tla|quint|kani|alloy|z3)\b', re.I)
+    tool_hint = re.compile(r'"(?:tool_calls|tool_use|function_call|tool_name|toolName|toolCall)"')
+
+    def match_path(raw):
+        cleaned = str(raw or '').strip().strip('"\'')
+        if not cleaned or len(cleaned) > 512 or '\n' in cleaned or '\0' in cleaned:
+            return
+        try:
+            path = Path(cleaned).expanduser()
+            path = (repo / path).resolve() if not path.is_absolute() else path.resolve()
+        except (OSError, ValueError):
+            return
+        path_repo = repo_root(path)
+        same_repo = path_repo is not None and common_git_dir(path_repo) == common
+        rel = path.relative_to(path_repo) if same_repo else None
+        for skill, sparent, srel in skill_rels:
+            if (path == sparent or sparent in path.parents or
+                    (rel is not None and (rel == srel or srel in rel.parents))):
+                found.add(skill)
+
     def visit(node):
         if isinstance(node, list):
             for item in node:
                 visit(item)
         elif isinstance(node, dict):
-            if node.get('type') in ('tool_use', 'function_call') or any(
-                    k in node for k in ('tool_name', 'toolName', 'toolCall')):
+            if (node.get('type') in ('tool_use', 'function_call') or
+                    any(k in node for k in ('tool_name', 'toolName', 'toolCall')) or
+                    ('name' in node and 'args' in node)):
+                name = str(node.get('tool_name') or node.get('toolName') or
+                           (node.get('toolCall') or {}).get('name') or node.get('name') or '').lower()
                 data = (node.get('input') or node.get('tool_input') or node.get('arguments')
-                        or node.get('parameters') or node.get('toolCall', {}).get('args') or {})
+                        or node.get('parameters') or node.get('args')
+                        or (node.get('toolCall') or {}).get('args') or {})
                 if isinstance(data, str):
                     try:
                         data = json.loads(data)
                     except ValueError:
                         data = {}
                 if isinstance(data, dict):
-                    data = {str(k).lower(): v for k, v in data.items()}
-                    cmd = data.get('command') or data.get('cmd') or data.get('commandline') or ''
-                    found.update(activity(node, data, cmd, repo, node.get('cwd') or repo))
-            for value in node.values():
-                if isinstance(value, (list, dict)):
+                    low = {str(k).lower(): v for k, v in data.items()}
+                    if name in ('read', 'read_file', 'functions.read'):
+                        for k in ('file_path', 'path', 'filepath', 'target_file', 'targetfile', 'file', 'absolute_path'):
+                            if low.get(k):
+                                match_path(low[k])
+                    elif name in ('skill', 'invoke_skill'):
+                        invoked = str(low.get('skill') or low.get('name') or '').lstrip('/').split(':')[-1]
+                        for skill in skills:
+                            if skill.parent.name == invoked:
+                                found.add(skill)
+                    else:
+                        cmd = str(low.get('command') or low.get('cmd') or low.get('commandline') or '').strip().strip('"\'')
+                        if cmd and quick.search(cmd):
+                            found.update(activity(node, low, cmd, repo, node.get('cwd') or repo))
+            for key, value in node.items():
+                if key not in ('thinking', 'content') and isinstance(value, (list, dict)):
                     visit(value)
+                elif key == 'content' and isinstance(value, list):
+                    visit(value)
+
     try:
-        with Path(payload.get('transcript_path') or payload.get('transcriptPath') or '').open() as stream:
-            for line in stream:
+        with Path(payload.get('transcript_path') or payload.get('transcriptPath') or '').open(errors='replace') as stream:
+            for line in reversed(stream.read().splitlines()):
+                if not tool_hint.search(line) or not quick.search(line):
+                    continue
                 try:
                     visit(json.loads(line))
-                except (ValueError, TypeError):
+                except (ValueError, TypeError, OSError):
                     continue
+                if all(any(p in found for p in grp) for grp in required_groups):
+                    break
     except OSError:
         pass
     return found
@@ -360,6 +430,19 @@ def self_test():
         formal_skills(repo)[0].write_text('Maintained `core.py` invariant.')
         assert block() is None
         assert verification_reply_block('Shipped.', {'cwd': str(repo)}) is None
+        # VSTA-431: Antigravity transcript tool_calls use name+args with quoted Path, and worktrees share the main repo's ledger.
+        ag_tx = Path(raw) / 'ag-transcript.jsonl'
+        ag_tx.write_text(json.dumps({'tool_calls': [
+            {'name': 'read_file', 'args': {'Path': json.dumps(str(verify_skills(repo)[0]))}},
+            {'name': 'read_file', 'args': {'Path': json.dumps(str(formal_skills(repo)[0]))}},
+        ]}) + '\n')
+        assert set(verify_skills(repo) + formal_skills(repo)).issubset(
+            transcript_used_skills({'transcriptPath': str(ag_tx)}, repo)), 'Antigravity transcript read_file'
+        wt = Path(raw) / 'wt-431'
+        git(repo, 'worktree', 'add', '-q', '-b', 'wt-431', str(wt))
+        assert ledger_path(wt) == ledger_path(repo), 'worktree shares ledger with main repo'
+        assert set(verify_skills(wt) + formal_skills(wt)).issubset(
+            transcript_used_skills({'transcriptPath': str(ag_tx)}, wt)), 'main-repo read counts in worktree'
     if saved is not None:
         os.environ['HOME'] = saved
     else:
