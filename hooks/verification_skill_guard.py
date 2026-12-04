@@ -194,13 +194,22 @@ def transcript_used_skills(payload, repo):
     return found
 
 
+def base_ref(repo):
+    default = git(repo, 'symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD')
+    candidates = ([default] if default else []) + ['origin/production', 'origin/main', 'origin/master', '@{u}']
+    for ref in candidates:
+        if git(repo, 'rev-parse', '--verify', ref):
+            return ref
+    return ''
+
+
 def changed_files(repo):
     dirty = set(filter(None,
         (git(repo, 'diff', '--name-only', '--no-renames', 'HEAD') + '\n' +
          git(repo, 'ls-files', '--others', '--exclude-standard')).splitlines()))
-    for base in ('@{u}', 'origin/main', 'origin/production', 'origin/master'):
-        if git(repo, 'rev-parse', '--verify', base):
-            return set(filter(None, git(repo, 'diff', '--name-only', base + '..HEAD').splitlines())) | dirty
+    base = base_ref(repo)
+    if base:
+        return set(filter(None, git(repo, 'diff', '--name-only', base + '...HEAD').splitlines())) | dirty
     return set(import_module('pacer-guard').changed_files(repo)) | dirty
 
 
@@ -318,9 +327,18 @@ def self_test():
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
         commit()
+        # Diverged origin/main commits with unrelated UI files must never leak into this branch's diff.
+        git(repo, 'update-ref', 'refs/remotes/origin/main', git(repo, 'rev-parse', 'HEAD'))
+        git(repo, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main')
         git(repo, 'checkout', '-qb', 'refactor')
         (repo / 'core.py').write_text('refactored')
         commit()
+        git(repo, 'checkout', '-q', 'main')
+        (repo / 'OtherTeamModal.tsx').write_text('unrelated')
+        commit()
+        git(repo, 'update-ref', 'refs/remotes/origin/main', git(repo, 'rev-parse', 'HEAD'))
+        git(repo, 'checkout', '-q', 'refactor')
+        assert changed_files(repo) == {'core.py'}, changed_files(repo)
         block = lambda cmd='git push': verification_usage_block({}, {}, cmd, repo)
         for cmd in ('git push', 'gh pr create', 'gh pr merge 1',
                     'hypertask task move VSTA-1 --section Done', 'hypertask task update VSTA-1 --section Done'):
