@@ -3,6 +3,7 @@
 - Hypertask board: 13556, label: Vstack Maintainer.
 - Owner chats edit 1 file directly; otherwise `~/.local/bin/plan-pick --detached --run` from a branch worktree.
 - Leave the 12 approved skills untouched, including `skills/valentin-mode/SKILL.md`.
+- Route `/correct` fixes to the highest pstack layer: hook/tool gate first, global `playbooks/*.md` extension second, slim `valentin-mode` rule last.
 - No local tests/builds on this VPS; GitHub-hosted CI only. Fast checks below are allowed.
 - Never `./install` against real `$HOME` from a worktree; use scratch HOME with `VSTACK_INSTALL_ANYWHERE=1`.
 - Every tracked source file must stay <=1,000 lines.
@@ -13,7 +14,7 @@
 | --- | --- |
 | No bare ticket ids to Valentin | `hooks/no-bare-ids.py`, `tests/test_no_bare_ids.py` |
 | No local tests or builds | `hooks/pacer-guard.py`, `tests/test_build_location_guard.py` |
-| Active verification and maintenance | `hooks/verification_skill_guard.py` |
+| Active verification and maintenance | `hooks/verification_skill_guard.py`, `playbooks/vps-bug-fix.md` |
 | Cached REST reads only | `hooks/gh_api_guard.py` |
 | Keep goal loops running | `hooks/mission_loop_guard.py` |
 | Never reopen settled decisions | `hooks/settled_decisions_guard.py` |

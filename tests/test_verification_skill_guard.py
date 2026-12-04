@@ -1,4 +1,5 @@
 """Real hook payloads must use and maintain project-local verification skills."""
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -25,9 +26,10 @@ class VerificationUsage(unittest.TestCase):
         self.env.pop('PLAN_PICK_WORKER', None)
         self.git('init', '-q', '-b', 'main')
         for path, text in {
-            VERIFY: '---\nname: verify-app\ndescription: Drive the app.\n---\n' + 'Drive step.\n' * 10,
+            VERIFY: '---\nname: verify-app\ndescription: Drive the app.\n---\n' + 'Drive step.\n' * 10
+                    + 'Run `scripts/drive-app`.\n',
             FORMAL: '---\nname: app-formal\ndescription: Prove invariants.\n---\n' +
-                    'Check step.\n' * 10 + '`core.py`\n',
+                    'Check step.\n' * 10 + '`core.py`\n`tools/app-proof`\n',
             MAP: 'Editor.tsx exercises the editor.\n',
             '.ship-lane': 'fast\n',
             '.github/workflows/release.yml': 'on: push\njobs:\n  release:\n    runs-on: ubuntu-latest\n'
@@ -100,7 +102,19 @@ class VerificationUsage(unittest.TestCase):
                     self.assertIn(VERIFY, why)
                     self.assertIn(FORMAL, why)
                 self.read_both(harness, worker=worker, session=session)
-                for command in ('git push', 'gh pr create --fill', 'gh pr merge 1 --squash',
+                for command in ('git push', 'gh pr create --fill'):
+                    self.assertFalse(self.hook(harness, command, worker=worker, session=session)[0])
+                # VSTA-433: a passive SKILL.md read never counts as a run.
+                for command in ('gh pr merge 1 --squash',
+                                'hypertask task move VSTA-1 --section Done',
+                                'hypertask task update VSTA-1 --section=Done'):
+                    blocked, why = self.hook(harness, command, worker=worker, session=session)
+                    self.assertTrue(blocked, (harness, worker, command))
+                    self.assertIn('read but not run', why)
+                for command in (f'python3 {Path(VERIFY).parent}/drive.py',
+                                f'python3 {Path(FORMAL).parent}/check-invariants.py'):
+                    self.assertFalse(self.hook(harness, command, worker=worker, session=session)[0])
+                for command in ('gh pr merge 1 --squash',
                                 'hypertask task move VSTA-1 --section Done'):
                     self.assertFalse(self.hook(harness, command, worker=worker, session=session)[0])
         self.assertTrue(self.hook('claude', 'git push', session='another-session')[0])
@@ -180,7 +194,92 @@ class VerificationUsage(unittest.TestCase):
                 for reply in ('What was merged?', 'Not shipped; waiting on verification.', 'Status: PR opened.'):
                     self.assertFalse(self.hook(harness, reply=reply, worker=worker)[0])
         self.read_both()
+        blocked, why = self.hook('claude', reply='Refactored the parser.')
+        self.assertTrue(blocked)
+        self.assertIn('verification run', why)
+        for command in (f'python3 {Path(VERIFY).parent}/drive.py',
+                        f'python3 {Path(FORMAL).parent}/check-invariants.py'):
+            self.assertFalse(self.hook('claude', command)[0])
         self.assertFalse(self.hook('claude', reply='Refactored the parser.')[0])
+
+    def test_documented_verify_command_counts_as_run(self):
+        self.write('other.py', 'optimized\n')
+        self.commit()
+        self.read_both()
+        for command in ('gh pr merge 1 --squash', 'hypertask task move VSTA-1 --section Done'):
+            self.assertIn('read but not run', self.hook('claude', command)[1])
+        # Neither command sits inside a skill folder: each SKILL.md documents it in backticks.
+        for command in ('scripts/drive-app --live', 'tools/app-proof --check'):
+            blocked, why = self.hook('claude', command)
+            self.assertFalse(blocked, (command, why))
+        for command in ('gh pr merge 1 --squash', 'hypertask task move VSTA-1 --section Done'):
+            self.assertFalse(self.hook('claude', command)[0], command)
+        # Reading the same command with cat or grep is not a run.
+        self.read_both(session='reader')
+        self.assertFalse(self.hook('claude', 'cat scripts/drive-app', session='reader')[0])
+        self.assertFalse(self.hook('claude', 'grep -r app-proof tools', session='reader')[0])
+        self.assertIn('read but not run',
+                      self.hook('claude', 'gh pr merge 1 --squash', session='reader')[1])
+
+    def test_one_of_two_verify_skills_satisfies_merge_and_done(self):
+        self.write('.claude/skills/verify-design/SKILL.md', 'Review the design.\n')
+        self.write('other.py', 'fix\n')
+        self.commit()
+        for harness in ('claude', 'codex', 'agy'):
+            with self.subTest(harness=harness):
+                self.read_both(harness, session=harness)
+                for command in ('scripts/drive-app --live', 'tools/app-proof --check'):
+                    self.assertFalse(self.hook(harness, command, session=harness)[0])
+                for command in ('gh pr merge 1 --squash',
+                                'hypertask task move VSTA-1 --section Done',
+                                'hypertask task update VSTA-1 --section=Done'):
+                    blocked, why = self.hook(harness, command, session=harness)
+                    self.assertFalse(blocked, (command, why))
+
+    def test_documented_commands_exclude_hyphenated_prose(self):
+        spec = importlib.util.spec_from_file_location(
+            'verification_skill_guard', ROOT / 'hooks/verification_skill_guard.py')
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+        self.write(VERIFY, '`read-only` `dry-run` `use read-only` '
+                   '`ship-ready-check --repo .` `agent-loop list` '
+                   '`scripts/drive-app` `hooks/check.py` `skills/verify/run.sh` '
+                   '`tools/probe` `bin/check-live` `./custom/drive-live` '
+                   '`check.py` `check.sh` `check.bash` `check.mjs` `check.cjs` '
+                   '`check.js` `check.ts` `check.rb` `check.exe`')
+        self.assertEqual(guard.documented_commands(self.repo / VERIFY), {
+            'ship-ready-check', 'agent-loop', 'drive-app', 'check.py', 'run.sh',
+            'probe', 'check-live', 'drive-live', 'check.sh', 'check.bash',
+            'check.mjs', 'check.cjs', 'check.js', 'check.ts', 'check.rb', 'check.exe'})
+
+    def test_blind_push_retry_needs_failure_logs(self):
+        self.write('other.py', 'fix\n')
+        self.commit()
+        self.read_both()
+        transcript = self.home / 'ci.jsonl'
+        transcript.write_text(json.dumps({'type': 'user', 'message': {'content': [
+            {'type': 'tool_result',
+             'content': 'gh run view 42 --json conclusion\n{"conclusion": "failure"}'}]}}) + '\n')
+        extra = {'transcript_path': str(transcript)}
+        self.assertFalse(self.hook('claude', 'git push', extra=extra)[0])
+        blocked, why = self.hook('claude', 'git push', extra=extra)
+        self.assertTrue(blocked)
+        self.assertIn('Blind retry blocked', why)
+        self.assertIn('gh run view --log-failed', why)
+        self.assertFalse(self.hook('claude', 'gh run view 42 --log-failed', extra=extra)[0])
+        self.assertFalse(self.hook('claude', 'git push', extra=extra)[0])
+        # gh run download also counts as reading the failure evidence.
+        transcript.write_text(transcript.read_text() + json.dumps({'type': 'user', 'message': {
+            'content': [{'type': 'tool_result', 'content': '{"conclusion": "failure"}'}]}}) + '\n')
+        self.assertTrue(self.hook('claude', 'git push', extra=extra)[0])
+        self.assertFalse(self.hook('claude', 'gh run download 42 --dir /tmp/verifier', extra=extra)[0])
+        self.assertFalse(self.hook('claude', 'git push', extra=extra)[0])
+        for artifact in ('/tmp/verifier-plan.json', '/tmp/evidence.json', '/tmp/ci-log.txt',
+                         '.audit/verifier-plan.json'):
+            with self.subTest(artifact=artifact):
+                self.assertIn('Blind retry blocked', self.hook('claude', 'git push', extra=extra)[1])
+                self.assertFalse(self.hook('claude', read=artifact, extra=extra)[0])
+                self.assertFalse(self.hook('claude', 'git push', extra=extra)[0])
 
 
 if __name__ == '__main__':

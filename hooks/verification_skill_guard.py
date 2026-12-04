@@ -14,6 +14,36 @@ import tempfile
 import time
 
 
+# A passive SKILL.md read is not a run, so merge and Done need proof of execution.
+READ_ONLY = ('cat', 'head', 'tail', 'less', 'more')
+# Documented verify commands: explicit paths, filenames and CLI invocations in backticks.
+DOC_SPAN = re.compile(r'`([^`\n]{1,200})`')
+DOC_PATH = re.compile(r'(?:\./|(?:scripts|hooks|skills|tools|bin)/)[\w./@+-]+')
+DOC_EXEC = re.compile(r'[\w.+-]+\.(?:py|sh|bash|mjs|cjs|js|ts|rb|exe)')
+DOC_CLI = re.compile(r'^\s*([a-z][a-z0-9]*(?:-[a-z0-9]+)+)\s+\S')
+# Tool calls worth a repo walk: verify work, hosted CI reads and pushes.
+QUICK = re.compile(r'verif(?:y|ier)|evidence|ci-log|premise|formal|check-invariants|\b(?:tlc|tla|quint|kani|alloy|z3)\b'
+                   r'|ship-ready-check|skill-validate|--self-test|\bgh\s+run\b|\bgh\s+api\b'
+                   r'|\bgit\s+push\b|(?:scripts|hooks|skills|tools)/[\w./@+-]+', re.I)
+# A red CI or verifier line, escaped or not, means the last push is not proven yet.
+FAILURE_SIGNAL = re.compile(
+    r'\\?"conclusion\\?"\s*:\s*\\?"failure\\?"'
+    r'|\\?"state\\?"\s*:\s*\\?"(?:failure|error)\\?"'
+    r'|pstack-verifier[^\n]{0,200}?fail|VERDICT[^\n]{0,80}?FAIL', re.I)
+EVIDENCE_CMD = re.compile(r'/actions/(?:artifacts|jobs/\d+/logs)', re.I)
+EVIDENCE_DIR = re.compile(r'/(?:tmp|\.audit)/', re.I)
+EVIDENCE_WORD = re.compile(r'verifier|evidence|plan|ci-log', re.I)
+RETRY_KEY = '_push_retry'
+BLIND_RETRY = ('Blind retry blocked (Attack the Premise): CI or verifier failed since your last '
+               'push. Inspect failed run logs or download verifier artifacts '
+               '(gh run view --log-failed or gh run download) before pushing another retry.')
+RUN_ONLY = ('Verification skills read but not run: {skills}. Run each one, or a command its '
+            'SKILL.md documents, before merging or closing Done; a passive SKILL.md read is not a run.')
+CLAIM_RUN = ('Code completion claim skipped the verification run: {skills}. Run each skill, or a '
+             'command its SKILL.md documents, before claiming Shipped, Merged, Verified green or '
+             'Closed Done.')
+
+
 def verify_skills(repo):
     return sorted(p for root in ('.claude', '.agents')
                   for p in (Path(repo) / root / 'skills').glob('verify*/SKILL.md')
@@ -106,6 +136,126 @@ def load_ledger(path):
         return {}
 
 
+def write_ledger(path, ledger):
+    fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=path.name)
+    try:
+        with os.fdopen(fd, 'w') as output:
+            json.dump(ledger, output)
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+def documented_commands(skill):
+    """Executable names a verify skill documents, so running one counts as a run."""
+    try:
+        text = skill.read_text(errors='replace')
+    except OSError:
+        return set()
+    names = set()
+    for span in DOC_SPAN.findall(text):
+        invocation = DOC_CLI.match(span)
+        if invocation:
+            names.add(invocation.group(1))
+        for token in re.split(r'[\s;,()\[\]"\'`]+', span):
+            if not token:
+                continue
+            found = DOC_PATH.findall(token) or (
+                [token] if DOC_EXEC.fullmatch(token) else [])
+            names.update(Path(item).name for item in found)
+    return names
+
+
+def current_branch(repo):
+    branch = git(repo, 'rev-parse', '--abbrev-ref', 'HEAD')
+    return '' if branch in ('', 'HEAD') else branch
+
+
+def evidence_command(command):
+    """True when the command inspects failed CI logs or downloads verifier artifacts."""
+    if not command:
+        return False
+    try:
+        found = import_module('pacer-guard').groups(command)
+    except (ImportError, ValueError):
+        return False
+    for args in found:
+        name, rest = Path(args[0]).name, args[1:]
+        if name != 'gh' or len(rest) < 2:
+            continue
+        if rest[0] == 'run' and (rest[1] == 'download' or
+                                 (rest[1] == 'view' and any(a.startswith('--log') for a in rest[2:]))):
+            return True
+        if rest[0] == 'api' and any(EVIDENCE_CMD.search(a) for a in rest[1:]):
+            return True
+    return False
+
+
+def evidence_read(data):
+    """True when a read targets a verifier, evidence or CI-log file under /tmp or .audit."""
+    low = {str(key).lower(): value for key, value in (data or {}).items()}
+    raw = next((low[key] for key in ('file_path', 'path', 'filepath', 'targetfile', 'target_file',
+                                     'file', 'absolute_path') if isinstance(low.get(key), str)), '')
+    path = str(raw).replace('\\', '/').lower()
+    return bool(path) and bool(EVIDENCE_DIR.search(path)) and bool(EVIDENCE_WORD.search(path))
+
+
+def track_retry_state(payload, repo, command, data):
+    """Record pushes and CI evidence per (session, branch) so a blind retry cannot pass."""
+    branch = current_branch(repo)
+    if not branch:
+        return
+    pushed = bool(re.search(r'\bgit\s+push\b', command or ''))
+    inspected = evidence_command(command) or evidence_read(data)
+    if not pushed and not inspected:
+        return
+    path = ledger_path(repo)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    key = session(payload) + '|' + branch
+    with path.with_suffix('.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        ledger = load_ledger(path)
+        state = ledger.setdefault(RETRY_KEY, {}).setdefault(key, {})
+        now = time.time()
+        if inspected:
+            state['evidence_read_at'] = now
+        if pushed:
+            state['previous_push_at'] = state.get('last_push_at', 0)
+            state['push_count'] = int(state.get('push_count', 0)) + 1
+            state['last_push_at'] = now
+        write_ledger(path, ledger)
+
+
+def transcript_failure(payload):
+    """True when the session transcript holds a CI or verifier failure line."""
+    path = payload.get('transcript_path') or payload.get('transcriptPath') or ''
+    if not path:
+        return False
+    try:
+        with Path(str(path)).open('rb') as stream:
+            stream.seek(0, os.SEEK_END)
+            stream.seek(max(0, stream.tell() - 2_000_000))
+            tail = stream.read().decode('utf-8', 'replace')
+    except (OSError, ValueError):
+        return False
+    return bool(FAILURE_SIGNAL.search(tail))
+
+
+def blind_retry_block(payload, repo):
+    """Block a repeat push when CI failed and no failure logs were read since the last push."""
+    branch = current_branch(repo)
+    if not branch or branch in ('main', 'master'):
+        return None
+    state = load_ledger(ledger_path(repo)).get(RETRY_KEY, {}).get(
+        session(payload) + '|' + branch, {})
+    if int(state.get('push_count', 0)) < 2:
+        return None
+    previous = float(state.get('previous_push_at') or 0)
+    if float(state.get('evidence_read_at') or 0) >= previous:
+        return None
+    return BLIND_RETRY if transcript_failure(payload) else None
+
+
 def activity(payload, data, command, repo, cwd):
     """Return {skill: executed}, never count edits, prose or shell search results."""
     call = payload.get('toolCall') or {}
@@ -123,6 +273,7 @@ def activity(payload, data, command, repo, cwd):
     elif command:
         guard = import_module('pacer-guard')
         current = str(cwd or repo)
+        documented = {p: documented_commands(p) for p in skills}
         for args in guard.groups(command):
             tool = Path(args[0]).name
             if tool in ('cd', 'pushd') and len(args) > 1:
@@ -132,13 +283,18 @@ def activity(payload, data, command, repo, cwd):
                     a.startswith('-') and not a.startswith('--') and 'c' in a for a in args[1:-1]):
                 found.update(activity({'tool_name': 'Bash'}, {}, args[-1], repo, current))
                 continue
-            reading = tool in ('cat', 'head', 'tail', 'less', 'more')
+            reading = tool in READ_ONLY
             if tool in guard.INFRA_QUIET and not reading:
                 continue
             checker = any(re.fullmatch(r'(?:check-invariants(?:\.py)?|tlc|tla|quint|kani|alloy|z3)',
                                       Path(arg).name, re.I) for arg in args[:2])
             if checker and not reading:
                 found.update({p: True for p in formal_skills(repo)})
+            if not reading:
+                executed = {tool} | {Path(a).name for a in args[1:] if a and not a.startswith('-')}
+                for skill, names in documented.items():
+                    if names & executed:
+                        found[skill] = True
             paths.extend((str(Path(current) / arg), not reading) for arg in args if current)
     common = common_git_dir(repo)
     for raw, ran in paths:
@@ -163,15 +319,15 @@ def activity(payload, data, command, repo, cwd):
 
 def record_verification_activity(payload, data, command, cwd):
     # Normal tool calls do not even walk the repo or invoke git.
-    if not re.search(r'verify|formal|check-invariants|\b(?:tlc|tla|quint|kani|alloy|z3)\b',
-                     str(data) + str(command), re.I):
+    if not QUICK.search(str(data) + str(command)):
         return
     raw = next((data[k] for k in ('file_path', 'path', 'filepath', 'targetfile', 'target_file')
                 if isinstance(data.get(k), str)), '')
     start = Path(cwd or os.getcwd()) / raw if raw else cwd
-    repo = repo_root(start)
+    repo = repo_root(start) or repo_root(cwd or os.getcwd())
     if repo is None:
         return
+    track_retry_state(payload, repo, command, data)
     observed = activity(payload, data, command, repo, cwd)
     if not observed:
         return
@@ -187,24 +343,19 @@ def record_verification_activity(payload, data, command, cwd):
             old = entries.get(key, {})
             entries[key] = {'tree': tree, 'timestamp': time.time(), 'session': session(payload),
                             'run': ran or (old.get('run', False) and old.get('tree') == tree)}
-        fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=path.name)
-        try:
-            with os.fdopen(fd, 'w') as output:
-                json.dump(ledger, output)
-            os.replace(temporary, path)
-        finally:
-            Path(temporary).unlink(missing_ok=True)
+        write_ledger(path, ledger)
 
 
-def transcript_used_skills(payload, repo):
-    found = set()
+def transcript_skills(payload, repo):
+    """{skill: ran} from transcript tool calls; ran is True only for a real execution."""
+    found = {}
     required_groups = [grp for grp in (verify_skills(repo), formal_skills(repo)) if grp]
     if not required_groups:
         return found
     skills = [p for grp in required_groups for p in grp]
     skill_rels = [(p, p.parent.resolve(), p.parent.relative_to(repo)) for p in skills]
     common = common_git_dir(repo)
-    quick = re.compile(r'verify|formal|check-invariants|\b(?:tlc|tla|quint|kani|alloy|z3)\b', re.I)
+    quick = QUICK
     tool_hint = re.compile(r'"(?:tool_calls|tool_use|function_call|tool_name|toolName|toolCall)"')
 
     def match_path(raw):
@@ -222,7 +373,7 @@ def transcript_used_skills(payload, repo):
         for skill, sparent, srel in skill_rels:
             if (path == sparent or sparent in path.parents or
                     (rel is not None and (rel == srel or srel in rel.parents))):
-                found.add(skill)
+                found.setdefault(skill, False)
 
     def visit(node):
         if isinstance(node, list):
@@ -252,11 +403,13 @@ def transcript_used_skills(payload, repo):
                         invoked = str(low.get('skill') or low.get('name') or '').lstrip('/').split(':')[-1]
                         for skill in skills:
                             if skill.parent.name == invoked:
-                                found.add(skill)
+                                found.setdefault(skill, False)
                     else:
                         cmd = str(low.get('command') or low.get('cmd') or low.get('commandline') or '').strip().strip('"\'')
                         if cmd and quick.search(cmd):
-                            found.update(activity(node, low, cmd, repo, node.get('cwd') or repo))
+                            for skill, ran in activity(node, low, cmd, repo,
+                                                       node.get('cwd') or repo).items():
+                                found[skill] = found.get(skill, False) or ran
             for key, value in node.items():
                 if key not in ('thinking', 'content') and isinstance(value, (list, dict)):
                     visit(value)
@@ -318,9 +471,11 @@ def code_changes(repo):
 def usage(payload, repo):
     entries = load_ledger(ledger_path(repo)).get(session(payload), {})
     used = {repo / key for key in entries}
+    transcript = {}
     if not all(any(p in used for p in group) for group in
                (verify_skills(repo), formal_skills(repo)) if group):
-        used |= transcript_used_skills(payload, repo)
+        transcript = transcript_skills(payload, repo)
+        used |= set(transcript)
     trees = set(git(repo, 'rev-parse', 'HEAD^{tree}', 'HEAD').splitlines())
     runs = {repo / key for key, entry in entries.items()
             if entry.get('run') and entry.get('tree') in trees}
@@ -329,28 +484,49 @@ def usage(payload, repo):
     return missing, runs
 
 
+def executed_skills(payload, repo):
+    """Skills actually run this session, from the ledger or transcript executions."""
+    entries = load_ledger(ledger_path(repo)).get(session(payload), {})
+    executed = {repo / key for key, entry in entries.items() if entry.get('run')}
+    executed |= {p for p, ran in transcript_skills(payload, repo).items() if ran}
+    return executed
+
+
+def unrun_skills(payload, repo):
+    executed = executed_skills(payload, repo)
+    return [p for group in (verify_skills(repo), formal_skills(repo))
+            if group and not any(p in executed for p in group) for p in group]
+
+
 def verification_usage_block(payload, data, command, cwd):
     guard = import_module('pacer-guard')
     current = str(cwd or os.getcwd())
     for args in guard.groups(command):
-        if Path(args[0]).name in ('cd', 'pushd') and len(args) > 1:
+        name = Path(args[0]).name
+        if name in ('cd', 'pushd') and len(args) > 1:
             current = guard.resolved(args[1], current) or str(cwd or os.getcwd())
             continue
-        if Path(args[0]).name in ('sh', 'bash', 'zsh') and any(
+        if name in ('sh', 'bash', 'zsh') and any(
                 a.startswith('-') and not a.startswith('--') and 'c' in a for a in args[1:-1]):
             nested = verification_usage_block(payload, data, args[-1], current)
             if nested:
                 return nested
             continue
         target = guard.ship_target(shlex.join(args), current)
-        done = (Path(args[0]).name == 'hypertask' and args[1:3] in
+        done = (name == 'hypertask' and args[1:3] in
                 (['task', 'move'], ['task', 'update']) and
                 any(a.lower() == '--section=done' or (a == '--section' and
                     args[i + 1:i + 2] == ['Done']) for i, a in enumerate(args)))
         if target is False and not done:
             continue
         repo = repo_root(current if done else target or current)
-        if repo is None or not (verify_skills(repo) or formal_skills(repo)):
+        if repo is None:
+            continue
+        if name == 'git' and 'push' in args[1:]:
+            blind = blind_retry_block(payload, repo)
+            if blind:
+                return blind
+        if not (verify_skills(repo) or formal_skills(repo)):
             continue
         changed, texts = code_changes(repo)
         if not changed:
@@ -360,6 +536,10 @@ def verification_usage_block(payload, data, command, cwd):
             return ('Verification skills skipped: ' + ', '.join(str(p.relative_to(repo)) for p in missing)
                     + '. Read/run them before shipping or closing Done; use /maintain-verification-skill '
                     'or /maintain-formal-verification-skill when verified code changes. No refactor exemption.')
+        if done or (name == 'gh' and args[1:3] == ['pr', 'merge']):
+            unrun = unrun_skills(payload, repo)
+            if unrun:
+                return RUN_ONLY.format(skills=', '.join(str(p.relative_to(repo)) for p in unrun))
         maps = feature_map_files(repo)
         if maps and not any(str(p.relative_to(repo)) in changed for p in maps):
             mapped = '\n'.join(texts[p] for p in maps).casefold()
@@ -390,6 +570,9 @@ def verification_reply_block(reply, payload):
             missing, _ = usage(payload, repo)
             if missing:
                 return 'Code completion claim skipped verification: read/run ' + ', '.join(str(p.relative_to(repo)) for p in missing) + '.'
+            unrun = unrun_skills(payload, repo)
+            if unrun:
+                return CLAIM_RUN.format(skills=', '.join(str(p.relative_to(repo)) for p in unrun))
     return None
 
 
@@ -431,6 +614,11 @@ def self_test():
         assert verification_reply_block('Shipped and refactored.', {'cwd': str(repo)})
         for skill in verify_skills(repo) + formal_skills(repo):
             record_verification_activity({'tool_name': 'Read'}, {'file_path': str(skill)}, '', repo)
+        # VSTA-433: a passive SKILL.md read is never a run, so merge, Done and claims wait for one.
+        assert 'read but not run' in block('gh pr merge 1'), block('gh pr merge 1')
+        assert 'read but not run' in block('hypertask task move VSTA-1 --section Done')
+        assert 'read but not run' in block('hypertask task update VSTA-1 --section Done')
+        assert 'skipped the verification run' in (verification_reply_block('Shipped.', {'cwd': str(repo)}) or '')
         assert '/maintain-formal-verification-skill' in block()
         record_verification_activity({'tool_name': 'Bash'}, {}, 'python3 .agents/skills/verify-formal/check-invariants.py', repo)
         assert block() is None
@@ -444,6 +632,7 @@ def self_test():
         assert '/maintain-formal-verification-skill' in block()
         formal_skills(repo)[0].write_text('Maintained `core.py` invariant.')
         assert block() is None
+        record_verification_activity({'tool_name': 'Bash'}, {}, 'python3 .claude/skills/verify/drive.py', repo)
         assert verification_reply_block('Shipped.', {'cwd': str(repo)}) is None
         # VSTA-431: Antigravity transcript tool_calls use name+args with quoted Path, and worktrees share the main repo's ledger.
         ag_tx = Path(raw) / 'ag-transcript.jsonl'
@@ -452,12 +641,12 @@ def self_test():
             {'name': 'read_file', 'args': {'Path': json.dumps(str(formal_skills(repo)[0]))}},
         ]}) + '\n')
         assert set(verify_skills(repo) + formal_skills(repo)).issubset(
-            transcript_used_skills({'transcriptPath': str(ag_tx)}, repo)), 'Antigravity transcript read_file'
+            transcript_skills({'transcriptPath': str(ag_tx)}, repo)), 'Antigravity transcript read_file'
         wt = Path(raw) / 'wt-431'
         git(repo, 'worktree', 'add', '-q', '-b', 'wt-431', str(wt))
         assert ledger_path(wt) == ledger_path(repo), 'worktree shares ledger with main repo'
         assert set(verify_skills(wt) + formal_skills(wt)).issubset(
-            transcript_used_skills({'transcriptPath': str(ag_tx)}, wt)), 'main-repo read counts in worktree'
+            transcript_skills({'transcriptPath': str(ag_tx)}, wt)), 'main-repo read counts in worktree'
         # Long single-component shell args (>255 bytes) must never raise ENAMETOOLONG in repo_root().
         record_verification_activity({'tool_name': 'Bash'}, {}, 'echo ' + ('verify_' * 60), repo)
         # VSTA-432: Nested features/rows/*.md and customer reference/feature-map/*.md count as feature maps.
@@ -480,6 +669,77 @@ def self_test():
         (repo / '.claude/skills/verify-qa/reference/feature-map/boards-and-views.md').write_text(
             'AppShellRail.tsx\nStillUnmapped.tsx\n')
         assert block() is None, block()
+        # VSTA-433: a passive read unblocks push and create, never merge, Done or a shipped claim.
+        gate = Path(raw) / 'gate'
+        gate.mkdir()
+
+        def gate_commit():
+            git(gate, 'add', '-A')
+            assert git(gate, '-c', 'user.name=guard', '-c', 'user.email=guard@example.com',
+                       'commit', '-qm', 'fixture') == ''
+
+        for relative, text in {
+            '.claude/skills/verify-gate/SKILL.md': 'Drive it.\nRun `scripts/gate-drive --live`.\n',
+            '.claude/skills/verify-design/SKILL.md': 'Review the design.\n',
+            '.agents/skills/gate-formal/SKILL.md':
+                'Prove it.\nRun `python3 .agents/skills/gate-formal/check-invariants.py`.\n',
+            'app.py': 'base\n',
+        }.items():
+            path = gate / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        git(gate, 'init', '-q', '-b', 'main')
+        gate_commit()
+        git(gate, 'update-ref', 'refs/remotes/origin/main', git(gate, 'rev-parse', 'HEAD'))
+        git(gate, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main')
+        git(gate, 'checkout', '-qb', 'feature')
+        (gate / 'app.py').write_text('feature\n')
+        gate_commit()
+        gate_block = lambda cmd: verification_usage_block({}, {}, cmd, gate)
+        for skill in verify_skills(gate) + formal_skills(gate):
+            record_verification_activity({'tool_name': 'Read'}, {'file_path': str(skill)}, '', gate)
+        assert gate_block('git push') is None, gate_block('git push')
+        assert gate_block('gh pr create --fill') is None, gate_block('gh pr create --fill')
+        for cmd in ('gh pr merge 1 --squash', 'hypertask task move VSTA-1 --section Done',
+                    'hypertask task update VSTA-1 --section=Done'):
+            assert 'read but not run' in (gate_block(cmd) or ''), (cmd, gate_block(cmd))
+        assert 'skipped the verification run' in (
+            verification_reply_block('Shipped.', {'cwd': str(gate)}) or '')
+        # A command a verify SKILL.md documents counts as a real run.
+        record_verification_activity({'tool_name': 'Bash'}, {}, 'scripts/gate-drive --live', gate)
+        record_verification_activity({'tool_name': 'Bash'}, {},
+                                     'python3 .agents/skills/gate-formal/check-invariants.py', gate)
+        for cmd in ('gh pr merge 1 --squash', 'hypertask task move VSTA-1 --section Done'):
+            assert gate_block(cmd) is None, (cmd, gate_block(cmd))
+        assert verification_reply_block('Shipped.', {'cwd': str(gate)}) is None
+        assert len(verify_skills(gate)) == 2 and not unrun_skills({}, gate)
+        documented = Path(raw) / 'commands.md'
+        documented.write_text('`read-only` `dry-run` `use read-only` `agent-loop list` '
+                              '`ship-ready-check --repo .` `bin/probe` `./custom/probe-live` '
+                              '`probe.py`')
+        assert documented_commands(documented) == {
+            'agent-loop', 'ship-ready-check', 'probe', 'probe-live', 'probe.py'}
+        # A red CI transcript blocks a second push until the failure logs are read.
+        ci_tx = Path(raw) / 'ci-transcript.jsonl'
+        ci_tx.write_text(json.dumps({'type': 'assistant', 'message': {'content': [
+            {'type': 'text',
+             'text': 'gh run view 42 --json conclusion => {"conclusion": "failure"}'}]}}) + '\n')
+        ci = {'transcript_path': str(ci_tx), 'cwd': str(gate)}
+
+        def ci_push():
+            record_verification_activity(ci, {}, 'git push', gate)
+            return verification_usage_block(ci, {}, 'git push', gate)
+
+        assert ci_push() is None, ci_push()
+        assert 'Blind retry blocked' in (ci_push() or ''), ci_push()
+        record_verification_activity(ci, {}, 'gh run view 42 --log-failed', gate)
+        assert ci_push() is None, ci_push()
+        for artifact in ('/tmp/verifier-plan.json', '/tmp/evidence.json', '/tmp/ci-log.txt',
+                         str(gate / '.audit/verifier-plan.json')):
+            assert 'Blind retry blocked' in (ci_push() or '')
+            record_verification_activity(ci, {'file_path': artifact}, '', gate)
+            assert ci_push() is None
+        assert QUICK.search('/tmp/premise.json')
     if saved is not None:
         os.environ['HOME'] = saved
     else:
