@@ -31,10 +31,13 @@ def feature_map_files(repo):
 
 
 def repo_root(cwd):
-    path = Path(cwd or os.getcwd()).expanduser().resolve()
-    for parent in (path, *path.parents):
-        if (parent / '.git').exists():
-            return parent
+    try:
+        path = Path(cwd or os.getcwd()).expanduser().resolve()
+        for parent in (path, *path.parents):
+            if (parent / '.git').exists():
+                return parent
+    except (OSError, ValueError):
+        return None
     return None
 
 
@@ -443,6 +446,8 @@ def self_test():
         assert ledger_path(wt) == ledger_path(repo), 'worktree shares ledger with main repo'
         assert set(verify_skills(wt) + formal_skills(wt)).issubset(
             transcript_used_skills({'transcriptPath': str(ag_tx)}, wt)), 'main-repo read counts in worktree'
+        # Long single-component shell args (>255 bytes) must never raise ENAMETOOLONG in repo_root().
+        record_verification_activity({'tool_name': 'Bash'}, {}, 'echo ' + ('verify_' * 60), repo)
     if saved is not None:
         os.environ['HOME'] = saved
     else:
