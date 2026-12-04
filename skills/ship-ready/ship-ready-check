@@ -232,7 +232,7 @@ def stale_skill_paths(skill_dir, repo):
                 if not target.startswith(prefixes) or any(c in target for c in '<>{}*$?[]…') or '...' in target:
                     continue
                 target = re.sub(r':\d+(?::\d+)?$', '', target.split('#', 1)[0])
-                if not (repo / target).exists():
+                if not any((base / target).exists() for base in (repo, skill_dir, path.parent)):
                     missing.add(target)
     return sorted(missing)
 
@@ -424,6 +424,10 @@ def self_test():
         real = read(skill)
         skill.write_text(real.replace('name: verify', 'disable-model-invocation: true\nname: verify'))
         assert not result_of(check(repo, home, env), 'verify')['ok']
+        (skill.parent / 'scripts').mkdir(parents=True, exist_ok=True)
+        (skill.parent / 'scripts/check.sh').write_text('#!/bin/sh\nexit 0\n')
+        skill.write_text(real + '`scripts/check.sh`\n')
+        assert result_of(check(repo, home, env), 'verify')['ok'], 'skill-relative path must resolve'
         skill.write_text(real + '`src/deleted.py`\n')
         drift = result_of(check(repo, home, env), 'verify')
         assert not drift['ok'] and 'src/deleted.py' in drift['detail']
