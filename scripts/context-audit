@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""Inventory agent-facing context and flag oversized roots and dead repo paths."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+ROOT_NAMES = ('CLAUDE.md', 'AGENTS.md')
+NAMES = (*ROOT_NAMES, 'README.md')
+FOLDERS = ('.github/', 'docs/', 'playbooks/', 'skills/',
+           '.claude/skills/', '.agents/skills/')
+EXCLUDED = {'.git', 'node_modules', 'target', 'dist', '.venv'}
+PREFIXES = ('hooks/', 'scripts/', 'skills/', 'tools/', 'config/',
+            'docs/', 'playbooks/', '.claude/', '.agents/')
+
+
+def repo_root(path):
+    repo = path.expanduser().resolve()
+    if not repo.is_dir():
+        raise ValueError(f'Not a directory: {repo}')
+    try:
+        top = subprocess.run(['git', '-C', str(repo), 'rev-parse', '--show-toplevel'],
+                             capture_output=True, text=True, timeout=0.5)
+        if top.returncode == 0:
+            return Path(top.stdout.strip())
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return repo
+
+
+def discover(repo):
+    for base, dirs, files in os.walk(repo):
+        relative = Path(base).relative_to(repo)
+        dirs[:] = sorted(name for name in dirs if name not in EXCLUDED
+                         and not (relative.name == 'tests' and name == 'fixtures'))
+        for name in sorted(files):
+            path = relative / name
+            if (name in NAMES or path.as_posix().startswith('.cursor/rules/')
+                    or (path.suffix == '.md' and path.as_posix().startswith(FOLDERS))):
+                yield repo / path
+
+
+def repo_paths(text):
+    fence = None
+    for number, line in enumerate(text.splitlines(), 1):
+        marker = re.match(r'^\s*(`{3,}|~{3,})(.*)$', line)
+        if marker:
+            token, rest = marker.groups()
+            if fence is None:
+                fence = token
+            elif token[0] == fence[0] and len(token) >= len(fence) and not rest.strip():
+                fence = None
+            continue
+        if fence is not None:
+            continue
+        for span in re.findall(r'`([^`\n]+)`', line):
+            parts = span.split()
+            path = parts[0].strip("\"'") if parts else ''
+            if not path.startswith(PREFIXES):
+                continue
+            if any(token in path for token in ('<', '>', '{', '}', '*', '$', '…', '...')):
+                continue
+            path = re.sub(r':\d+(?::\d+)?$', '', path.split('#', 1)[0])
+            yield number, path
+
+
+def audit(repo, max_root_bytes):
+    files, roots, findings = [], [], []
+    for path in discover(repo):
+        name = path.relative_to(repo).as_posix()
+        data = path.read_bytes()
+        text = data.decode('utf-8', errors='replace')
+        row = dict(path=name, bytes=len(data), lines=len(text.splitlines()))
+        files.append(row)
+        if name in ROOT_NAMES:
+            roots.append(row)
+            if len(data) > max_root_bytes:
+                findings.append(dict(file=name, kind='root-bloat', detail=(
+                    f'{len(data)} bytes exceeds {max_root_bytes}; prune restating or '
+                    'mechanically enforceable prose and run a blinded 3-condition ablation.')))
+        for number, target in repo_paths(text):
+            if not (repo / target).exists():
+                findings.append(dict(file=name, kind='dead-path',
+                                     detail=f'line {number}: {target} does not exist'))
+    files.sort(key=lambda row: (-row['bytes'], row['path']))
+    roots.sort(key=lambda row: row['path'])
+    return dict(ok=not findings, repo=str(repo), max_root_bytes=max_root_bytes,
+                total_files=len(files), total_bytes=sum(row['bytes'] for row in files),
+                root_files=roots, files=files, findings=findings)
+
+
+def self_test():
+    with tempfile.TemporaryDirectory(prefix='context-audit-') as temp:
+        repo = Path(temp)
+        (repo / 'CLAUDE.md').write_text('# Lean repo\n')
+        (repo / 'scripts').mkdir()
+        (repo / 'scripts/exists').touch()
+        (repo / 'README.md').write_text(
+            '`scripts/exists`\n```sh\n`scripts/fenced-missing`\n```\n'
+            '`skills/<name>/SKILL.md` and `scripts/$NAME`\n')
+        fixture = repo / 'tests/fixtures/CLAUDE.md'
+        fixture.parent.mkdir(parents=True)
+        fixture.write_text('`scripts/fixture-missing`\n' + 'x' * 5000)
+        clean = audit(repo, 4096)
+        assert clean['ok'] and clean['total_files'] == 2, clean
+        (repo / 'CLAUDE.md').write_text('x' * 4097)
+        assert [row['kind'] for row in audit(repo, 4096)['findings']] == ['root-bloat']
+        (repo / 'CLAUDE.md').write_text('`scripts/does-not-exist`\n')
+        broken = audit(repo, 4096)
+        assert [row['kind'] for row in broken['findings']] == ['dead-path'], broken
+    print('context-audit self-test ok')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--repo', type=Path, default=Path.cwd())
+    parser.add_argument('--max-root-bytes', type=int, default=4096)
+    parser.add_argument('--json', action='store_true')
+    parser.add_argument('--strict', action='store_true')
+    parser.add_argument('--self-test', action='store_true')
+    args = parser.parse_args()
+    if args.self_test:
+        self_test()
+        return 0
+    if args.max_root_bytes < 0:
+        parser.error('--max-root-bytes must be non-negative')
+    try:
+        result = audit(repo_root(args.repo), args.max_root_bytes)
+    except (OSError, ValueError) as error:
+        print(f'context-audit: {error}', file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(result))
+    else:
+        print(f"Context audit: {result['repo']}")
+        print(f"{'Bytes':>9} {'Lines':>7}  Path (largest first)")
+        for row in result['files']:
+            print(f"{row['bytes']:9} {row['lines']:7}  {row['path']}")
+        print(f"Total: {result['total_files']} files, {result['total_bytes']} bytes; "
+              f"{len(result['findings'])} findings")
+        for row in result['findings']:
+            print(f"{row['kind']}: {row['file']}: {row['detail']}")
+    return 1 if args.strict and not result['ok'] else 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

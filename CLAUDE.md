@@ -21,7 +21,7 @@
 | Never store plaintext secrets | `hooks/secret_storage_guard.py` |
 | Audit harness startup wiring | `hooks/harness-start.py` |
 | Publish reports to yeoux.net | `tests/test_report_page_hub.py` |
-| Register hooks; keep paths valid | `tests/test_context_hygiene.py`, `scripts/skill-validate.py` |
+| Register hooks; keep paths valid | `tests/test_context_hygiene.py`, `scripts/skill-validate.py`, `scripts/context-audit`, `tests/test_context_audit.py` |
 
 ## Verification
 

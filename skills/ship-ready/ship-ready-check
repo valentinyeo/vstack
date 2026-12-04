@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -426,6 +427,8 @@ def main():
     output.add_argument('--quiet-ok', action='store_true')
     output.add_argument('--json', action='store_true')
     parser.add_argument('--self-test', action='store_true')
+    parser.add_argument('--audit-context', action='store_true',
+                        help='Also run context-audit --strict; default checks stay unchanged')
     args = parser.parse_args()
     if args.self_test:
         self_test()
@@ -439,14 +442,36 @@ def main():
     except (OSError, subprocess.TimeoutExpired):
         pass
     result = check(repo, args.home.expanduser().resolve(), dict(os.environ))
+    audit_ok, audit_output = True, ''
+    if args.audit_context:
+        command = [sys.executable, str(ROOT / 'scripts/context-audit'), '--repo', str(repo), '--strict']
+        if args.json:
+            command.append('--json')
+        try:
+            audit = subprocess.run(command, capture_output=True, text=True)
+            audit_ok = audit.returncode == 0
+            audit_output = audit.stdout or audit.stderr
+            if args.json:
+                result['context_audit'] = (json.loads(audit.stdout) if audit.returncode in (0, 1)
+                                           else dict(ok=False, error=audit_output.strip()))
+        except OSError as error:
+            audit_ok, audit_output = False, f'context-audit: {error}\n'
+            if args.json:
+                result['context_audit'] = dict(ok=False, error=str(error))
+        result['ok'] = result['ok'] and audit_ok
     if args.json:
         print(json.dumps(result))
     elif args.quiet_ok:
         if not result['ok']:
-            print('Ship readiness: ' + ', '.join(row['id'] for row in result['checks'] if not row['ok']) + '; run /ship-ready')
+            failed = [row['id'] for row in result['checks'] if not row['ok']]
+            if not audit_ok:
+                failed.append('context-audit')
+            print('Ship readiness: ' + ', '.join(failed) + '; run /ship-ready')
     else:
         for row in result['checks']:
             print(f"{'OK' if row['ok'] else 'FAIL'} {row['id']}: {row['detail']}" + ('' if row['ok'] else f". {row['fix']}"))
+        if args.audit_context:
+            print(audit_output, end='')
     return 0 if result['ok'] else 1
 
 

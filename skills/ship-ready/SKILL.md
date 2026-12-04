@@ -14,8 +14,9 @@ Choose by blast radius, not team size:
 
 ## Setup
 
-1. In the repo root, run `~/.local/bin/ship-ready-check`.
+1. In the repo root, run `~/.local/bin/ship-ready-check --audit-context`.
 2. Fix every failing check:
+   - Run `~/.local/bin/context-audit` to inventory repo instructions, rules, and skills; move mechanically enforceable prose into CI, lints, or tests, prune dead prose, and prove any remaining non-trivial instruction set earns its context window with a pre-registered blinded 3-condition ablation (full vs domain-only vs minimal root, transcript leak audit, separate judge) before keeping it.
    - Set `.ship-lane` to `fast`, `fast-pr` or `protected`. Ask Valentin once only if blast radius is unclear; recommend the safer lane.
    - In a `fast-pr` repo, protect `main` and require the GitHub-hosted check names as required status checks on the exact head. `gh pr merge --squash --auto` is armed only behind that protection, because it lands whatever head is ready.
    - Get your own board login via `/hypertask`, `references/identity.md`. Never use Valentin's login.
@@ -25,5 +26,5 @@ Choose by blast radius, not team size:
    - `board-check` reports a stale Doing card, a review waiting on nobody, or an unstarted Todo card, and exits 0 only then. Exit 1 means the board is clean and the loop stays quiet; exit 2 means the board could not be read and nothing wakes. It never writes to the board and needs no board id built in.
    - Update vstack with `~/.local/share/vstack/install` from its canonical checkout, never a worktree against the real HOME. Confirm `plan-pick`, `vps-state`, `agent-loop` and `board-check` are executable.
    - In a `protected` repo, confirm the cross-model verifier tooling is installed: `pick-verifier-model` or `run-verifier` in the repo's `scripts/`, or in `~/.local/share/vstack/scripts/`.
-3. Re-run `~/.local/bin/ship-ready-check` until all five checks pass. It is local and safe to repeat; passing means setup is present, not that a release was measured.
+3. Re-run `~/.local/bin/ship-ready-check --audit-context` until all five checks and the context audit pass. It is local and safe to repeat; passing means setup is present, not that a release was measured.
 4. Prove one timed release. Measure from the shipping push until the released artifact is available, including CI and any waiting. It must take under 20 minutes. Report the elapsed minutes and run/release link in `/pospeak` style. If it exceeds 20 minutes, fix the slow path and repeat; do not claim readiness from configuration alone.

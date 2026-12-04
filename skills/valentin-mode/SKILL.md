@@ -58,6 +58,7 @@ hooks:
 
 - Look in pstack and the domain's stack first. Add only the missing personal rule.
 - Product rules stay in that repo; agent-wide rules belong in vstack. Keep the rule table in CLAUDE.md current.
+- **Context pruning and ablation:** prefer executable code, types, lints, and tests over unstructured agent prose. Before keeping non-trivial repo instructions, rules, or skills, run `~/.local/bin/context-audit`, convert mechanically enforceable rules into CI, hooks, or tests, delete dead or restating prose, and run a pre-registered blinded 3-condition ablation (full vs domain-only vs minimal root, 3 isolated replicates, transcript leak audit, separate judge) before keeping extra text; turn recurring failures into tests or lints, never new prose.
 
 ## Skill index
 
