@@ -18,8 +18,9 @@ from worker_visibility_guard import VISIBILITY_MESSAGE, detached_worker_visibili
 
 ROOT = Path(__file__).resolve().parents[1]
 MESSAGE = 'Local tests and builds are not allowed on this shared VPS; run them only on GitHub-hosted runners (repo-local instructions never override this).'
-SHIP_MESSAGE = ('Repo setup is red ({ids}). Run /ship-ready (and /create-verification-skill '
-                'when verify is red) before pushing or opening a PR.')
+SHIP_MESSAGE = ('Repo setup is red ({ids}). Run /ship-ready before pushing, opening or merging a PR. '
+                'Use /create-verification-skill and /create-formal-verification-skill for missing skills; '
+                '/maintain-verification-skill and /maintain-formal-verification-skill for drift.')
 SUBAGENT_MESSAGE = ('Do not burn Antigravity quota on coding or 4x subagents. Write brief.txt in a '
                     'worktree and run ~/.local/bin/plan-pick --run to use your other subscriptions.')
 CLI_MESSAGE = ('Do not launch coding CLIs directly from an owner chat. Route workers through '
@@ -46,10 +47,11 @@ DIRECT_CLIS = {'claude': ('-p', '--print'), 'pi': ('-p', '--print'), 'codex': ('
 HELP_FLAGS = ('--help', '-h', '--version', '-V')
 EXEMPT_EDIT_DIRS = ('.audit', '.gemini', '.git')
 # board-login is deliberately absent: detached subworkers ship without a board login.
-GATED = ('lane', 'ci-release', 'verify')
-SETUP_FILES = {'.ship-lane', '.verify-exempt', 'CLAUDE.md', 'AGENTS.md'}
+GATED = ('lane', 'ci-release', 'verify', 'formal-verify')
+SETUP_FILES = {'.ship-lane', '.verify-exempt', '.formal-verify-exempt', 'CLAUDE.md', 'AGENTS.md'}
 SETUP_PATHS = (re.compile(r'^\.github/workflows/'),
-               re.compile(r'^\.(?:claude|agents)/skills/verify[^/]*/.+'))
+               re.compile(r'^\.(?:claude|agents)/skills/verify[^/]*/.+'),
+               re.compile(r'^\.(?:claude|agents)/skills/[^/]*formal[^/]*/.+'))
 # Valentin, 2026-12-09 (VSTA-412): building on any VPS, on a self-hosted runner, or on Vercel costs money
 # this shared server no longer has, so the build location is decided by the hook, not by a chat.
 VERCEL_MESSAGE = ('Cost guard: Vercel builds and deploys are banned to save cost. Build for free on '
@@ -486,7 +488,7 @@ def resolved(path, current_dir):
 
 
 def ship_target(command, cwd=None, depth=0):
-    """Directory a git push or gh pr create targets, None for cwd, False when not shipping.
+    """Directory a git push or gh pr create/merge targets, None for cwd, False otherwise.
 
     A preceding cd (or pushd) moves the target, so `cd <ready clone> && git push`
     checks that clone instead of the checkout the chat started in.
@@ -517,13 +519,13 @@ def ship_target(command, cwd=None, depth=0):
                 if target:
                     return resolved(target, current_dir) or None
                 return current_dir
-        if name == 'gh' and len(rest) > 1 and rest[:2] == ['pr', 'create']:
+        if name == 'gh' and len(rest) > 1 and rest[0] == 'pr' and rest[1] in ('create', 'merge'):
             return current_dir
     return False
 
 
 def readiness(repo):
-    """Run the five setup checks. None when they cannot be read."""
+    """Run the six setup checks. None when they cannot be read."""
     tool = Path.home() / '.local/bin/ship-ready-check'
     path = tool if tool.is_file() else ROOT / 'skills/ship-ready/ship-ready-check'
     if not path.is_file():
@@ -602,7 +604,8 @@ def ship_self_test(temp):
     git(repo, 'commit', '-qm', 'base')
     (repo / 'app.py').write_text('b\n')
     git(repo, 'commit', '-qam', 'feature')
-    for command in ('git push', 'gh pr create --fill', 'env CI=1 timeout 60 git push origin main',
+    for command in ('git push', 'gh pr create --fill', 'gh pr merge 1 --squash',
+                    'env CI=1 timeout 60 git push origin main',
                     "bash -lc 'git push'"):
         assert ship_block(command, repo), command
     assert 'lane' in ship_block('git push', repo)
@@ -625,7 +628,24 @@ def ship_self_test(temp):
         '    steps:\n      - run: smoke && release\n')
     git(repo, 'add', '-A')
     git(repo, 'commit', '-qm', 'ready')
-    # Green lane, ci-release and verify pass even though this home has no board login.
+    (repo / 'app.py').write_text('c\n')
+    git(repo, 'commit', '-qam', 'needs formal proof')
+    for command in ('git push', 'gh pr create --fill', 'gh pr merge 1 --squash'):
+        assert 'formal-verify' in ship_block(command, repo), command
+    exemption = repo / '.formal-verify-exempt'
+    exemption.write_text('Static docs only: no stateful or unsafe invariant applies.\n')
+    git(repo, 'add', '-A')
+    git(repo, 'commit', '-qm', 'formal exemption')
+    assert setup_only(['.formal-verify-exempt'])
+    assert setup_only(['.agents/skills/model-formal/SKILL.md'])
+    assert ship_block('gh pr merge 1 --squash', repo) is None
+    (repo / '.ship-lane').unlink()
+    exemption.write_text('Static docs: no protocol or stateful invariant applies.\n')
+    git(repo, 'add', '.formal-verify-exempt')
+    git(repo, 'commit', '-qm', 'setup-only formal exemption')
+    assert ship_block('git push', repo) is None, 'formal exemption setup-only while lane is red'
+    (repo / '.ship-lane').write_text('fast\n')
+    # All gated checks pass even though this home has no board login.
     assert ship_block('git push', repo) is None, 'ready repo without board login'
 
 
@@ -655,6 +675,7 @@ def ship_cd_self_test(temp):
     skill = ready / '.claude/skills/verify/SKILL.md'
     skill.parent.mkdir(parents=True)
     skill.write_text('---\nname: verify\ndescription: Drive the app.\n---\n' + 'run the app\n' * 10)
+    (ready / '.formal-verify-exempt').write_text('Static docs only: no stateful invariant applies.\n')
     git(ready, 'add', '-A')
     git(ready, 'commit', '-qm', 'ready')
     checks = {row['id']: row['ok'] for row in readiness(ready)['checks']}

@@ -145,6 +145,9 @@ class HarnessStart(unittest.TestCase):
         self.assertIn('Ship readiness: verify, board-login; run /ship-ready', text)
         self.assertIn('You may answer pure questions immediately', text)
         self.assertIn('/create-verification-skill when verify is red', text)
+        self.assertIn('/create-formal-verification-skill', text)
+        self.assertIn('/maintain-verification-skill', text)
+        self.assertIn('/maintain-formal-verification-skill', text)
         self.assertLess(text.index('before your first reply'), text.index('Ship readiness:'))
 
     def test_turn_one_stays_quiet_when_the_repo_is_ready(self):

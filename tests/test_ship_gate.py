@@ -62,7 +62,7 @@ class ShipGate(unittest.TestCase):
                               input=json.dumps(data), env=env, capture_output=True,
                               text=True, timeout=60)
 
-    def assert_blocked(self, command, cwd=None, ids=('lane', 'ci-release', 'verify')):
+    def assert_blocked(self, command, cwd=None, ids=('lane', 'ci-release', 'verify', 'formal-verify')):
         for harness in HARNESSES:
             result = self.run_hook(command, harness, cwd)
             message = result.stdout + result.stderr
@@ -97,6 +97,7 @@ class ShipGate(unittest.TestCase):
         repo = self.repo({
             'app.py': 'feature\n',
             '.ship-lane': 'fast\n',
+            '.formal-verify-exempt': 'Static docs only: no stateful or unsafe invariant applies.\n',
             '.github/workflows/release.yml':
                 'on: push\njobs:\n  release:\n    runs-on: ubuntu-latest\n'
                 '    timeout-minutes: 10\n    steps:\n      - run: smoke && release\n',
@@ -104,7 +105,7 @@ class ShipGate(unittest.TestCase):
                 '---\nname: verify\ndescription: Drive the app.\n---\n' + 'run the app\n' * 10,
         }, name=name)
         checks = self.readiness(repo)
-        self.assertEqual([key for key in ('lane', 'ci-release', 'verify') if not checks[key]], [])
+        self.assertEqual([key for key in ('lane', 'ci-release', 'verify', 'formal-verify') if not checks[key]], [])
         return repo
 
     def test_cd_into_ready_clone_ships_from_an_unready_checkout(self):
@@ -146,6 +147,8 @@ class ShipGate(unittest.TestCase):
         repo = self.repo({'app.py': 'feature\n'})
         self.assert_blocked('git push', cwd=repo)
         self.assert_blocked('gh pr create --fill', cwd=repo)
+        self.assert_blocked('gh pr merge 1 --squash', cwd=repo)
+        self.assert_blocked("bash -c 'env CI=1 gh pr merge 1 --squash'", cwd=repo)
         self.assert_blocked(f'git -C {repo} push origin main')
         self.assert_blocked('env CI=1 timeout 60 git push', cwd=repo)
 
@@ -164,6 +167,7 @@ class ShipGate(unittest.TestCase):
         repo = self.repo({
             'app.py': 'feature\n',
             '.ship-lane': 'fast\n',
+            '.formal-verify-exempt': 'Static docs only: no stateful or unsafe invariant applies.\n',
             '.github/workflows/release.yml':
                 'on: push\njobs:\n  release:\n    runs-on: ubuntu-latest\n'
                 '    timeout-minutes: 10\n    steps:\n      - run: smoke && release\n',
@@ -171,10 +175,50 @@ class ShipGate(unittest.TestCase):
                 '---\nname: verify\ndescription: Drive the app.\n---\n' + 'run the app\n' * 10,
         })
         checks = self.readiness(repo)
-        self.assertEqual([name for name in ('lane', 'ci-release', 'verify') if not checks[name]], [])
+        self.assertEqual([name for name in ('lane', 'ci-release', 'verify', 'formal-verify') if not checks[name]], [])
         self.assertFalse(checks['board-login'])
         self.assert_allowed('git push', cwd=repo)
         self.assert_allowed('gh pr create --fill', cwd=repo)
+        self.assert_allowed('gh pr merge 1 --squash', cwd=repo)
+
+    def test_formal_setup_only_commits_can_ship_while_red(self):
+        for index, relative in enumerate(('.formal-verify-exempt',
+                                           '.claude/skills/model-formal/SKILL.md',
+                                           '.agents/skills/formal-state/SKILL.md')):
+            repo = self.repo({relative: 'Static docs only: no stateful invariant applies.\n'},
+                             name='formal-setup-' + str(index))
+            self.assertFalse(self.readiness(repo)['lane'])
+            self.assert_allowed('git push', cwd=repo)
+            self.assert_allowed('gh pr merge 1 --squash', cwd=repo)
+
+    def test_missing_formal_proof_blocks_otherwise_ready_repo(self):
+        repo = self.ready_repo()
+        (repo / '.formal-verify-exempt').unlink()
+        self.git(repo, 'add', '-A')
+        self.git(repo, 'commit', '-qm', 'remove exemption')
+        (repo / 'app.py').write_text('stateful feature\n')
+        self.git(repo, 'commit', '-qam', 'stateful work')
+        for command in ('git push', 'gh pr create --fill', 'gh pr merge 1 --squash'):
+            self.assert_blocked(command, cwd=repo, ids=('formal-verify',))
+
+    def test_disabled_and_drifted_skills_block_shipping(self):
+        for index, (name, check, maintain) in enumerate((
+                ('verify', 'verify', '/maintain-verification-skill'),
+                ('verify-formal', 'formal-verify', '/maintain-formal-verification-skill'))):
+            repo = self.ready_repo(name='drift-' + str(index))
+            skill = repo / '.claude/skills' / name / 'SKILL.md'
+            skill.parent.mkdir(parents=True, exist_ok=True)
+            real = '---\nname: ' + name + '\ndescription: Verify state.\n---\n' + 'Drive step.\n' * 10
+            if check == 'verify':
+                (repo / '.verify-exempt').unlink(missing_ok=True)
+            else:
+                (repo / '.formal-verify-exempt').unlink()
+            skill.write_text(real.replace('description:', 'disable-model-invocation: true\ndescription:'))
+            self.assert_blocked('gh pr merge 1 --squash', cwd=repo, ids=(check,))
+            skill.write_text(real + '`src/deleted.py`\n')
+            self.assert_blocked('git push', cwd=repo, ids=(check,))
+            result = self.run_hook('gh pr merge 1 --squash', 'claude', repo)
+            self.assertIn(maintain, result.stderr)
 
     def test_branch_with_upstream_ships_its_whole_diff(self):
         repo = self.repo({'app.py': 'feature\n'}, upstream=True)

@@ -64,6 +64,7 @@ class ShipReady(unittest.TestCase):
         for name in ('plan-pick', 'vps-state', 'agent-loop', 'board-check', 'agent-events'):
             self.put('.local/bin/' + name, '#!/bin/sh\nexit 0\n', home=True).chmod(0o755)
         self.put('.verify-exempt', 'pure tooling repo: no user-driving UI\n')
+        self.put('.formal-verify-exempt', 'Static docs only: no stateful or unsafe invariant applies.\n')
         self.env['HYPERTASKS_JWT_TOKEN'] = 'agent-token'
 
     def cli(self, *args, cwd=None):
@@ -71,12 +72,12 @@ class ShipReady(unittest.TestCase):
                                '--home', str(self.home), *args], env=self.env,
                               cwd=cwd, text=True, capture_output=True, timeout=2)
 
-    def test_empty_fails_all_five(self):
+    def test_empty_fails_all_six(self):
         result = READY.check(self.repo, self.home, self.env)
         self.assertFalse(result['ok'])
         self.assertIsNone(result['lane'])
         self.assertEqual([row['id'] for row in result['checks']],
-                         ['lane', 'ci-release', 'verify', 'board-login', 'valentin-mode-workers'])
+                         ['lane', 'ci-release', 'verify', 'formal-verify', 'board-login', 'valentin-mode-workers'])
         self.assertTrue(all(not row['ok'] and row['fix'] for row in result['checks']))
 
     def test_lane_first_nonempty_line_and_precedence(self):
@@ -234,6 +235,85 @@ jobs:
                 self.assertFalse(self.result('verify')['ok'])
         path.write_text(REAL_SKILL)
         self.assertTrue(self.result('verify')['ok'])
+
+    def test_frontmatter_must_be_nonempty_and_model_invocable(self):
+        path = self.put('.claude/skills/verify/SKILL.md', REAL_SKILL)
+        for key in ('name', 'description'):
+            for empty in ('', '""', "''", 'null', '~', '# comment', '>-', '|'):
+                lines = REAL_SKILL.splitlines()
+                lines = [key + ': ' + empty if line.startswith(key + ':') else line for line in lines]
+                path.write_text('\n'.join(lines))
+                self.assertFalse(self.result('verify')['ok'], (key, empty))
+        for flag in ('true', 'TRUE', 'true # cannot invoke'):
+            path.write_text(REAL_SKILL.replace('name: verify',
+                            'disable-model-invocation: ' + flag + '\nname: verify'))
+            self.assertFalse(self.result('verify')['ok'])
+        path.write_text(REAL_SKILL.replace('description: Drive the shipped app.',
+                        'description: >-\n  Drive the shipped app.'))
+        self.assertTrue(self.result('verify')['ok'])
+        path.write_text(REAL_SKILL.replace('name: verify', 'disable-model-invocation: false\nname: verify'))
+        self.assertTrue(self.result('verify')['ok'])
+
+    def test_formal_skill_or_reasoned_exemption_is_required(self):
+        self.assertFalse(self.result('formal-verify')['ok'])
+        self.assertIn('/create-formal-verification-skill', self.result('formal-verify')['fix'])
+        for folder in ('.claude/skills/verify-formal', '.agents/skills/model-formal'):
+            path = self.put(folder + '/SKILL.md', REAL_SKILL.replace('name: verify', 'name: verify-formal'))
+            self.assertTrue(self.result('formal-verify')['ok'])
+            self.assertFalse(self.result('verify')['ok'], 'formal proof is not user-driving proof')
+            path.write_text(REAL_SKILL.replace('name: verify', 'disable-model-invocation: true\nname: verify-formal'))
+            self.assertFalse(self.result('formal-verify')['ok'])
+            path.unlink()
+        exempt = self.put('.formal-verify-exempt', '')
+        for reason in ('', '   ', 'none', '123456789'):
+            exempt.write_text(reason)
+            self.assertFalse(self.result('formal-verify')['ok'])
+        exempt.write_text('Static documentation: no stateful or unsafe invariant applies.\n')
+        self.assertTrue(self.result('formal-verify')['ok'])
+
+    def test_stale_paths_block_both_verification_checks_even_with_exemptions(self):
+        for name, check, maintain in (('verify', 'verify', '/maintain-verification-skill'),
+                                      ('verify-formal', 'formal-verify', '/maintain-formal-verification-skill')):
+            for location in ('SKILL.md', 'features/state.md'):
+                with self.subTest(name=name, location=location):
+                    folder = '.claude/skills/' + name
+                    skill = self.put(folder + '/SKILL.md', REAL_SKILL)
+                    code = self.put('src/state.py', 'state = 0\n')
+                    doc = self.put(folder + '/' + location,
+                                   (REAL_SKILL if location == 'SKILL.md' else '') + '`src/state.py`\n')
+                    self.assertTrue(self.result(check)['ok'])
+                    code.unlink()
+                    self.put('.verify-exempt' if check == 'verify' else '.formal-verify-exempt',
+                             'Static docs only: no stateful invariant applies.\n')
+                    row = self.result(check)
+                    self.assertFalse(row['ok'])
+                    self.assertIn('src/state.py', row['detail'])
+                    self.assertIn(maintain, row['fix'])
+                    doc.unlink()
+                    if skill.exists():
+                        skill.unlink()
+
+    def test_drift_scanner_skips_fences_placeholders_wildcards_and_external_paths(self):
+        folder = self.repo / '.claude/skills/verify'
+        self.put('scripts/alive', '')
+        self.put('.claude/skills/verify/SKILL.md', REAL_SKILL + '''
+`scripts/alive` and `scripts/alive:12:2` and `scripts/alive#anchor`
+`src/<name>` `app/{name}` `lib/$NAME` `packages/*/file` `services/.../file`
+`tools/foo?` `hooks/[ab].py` `web/…/file` `/tmp/missing` `https://example.com/api/no`
+````markdown
+`src/fenced`
+```
+`src/still-fenced`
+````
+~~~sh
+`lib/fenced`
+~~~
+`scripts/missing` and `scripts/missing`
+''')
+        self.put('.claude/skills/verify/features/paths.md', '`internal/missing`\n')
+        self.assertEqual(READY.stale_skill_paths(folder, self.repo), ['internal/missing', 'scripts/missing'])
+        self.put('.claude/skills/verify/features/nested/ignored.md', '`cmd/not-scanned`\n')
+        self.assertEqual(READY.stale_skill_paths(folder, self.repo), ['internal/missing', 'scripts/missing'])
 
     def test_a_reasoned_exemption_passes_and_an_empty_one_does_not(self):
         exempt = self.put('.verify-exempt', '\n\n')
@@ -452,7 +532,7 @@ jobs:
             self.assertEqual(set(data), {'ok', 'lane', 'checks'})
             self.assertEqual(data['ok'], configured)
             self.assertEqual(data['lane'], 'fast' if configured else None)
-            self.assertEqual(len(data['checks']), 5)
+            self.assertEqual(len(data['checks']), 6)
             for row in data['checks']:
                 self.assertEqual(set(row), {'id', 'ok', 'detail', 'fix'})
                 self.assertIsInstance(row['ok'], bool)
@@ -472,7 +552,7 @@ jobs:
     def test_self_test_is_isolated(self):
         result = self.cli('--self-test')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('all 5 fail empty; all 5 pass configured', result.stdout)
+        self.assertIn('all 6 fail empty; all 6 pass configured', result.stdout)
         self.assertIn('fast-pr passes without cross-model verifier tooling', result.stdout)
         self.assertIn('invalid lanes fail', result.stdout)
         self.assertIn('fail verify', result.stdout)

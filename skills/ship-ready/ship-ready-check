@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Five local shipping prerequisites. No network, builds, or third-party modules."""
+"""Six local shipping prerequisites. No network, builds, or third-party modules."""
 import argparse
 import importlib.util
 import json
@@ -191,16 +191,61 @@ def real_skill(path):
     end = next((i for i in range(1, len(lines)) if lines[i].strip() == '---'), None)
     if end is None:
         return False
-    head = '\n'.join(lines[1:end])
-    if not (re.search(r'^name:\s*\S', head, re.M) and re.search(r'^description:\s*\S', head, re.M)):
+    rows = yaml_rows('\n'.join(lines[1:end]))
+    meta = {}
+    for indent, key, value in rows:
+        if indent != 0:
+            continue
+        if re.match(r'^[|>][+-]?\d?(?:\n|$)', value):
+            value = value.partition('\n')[2]
+        value = value.strip().strip('\"\'').strip()
+        if key == 'disable-model-invocation' and value.lower() == 'true':
+            return False
+        meta[key] = value
+    if any(meta.get(key, '').lower() in ('', 'null', '~') for key in ('name', 'description')):
         return False
     return sum(1 for line in lines[end + 1:] if line.strip()) >= 10
 
 
+def stale_skill_paths(skill_dir, repo):
+    """Missing literal repo paths in the skill and its feature guides, not examples."""
+    prefixes = ('src/', 'app/', 'lib/', 'packages/', 'services/', 'scripts/', 'hooks/',
+                'tools/', 'skills/', 'config/', 'cmd/', 'internal/', 'web/', 'api/',
+                'server/', 'client/')
+    missing = set()
+    for path in [skill_dir / 'SKILL.md', *sorted((skill_dir / 'features').glob('*.md'))]:
+        fence = None
+        for line in read(path).splitlines():
+            marker = re.match(r'^\s*(`{3,}|~{3,})(.*)$', line)
+            if marker:
+                token, rest = marker.groups()
+                if fence is None:
+                    fence = token
+                elif token[0] == fence[0] and len(token) >= len(fence) and not rest.strip():
+                    fence = None
+                continue
+            if fence is not None:
+                continue
+            for span in re.findall(r'`([^`\n]+)`', line):
+                parts = span.split()
+                target = parts[0].strip('\"\'') if parts else ''
+                if not target.startswith(prefixes) or any(c in target for c in '<>{}*$?[]…') or '...' in target:
+                    continue
+                target = re.sub(r':\d+(?::\d+)?$', '', target.split('#', 1)[0])
+                if not (repo / target).exists():
+                    missing.add(target)
+    return sorted(missing)
+
+
 VERIFY_FIX = ('Add a real user-driving verification skill with pstack /create-verification-skill '
               '(a SKILL.md under .claude/skills/verify*/ with frontmatter and the steps that prove '
-              'the shipped feature works), or, for a pure docs or config repo, add .verify-exempt '
-              'with one line saying why no user-driving check applies. Unit tests in CI do not count.')
+              'the shipped feature works; no disable-model-invocation: true), or, for a pure docs or '
+              'config repo, add .verify-exempt with one line saying why no user-driving check applies. '
+              'Unit tests in CI do not count.')
+FORMAL_FIX = ('Run pstack /create-formal-verification-skill and add a real skill under '
+              '.claude/skills/*formal*/ or .agents/skills/*formal*/; or add .formal-verify-exempt '
+              'with a one-line reason (at least 10 characters) why no concurrency, state-machine, '
+              'parser, protocol, auth, billing or unsafe-code invariant applies.')
 VERIFIERS = ('pick-verifier-model', 'run-verifier')
 
 
@@ -269,8 +314,9 @@ def check(repo, home, env):
     # CI that runs pytest is not proof a user-driving check exists: it went green
     # while every ticket shipped unverified (VSTA-386). Only a real skill counts.
     paths = [path for folder in ('.claude/skills', '.agents/skills')
-             for path in repo.glob(folder + '/verify*/SKILL.md')]
-    skill = any(path.is_file() and real_skill(path) for path in paths)
+             for path in repo.glob(folder + '/verify*/SKILL.md') if 'formal' not in path.parent.name]
+    stale = sorted({target for path in paths for target in stale_skill_paths(path.parent, repo)})
+    skill = any(real_skill(path) for path in paths)
     exempt = read(repo / '.verify-exempt').strip()
     verify = skill or bool(exempt)
     tooling = cross_model(repo, home)
@@ -287,7 +333,25 @@ def check(repo, home, env):
         detail += '; cross-model verifier tooling (pick-verifier-model, run-verifier) missing'
     elif lane == 'fast-pr':
         detail += '; fast-pr needs no cross-model verifier tooling'
-    add('verify', verify and needed, detail, VERIFY_FIX)
+    fix = VERIFY_FIX
+    if stale:
+        detail = 'Stale verification skill paths: ' + ', '.join(stale)
+        fix = 'Run /maintain-verification-skill to repair deleted or moved repo paths before shipping.'
+    add('verify', verify and needed and not stale, detail, fix)
+    paths = [path for folder in ('.claude/skills', '.agents/skills')
+             for path in repo.glob(folder + '/*formal*/SKILL.md')]
+    stale = sorted({target for path in paths for target in stale_skill_paths(path.parent, repo)})
+    skill = any(real_skill(path) for path in paths)
+    exempt = read(repo / '.formal-verify-exempt').strip()
+    formal = skill or len(exempt) >= 10
+    detail = ('Real formal verification skill found' if skill else
+              '.formal-verify-exempt found: ' + exempt.splitlines()[0][:80] if len(exempt) >= 10 else
+              'No real formal verification skill and no reasoned .formal-verify-exempt (at least 10 characters)')
+    fix = FORMAL_FIX
+    if stale:
+        detail = 'Stale formal verification skill paths: ' + ', '.join(stale)
+        fix = 'Run /maintain-formal-verification-skill to repair deleted or moved repo paths before shipping.'
+    add('formal-verify', formal and not stale, detail, fix)
     # A plan-pick subworker has no Hypertask board identity by design (VSTA-393).
     # An owner chat still needs its own login.
     if env.get('PLAN_PICK_WORKER') == '1':
@@ -326,7 +390,10 @@ def self_test():
         repo.mkdir()
         home.mkdir()
         env = {'HOME': str(home), 'PATH': ''}
-        assert not any(row['ok'] for row in check(repo, home, env)['checks'])
+        empty = check(repo, home, env)['checks']
+        assert [row['id'] for row in empty] == [
+            'lane', 'ci-release', 'verify', 'formal-verify', 'board-login', 'valentin-mode-workers']
+        assert not any(row['ok'] for row in empty)
         fixtures = {
             repo / '.ship-lane': 'fast\n',
             repo / '.github/workflows/release.yml': 'on: push\njobs:\n  release:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - run: smoke && release\n',
@@ -354,6 +421,34 @@ def self_test():
         skill.write_text('---\nname: verify\ndescription: Drive the app.\n---\n'
                          + 'run the app\n' * 10)
         assert result_of(check(repo, home, env), 'verify')['ok']
+        real = read(skill)
+        skill.write_text(real.replace('name: verify', 'disable-model-invocation: true\nname: verify'))
+        assert not result_of(check(repo, home, env), 'verify')['ok']
+        skill.write_text(real + '`src/deleted.py`\n')
+        drift = result_of(check(repo, home, env), 'verify')
+        assert not drift['ok'] and 'src/deleted.py' in drift['detail']
+        assert '/maintain-verification-skill' in drift['fix']
+        skill.write_text(real)
+        feature = skill.parent / 'features/code.md'
+        feature.parent.mkdir()
+        feature.write_text('`lib/deleted.py`\n')
+        assert not result_of(check(repo, home, env), 'verify')['ok']
+        feature.unlink()
+        formal = repo / '.claude/skills/verify-formal/SKILL.md'
+        assert not result_of(check(repo, home, env), 'formal-verify')['ok']
+        formal.parent.mkdir(parents=True)
+        formal.write_text(real.replace('name: verify', 'name: verify-formal'))
+        assert result_of(check(repo, home, env), 'formal-verify')['ok']
+        formal.write_text(read(formal) + '`hooks/deleted.py`\n')
+        drift = result_of(check(repo, home, env), 'formal-verify')
+        assert not drift['ok'] and 'hooks/deleted.py' in drift['detail']
+        assert '/maintain-formal-verification-skill' in drift['fix']
+        formal.unlink()
+        exemption = repo / '.formal-verify-exempt'
+        exemption.write_text('none')
+        assert not result_of(check(repo, home, env), 'formal-verify')['ok']
+        exemption.write_text('Static docs only: no stateful or unsafe invariant applies.\n')
+        assert result_of(check(repo, home, env), 'formal-verify')['ok']
         skill.write_text('---\nname: verify\ndescription: Drive the app.\n---\nrun the app\n')
         assert not result_of(check(repo, home, env), 'verify')['ok']
         skill.unlink()
@@ -376,7 +471,7 @@ def self_test():
         assert result_of(worker, 'board-login')['ok'], 'subworker passes board-login'
         assert result_of(worker, 'board-login')['detail'] == 'Subworker (no board identity by design)'
         assert worker['ok'], 'subworker passes every item'
-        # VSTA-390: fast-pr is the middle lane. It passes on the same five items
+        # VSTA-390: fast-pr is the middle lane. It passes on the same six items
         # without cross-model verifier tooling, and still needs a real verify proof.
         original = ROOT
         try:
@@ -412,7 +507,8 @@ def self_test():
         assert 'GitHub-hosted runners only' in named['detail'], named
         nightly.unlink()
         assert check(repo, home, env)['ok'], 'removing it restores ci-release'
-    print('ship-ready-check self-test: all 5 fail empty; all 5 pass configured; '
+    print('ship-ready-check self-test: all 6 fail empty; all 6 pass configured; '
+          'disabled invocation and stale paths fail verify; formal skill or reasoned exemption passes formal-verify; '
           'a plan-pick subworker passes board-login with no token and an owner does not; '
           'fast-pr passes without cross-model verifier tooling and still needs verify; '
           'invalid lanes fail; pytest-only CI and a one-line stub fail verify; '

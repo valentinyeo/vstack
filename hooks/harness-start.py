@@ -57,8 +57,10 @@ def start_text(line, path):
 
 READINESS_GATE = (
     'You may answer pure questions immediately, but before editing code, committing, '
-    'pushing, or opening a PR, run /ship-ready and fix every failing item '
-    '(run /create-verification-skill when verify is red).')
+    'pushing, opening or merging a PR, run /ship-ready and fix every failing item '
+    '(run /create-verification-skill when verify is red; /create-formal-verification-skill '
+    'when formal-verify is red). When skills drift, run /maintain-verification-skill '
+    'or /maintain-formal-verification-skill to repair their repo paths.')
 
 
 def in_git_repo(start):

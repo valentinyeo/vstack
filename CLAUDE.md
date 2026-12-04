@@ -20,6 +20,8 @@
 | Keep detached workers visible | `hooks/worker_visibility_guard.py` |
 | Never store plaintext secrets | `hooks/secret_storage_guard.py` |
 | Audit harness startup wiring | `hooks/harness-start.py` |
+| Gate shipping on current verify and formal-verify skills | `skills/ship-ready/ship-ready-check`, `hooks/pacer-guard.py` |
+| Prove loop and guard invariants | `.claude/skills/verify-formal/check-invariants.py` |
 | Publish reports to yeoux.net | `tests/test_report_page_hub.py` |
 | Register hooks; keep paths valid | `tests/test_context_hygiene.py`, `scripts/skill-validate.py`, `scripts/context-audit`, `tests/test_context_audit.py` |
 
