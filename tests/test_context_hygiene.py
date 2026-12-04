@@ -90,6 +90,15 @@ class WorkerBriefs(unittest.TestCase):
 
 
 class RuleTablePaths(unittest.TestCase):
+    def test_every_python_hook_is_registered_in_the_rule_table(self):
+        table = rule_table(RULES.read_text())
+        registered = {path for _, path in code_spans(table)}
+        hooks = sorted(path.relative_to(ROOT).as_posix() for path in HOOKS.rglob("*.py")
+                       if path.name != "run-hook")
+        self.assertTrue(hooks, "hooks/ ships no Python hook")
+        missing = [path for path in hooks if path not in registered]
+        self.assertEqual(missing, [], "Python hooks missing from CLAUDE.md Rule table")
+
     def test_every_backticked_path_in_the_rule_table_exists(self):
         table = rule_table(RULES.read_text())
         self.assertTrue(table.strip(), "CLAUDE.md has no Rule table")

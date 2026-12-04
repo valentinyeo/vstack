@@ -38,12 +38,44 @@ class PacerGuard(unittest.TestCase):
                 self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
                 self.assertIn('GitHub-hosted runners', result.stderr)
 
+    def test_inline_python_test_runs_are_blocked(self):
+        commands = (
+            'python3 -c "import unittest; unittest.main()"',
+            'python3 -c "from unittest import TestCase"',
+            'python3 -c "import pytest; pytest.main([])"',
+            'python3 -c "unittest.main()"', 'python3 -c "pytest.main([])"',
+            "python3 - <<'EOF'\nimport unittest\nunittest.main()\nEOF",
+            'python3 - <<"PY"\nfrom unittest import TestCase\nPY',
+            'python3 <<EOF\npytest.main([])\nEOF',
+            'env CI=1 timeout 2 python3 -u - <<EOF\nimport pytest\nEOF',
+            "bash -c 'python3 -c \"import unittest\"'",
+        )
+        for command in commands:
+            with self.subTest(command=command):
+                for harness in ('codex', 'claude', 'agy'):
+                    result = self.run_hook({'tool_input': {'command': command}}, harness)
+                    if harness == 'agy':
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        response = json.loads(result.stdout)
+                        self.assertEqual(response['decision'], 'deny')
+                        self.assertIn('GitHub-hosted runners', response['reason'])
+                    else:
+                        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                        self.assertIn('GitHub-hosted runners', result.stderr)
+
     def test_edits_and_light_commands_pass(self):
         for data in ({'tool_name': 'Edit', 'tool_input': {'file_path': 'app.py'}},
                      {'tool_name': 'apply_patch', 'tool_input': {'patch': '*** Update File: app.ts'}},
                      *({'tool_input': {'command': command}} for command in (
                          'echo text > app.py', 'git merge feature', 'npm install', 'pnpm lint',
                          'python3 hooks/pacer-guard.py --self-test', 'echo cargo test',
+                         'python3 -m py_compile hooks/pacer-guard.py', 'git grep unittest',
+                         'python3 -c "import json; print(1)"',
+                         'python3 -c "print(\'not unittest\')"',
+                         'python3 -c "print(\'import unittest; pytest.main()\')"',
+                         'python3 -c "# import unittest; pytest.main()\nprint(1)"',
+                         "python3 - <<'EOF'\nimport json\nprint('not unittest')\nEOF",
+                         "cat <<'EOF'\nimport unittest\nEOF",
                          'gh api repos/o/r/pulls/123', 'cat README.md', 'pnpm install', 'pnpm format',
                          'python3 scripts/skill-validate.py', 'python3 scripts/check-hook-paths',
                          'systemd-run --user -p CPUQuota=200% -- git status',

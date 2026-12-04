@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Block local builds/tests, paid AI APIs, GitHub API misuse and unready pushes; guard owner quota."""
+import ast
 import json
 import os
 from pathlib import Path
@@ -132,10 +133,35 @@ def groups(command):
     return found
 
 
+def inline_python_tests(code):
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import) and any(
+                alias.name.split('.')[0] in ('unittest', 'pytest') for alias in node.names):
+            return True
+        if isinstance(node, ast.ImportFrom) and (node.module or '').split('.')[0] in ('unittest', 'pytest'):
+            return True
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == 'main' and isinstance(node.func.value, ast.Name)
+                and node.func.value.id in ('unittest', 'pytest')):
+            return True
+    return False
+
+
 def heavy(command, depth=0):
     if depth > 4:
         return False
-    for args in groups(command):
+    commands = groups(command)
+    # groups() drops heredoc bodies; recover only those fed to a Python stdin invocation.
+    for match in re.finditer(r"(?m)^([^\n]*?)<<-?\s*['\"]?(\w+)['\"]?[^\n]*\n"
+                             r"((?s:.*?))^\t*\2[ \t]*(?:\n|$)", command):
+        for args in groups(match[1]):
+            if Path(args[0]).name.startswith('python') and all(arg.startswith('-') for arg in args[1:]):
+                commands.append([args[0], '-c', match[3]])
+    for args in commands:
         name, rest = Path(args[0]).name, args[1:]
         if name in ('sh', 'bash', 'zsh'):
             for i, arg in enumerate(rest[:-1]):
@@ -151,10 +177,15 @@ def heavy(command, depth=0):
             return True
         if re.search(r'(?:^|/)tests/', args[0]):
             return True
-        if name.startswith('python') and '-m' in rest:
-            index = rest.index('-m') + 1
-            if index < len(rest) and rest[index] in ('pytest', 'unittest'):
-                return True
+        if name.startswith('python'):
+            if '-m' in rest:
+                index = rest.index('-m') + 1
+                if index < len(rest) and rest[index] in ('pytest', 'unittest'):
+                    return True
+            if '-c' in rest:
+                index = rest.index('-c') + 1
+                if index < len(rest) and inline_python_tests(rest[index]):
+                    return True
         if name == 'cargo' and any(arg in ('test', 'build', 'check', 'clippy', 'nextest',
                                           'bench', 'doc') for arg in rest):
             return True
@@ -781,6 +812,15 @@ def main():
         for command in (
                 'cargo test', 'timeout 60 cargo build', 'pnpm build', 'npm test',
                 'pytest tests', 'python3 -m unittest', "bash -lc 'pnpm build'",
+                'python3 -c "import unittest; unittest.main()"',
+                'python3 -c "from unittest import TestCase"',
+                'python3 -c "import pytest; pytest.main([])"',
+                'python3 -c "unittest.main()"', 'python3 -c "pytest.main([])"',
+                "python3 - <<'EOF'\nimport unittest\nunittest.main()\nEOF",
+                'python3 - <<"PY"\nfrom unittest import TestCase\nPY',
+                'python3 <<EOF\npytest.main([])\nEOF',
+                'env CI=1 timeout 2 python3 -u - <<EOF\nimport pytest\nEOF',
+                "bash -c 'python3 -c \"import unittest\"'",
                 'pnpm -w test', 'pnpm -w build', 'pnpm -w typecheck', 'pnpm -w vitest',
                 'pnpm -w test:unit', 'pnpm --workspace-root test', 'pnpm -F app test',
                 'pnpm -F web build', 'npm -w app test', 'bash --norc tests/install.sh',
@@ -801,6 +841,13 @@ def main():
             assert heavy(command), command
         for command in (
                 'echo cargo test', 'git status', 'python3 hook.py --self-test',
+                'python3 -m py_compile hooks/pacer-guard.py',
+                'python3 hooks/pacer-guard.py --self-test', 'git grep unittest',
+                'python3 -c "import json; print(1)"', 'python3 -c "print(\'not unittest\')"',
+                'python3 -c "print(\'import unittest; pytest.main()\')"',
+                'python3 -c "# import unittest; pytest.main()\nprint(1)"',
+                "python3 - <<'EOF'\nimport json\nprint('not unittest')\nEOF",
+                "cat <<'EOF'\nimport unittest\nEOF",
                 'cat a.py', 'pnpm lint', 'npm install', 'pnpm install', 'pnpm format',
                 'gh api repos/o/r/pulls/123', 'python3 scripts/skill-validate.py',
                 'python3 scripts/check-hook-paths --repo .', 'pnpm --filter app lint',
