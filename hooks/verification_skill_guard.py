@@ -328,12 +328,12 @@ def record_push(payload, repo):
         write_ledger(path, ledger)
 
 
-def activity(payload, data, command, repo, cwd):
+def activity(payload, data, command, repo, cwd, skills=None, documented=None):
     """Return {skill: executed}, never count edits, prose or shell search results."""
     call = payload.get('toolCall') or {}
     name = str(payload.get('tool_name') or payload.get('toolName') or call.get('name')
                or payload.get('name') or '').lower()
-    skills = verify_skills(repo) + formal_skills(repo)
+    skills = skills if skills is not None else verify_skills(repo) + formal_skills(repo)
     found = {}
     if name in ('skill', 'invoke_skill'):
         invoked = str(data.get('skill') or data.get('name') or '').lstrip('/').split(':')[-1]
@@ -345,7 +345,7 @@ def activity(payload, data, command, repo, cwd):
     elif command:
         guard = import_module('pacer-guard')
         current = str(cwd or repo)
-        documented = {p: documented_commands(p) for p in skills}
+        documented = documented if documented is not None else {p: documented_commands(p) for p in skills}
         for args in guard.groups(command):
             tool = Path(args[0]).name
             if tool in ('cd', 'pushd') and len(args) > 1:
@@ -353,7 +353,7 @@ def activity(payload, data, command, repo, cwd):
                 continue
             if tool in ('sh', 'bash', 'zsh') and any(
                     a.startswith('-') and not a.startswith('--') and 'c' in a for a in args[1:-1]):
-                found.update(activity({'tool_name': 'Bash'}, {}, args[-1], repo, current))
+                found.update(activity({'tool_name': 'Bash'}, {}, args[-1], repo, current, skills, documented))
                 continue
             reading = tool in READ_ONLY
             if tool in guard.INFRA_QUIET and not reading:
@@ -442,9 +442,12 @@ def transcript_skills(payload, repo):
     if not required_groups:
         return found
     skills = [p for grp in required_groups for p in grp]
+    documented = {p: documented_commands(p) for p in skills}
     skill_rels = [(p, p.parent.resolve(), p.parent.relative_to(repo)) for p in skills]
     common = common_git_dir(repo)
-    quick = QUICK
+    terms = [r'verify', r'formal', r'check-invariants', r'\b(?:tlc|tla|quint|kani|alloy|z3)\b']
+    terms.extend(re.escape(n) for names in documented.values() for n in names if len(n) >= 4)
+    quick = re.compile('|'.join(sorted(set(terms))), re.I)
     tool_hint = re.compile(r'"(?:tool_calls|tool_use|function_call|tool_name|toolName|toolCall)"')
 
     def match_path(raw):
@@ -497,7 +500,7 @@ def transcript_skills(payload, repo):
                         cmd = str(low.get('command') or low.get('cmd') or low.get('commandline') or '').strip().strip('"\'')
                         if cmd and quick.search(cmd):
                             for skill, ran in activity(node, low, cmd, repo,
-                                                       node.get('cwd') or repo).items():
+                                                       node.get('cwd') or repo, skills, documented).items():
                                 found[skill] = found.get(skill, False) or ran
             for key, value in node.items():
                 if key not in ('thinking', 'content') and isinstance(value, (list, dict)):
@@ -505,17 +508,27 @@ def transcript_skills(payload, repo):
                 elif key == 'content' and isinstance(value, list):
                     visit(value)
 
+    started = time.monotonic()
     try:
-        with Path(payload.get('transcript_path') or payload.get('transcriptPath') or '').open(errors='replace') as stream:
-            for line in reversed(stream.read().splitlines()):
-                if not tool_hint.search(line) or not quick.search(line):
-                    continue
-                try:
-                    visit(json.loads(line))
-                except (ValueError, TypeError, OSError):
-                    continue
-                if all(any(p in found for p in grp) for grp in required_groups):
-                    break
+        with Path(payload.get('transcript_path') or payload.get('transcriptPath') or '').open('rb') as stream:
+            stream.seek(0, os.SEEK_END)
+            offset = max(0, stream.tell() - 4_000_000)
+            stream.seek(offset)
+            chunk = stream.read().decode('utf-8', 'replace')
+        lines = chunk.splitlines()
+        if offset > 0 and lines:
+            lines = lines[1:]
+        for line in reversed(lines):
+            if time.monotonic() - started > 0.5:
+                break
+            if not tool_hint.search(line) or not quick.search(line):
+                continue
+            try:
+                visit(json.loads(line))
+            except (ValueError, TypeError, OSError):
+                continue
+            if all(any(p in found for p in grp) for grp in required_groups):
+                break
     except OSError:
         pass
     return found
@@ -577,7 +590,9 @@ def executed_skills(payload, repo):
     """Skills actually run this session, from the ledger or transcript executions."""
     entries = load_ledger(ledger_path(repo)).get(session(payload), {})
     executed = {repo / key for key, entry in entries.items() if entry.get('run')}
-    executed |= {p for p, ran in transcript_skills(payload, repo).items() if ran}
+    if not all(any(p in executed for p in group) for group in
+               (verify_skills(repo), formal_skills(repo)) if group):
+        executed |= {p for p, ran in transcript_skills(payload, repo).items() if ran}
     return executed
 
 
@@ -944,6 +959,14 @@ def self_test():
         # Formal verification runs are only demanded when changed files overlap covered files.
         assert formal_relevant(repo, {'core.py'}, {formal_skills(repo)[0]: formal_skills(repo)[0].read_text()})
         assert not formal_relevant(repo, {'unrelated.py'}, {formal_skills(repo)[0]: formal_skills(repo)[0].read_text()})
+        # VSTA-437: Large transcripts stay bounded well under the 10s hook timeout.
+        huge = Path(raw) / 'huge.jsonl'
+        filler = json.dumps({'type': 'assistant', 'message': {'content': [
+            {'type': 'tool_use', 'name': 'Bash', 'input': {'command': 'git push && echo scripts/foo'}}]}}) + '\n'
+        huge.write_text(filler * 60000)
+        t0 = time.monotonic()
+        assert transcript_skills({'transcript_path': str(huge)}, repo) == {}
+        assert time.monotonic() - t0 < 1.0, 'transcript_skills must finish well under 1s on large logs'
     if saved is not None:
         os.environ['HOME'] = saved
     else:
