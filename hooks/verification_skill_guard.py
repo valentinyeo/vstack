@@ -26,8 +26,20 @@ def formal_skills(repo):
 
 
 def feature_map_files(repo):
-    return sorted(p for root in ('.claude', '.agents')
-                  for p in (Path(repo) / root / 'skills').glob('verify*/features/*.md'))
+    patterns = (
+        'verify*/features/**/*.md',
+        'verify*/feature-map/**/*.md',
+        'verify*/reference/feature-map/**/*.md',
+        'verify*/references/feature-map/**/*.md',
+        'verify*/reference/ops-map/**/*.md',
+        'verify*/references/ops-map/**/*.md',
+    )
+    return sorted({
+        p for root in ('.claude', '.agents')
+        for pattern in patterns
+        for p in (Path(repo) / root / 'skills').glob(pattern)
+        if p.is_file()
+    })
 
 
 def repo_root(cwd):
@@ -448,6 +460,26 @@ def self_test():
             transcript_used_skills({'transcriptPath': str(ag_tx)}, wt)), 'main-repo read counts in worktree'
         # Long single-component shell args (>255 bytes) must never raise ENAMETOOLONG in repo_root().
         record_verification_activity({'tool_name': 'Bash'}, {}, 'echo ' + ('verify_' * 60), repo)
+        # VSTA-432: Nested features/rows/*.md and customer reference/feature-map/*.md count as feature maps.
+        for rel, body in {
+            '.claude/skills/verify/features/rows/nav.md': 'NestedRowWidget.tsx\n',
+            '.claude/skills/verify-qa/reference/feature-map/boards-and-views.md': 'AppShellRail.tsx\n',
+        }.items():
+            target = repo / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(body)
+        commit()
+        git(repo, 'update-ref', 'refs/remotes/origin/main', git(repo, 'rev-parse', 'HEAD'))
+        (repo / 'NestedRowWidget.tsx').write_text('export default 1;\n')
+        (repo / 'AppShellRail.tsx').write_text('export default 2;\n')
+        commit()
+        record_verification_activity({'tool_name': 'Bash'}, {}, 'python3 .claude/skills/verify/drive.py', repo)
+        assert block() is None, block()
+        (repo / 'StillUnmapped.tsx').write_text('export default 3;\n')
+        assert 'StillUnmapped.tsx' in (block() or ''), block()
+        (repo / '.claude/skills/verify-qa/reference/feature-map/boards-and-views.md').write_text(
+            'AppShellRail.tsx\nStillUnmapped.tsx\n')
+        assert block() is None, block()
     if saved is not None:
         os.environ['HOME'] = saved
     else:
