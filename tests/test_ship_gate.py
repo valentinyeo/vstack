@@ -199,6 +199,7 @@ class ShipGate(unittest.TestCase):
         self.read_verify(repo)
         self.assert_allowed('git push', cwd=repo)
         self.assert_allowed('gh pr create --fill', cwd=repo)
+        self.assert_allowed('python3 .claude/skills/verify/drive.py', cwd=repo)
         self.assert_allowed('gh pr merge 1 --squash', cwd=repo)
 
     def test_formal_setup_only_commits_can_ship_while_red(self):
