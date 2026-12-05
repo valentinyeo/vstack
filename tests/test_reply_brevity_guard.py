@@ -9,8 +9,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'hooks'))
-from reply_brevity_guard import (explicit_long_request, reply_brevity_violations,  # noqa: E402
-                                 scan_text)
+from reply_brevity_guard import (REPLY_BREVITY_MESSAGE, explicit_long_request,  # noqa: E402
+                                 reply_brevity_violations, scan_text)
 
 HOOK = ROOT / 'hooks/no-bare-ids.py'
 HARNESSES = ('claude', 'codex', 'agy')
@@ -108,6 +108,15 @@ class ReplyBrevityStop(unittest.TestCase):
                 self.assert_blocked(harness, 'Great question!\n' + ESSAY, 'filler opener', **args)
                 self.assert_blocked(harness, ESSAY + '\nHope this helps!', 'filler closer', **args)
 
+    def test_markdown_report_links_block_on_every_harness(self):
+        for harness in HARNESSES:
+            with self.subTest(harness=harness):
+                verdict = self.hook(harness, '[Report](https://yeoux.net/reports/abc-notes.md)')
+                self.assertEqual(verdict.get('decision'), 'continue' if harness == 'agy' else 'block')
+                for required in ('built HTML', '/report-page', 'skills/report-page/template.html'):
+                    self.assertIn(required, verdict.get('reason', ''))
+                self.assert_allowed(harness, '[Report](https://yeoux.net/reports/abc-notes.html)')
+
     def test_second_stop_does_not_loop(self):
         for harness in HARNESSES:
             self.assert_allowed(harness, ESSAY, extra={'stop_hook_active': True})
@@ -143,6 +152,19 @@ class ReplyBrevityStop(unittest.TestCase):
 
 
 class ReplyBrevityRules(unittest.TestCase):
+    def test_publication_guidance_requires_built_html(self):
+        messages = [REPLY_BREVITY_MESSAGE]
+        for reply, prefix in (('word ' * 161, 'reply is 161'),
+                              ('\n'.join('- item' for _ in range(6)), 'list has 6')):
+            messages.append(next(message for message in reply_brevity_violations(reply)
+                                 if message.startswith(prefix)))
+        for message in messages:
+            for required in ('built HTML', '.html', '/report-page',
+                             '~/.local/share/vstack/skills/report-page/template.html',
+                             'never raw .md or .markdown', 'https://yeoux.net', 'yeoshare'):
+                with self.subTest(message=message, required=required):
+                    self.assertIn(required, message)
+
     def test_scan_keeps_titles_not_markdown_destinations(self):
         text = ('[Article [beta]](https://example.com/wiki/Foo_(bar) "Title")\n'
                 '![alt —](https://example.com/image_(beta).png)\n'

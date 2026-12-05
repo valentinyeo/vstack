@@ -57,7 +57,8 @@ from settled_decisions_guard import (SETTLED_DECISION_MESSAGE,  # noqa: E402
                                      settled_decision_reasks)
 from stack_guard import STACK_REPLY_MESSAGE, off_stack_new_project_pitches  # noqa: E402
 from verification_skill_guard import verification_reply_block
-from reply_brevity_guard import REPLY_BREVITY_MESSAGE, reply_brevity_violations
+from reply_brevity_guard import (REPLY_BREVITY_MESSAGE, reply_brevity_violations,
+                                 YEOUX_MARKDOWN_MESSAGE, yeoux_markdown_links)
 
 OP_TOKEN = re.compile(r"ops_eyJ[A-Za-z0-9_-]{20,}")
 OP_TOKEN_MESSAGE = ("BLOCKED by no-bare-ids: remove the 1Password service account token from your reply. "
@@ -376,6 +377,8 @@ def reason(payload):
     urls = bare_urls(text)
     if urls:
         why.append(URL_MESSAGE.format(urls=", ".join(urls)))
+    if yeoux_markdown_links(visible(text)):
+        why.append(YEOUX_MARKDOWN_MESSAGE)
     html = local_html_dumps(text)
     if html:
         why.append(LOCAL_HTML_MESSAGE.format(paths=", ".join(html)))
@@ -408,6 +411,13 @@ def reason(payload):
 
 def self_test():
     bad = []
+    for suffix in ('md', 'markdown?download=1', 'MD#summary'):
+        message = reason({'last_assistant_message': f'[Report](https://yeoux.net/reports/a.{suffix})'})
+        assert YEOUX_MARKDOWN_MESSAGE in message, message
+    for text in ('[Report](https://yeoux.net/reports/a.html)',
+                 '`https://yeoux.net/reports/a.md`', '> https://yeoux.net/reports/a.md',
+                 '```\nhttps://yeoux.net/reports/a.md\n```'):
+        assert not reason({'last_assistant_message': text}), text
     fake_token = 'ops_' + 'eyJ' + 'a' * 24
     for text in (fake_token, f'`{fake_token}`', f'```\n{fake_token}\n```', f'> {fake_token}',
                  f'https://example.com/{fake_token}'):

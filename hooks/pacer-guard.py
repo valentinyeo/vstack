@@ -12,6 +12,7 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from gh_api_guard import gh_api_block
+from reply_brevity_guard import yeoshare_markdown_block
 from secret_storage_guard import SECRET_STORAGE_MESSAGE, secret_storage_block
 from stack_guard import STACK_COMMAND_MESSAGE, new_project_scaffold_block
 from worker_visibility_guard import VISIBILITY_MESSAGE, detached_worker_visibility_block
@@ -819,6 +820,9 @@ def build_infra_self_test():
 
 def main():
     if '--self-test' in sys.argv:
+        assert yeoshare_markdown_block('yeoshare --report notes.md')
+        assert yeoshare_markdown_block('yeoshare --report page.html') is None
+        assert yeoshare_markdown_block('yeoshare --delete https://yeoux.net/reports/old.md') is None
         paid_api_self_test()
         build_infra_self_test()
         assert new_project_scaffold_block('npx create-next-app my-app') == STACK_COMMAND_MESSAGE
@@ -913,7 +917,8 @@ def main():
             return 0
         blocked = isinstance(command, str) and heavy(command)
         # build_infra_block sits outside quota_block, so PLAN_PICK_WORKER=1 workers get no exemption.
-        reason = None if blocked else (paid_api_block(command) or gh_api_block(command)
+        reason = None if blocked else (yeoshare_markdown_block(command)
+                                       or paid_api_block(command) or gh_api_block(command)
                                        or build_infra_block(command)
                                        or new_project_scaffold_block(command)
                                        or detached_worker_visibility_block(command)

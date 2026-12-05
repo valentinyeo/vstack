@@ -11,6 +11,7 @@ points Valentin at a local .html path or a localhost HTML preview is blocked. In
 code, quoted lines and code blocks are exempt, the way they are for every other check.
 """
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -82,6 +83,19 @@ class LocalHtmlDumps(unittest.TestCase):
         self.assertIn('/tmp/a.html, /var/www/b.html', reason)
         self.assertEqual(reason.count('/tmp/a.html'), 1)
 
+    def test_blocks_published_markdown_not_built_html(self):
+        for section in ('reports', 'explorations', 'wireframes'):
+            for suffix in ('md', 'markdown', 'MD?download=1#summary'):
+                with self.subTest(section=section, suffix=suffix):
+                    message = self.blocked(f'[Report](https://yeoux.net/{section}/abc-notes.{suffix})')
+                    for required in ('Raw Markdown upload blocked', 'built HTML',
+                                     '/report-page', 'skills/report-page/template.html'):
+                        self.assertIn(required, message)
+            self.assert_passes(f'[Report](https://yeoux.net/{section}/abc-notes.html)')
+        for reply in ('`https://yeoux.net/reports/a.md`', '> https://yeoux.net/reports/a.md',
+                      '```\nhttps://yeoux.net/reports/a.md\n```'):
+            self.assert_passes(reply)
+
     def test_allows_a_published_page(self):
         for reply in (
             PUBLISHED,
@@ -100,6 +114,51 @@ class LocalHtmlDumps(unittest.TestCase):
         ):
             with self.subTest(reply=reply):
                 self.assert_passes(reply)
+
+
+class MarkdownUploads(unittest.TestCase):
+    def test_upload_guard_on_every_harness(self):
+        cases = (
+            ('yeoshare notes.md', True),
+            ('yeoshare --report /tmp/summary.markdown', True),
+            ('yeoshare --wireframe flow.md', True),
+            ('env MODE=1 /usr/local/bin/yeoshare --report "notes.MD"', True),
+            ('echo ready && yeoshare --exploration notes.md', True),
+            ('yeoshare --report /tmp/summary.html', False),
+            ('yeoshare --delete https://yeoux.net/reports/abc-old.md', False),
+            ('yeoshare --help notes.md', False),
+            ('yeoshare --title notes.md --project notes.markdown page.html', False),
+        )
+        with tempfile.TemporaryDirectory() as raw:
+            env = {**os.environ, 'HOME': raw, 'PLAN_PICK_WORKER': '1', 'MULTIBOT_SESSION_ID': ''}
+            for harness in ('claude', 'codex', 'agy'):
+                for command, blocked in cases:
+                    with self.subTest(harness=harness, command=command):
+                        if harness == 'agy':
+                            payload = {'hookEventName': 'PreToolUse', 'toolName': 'run_command',
+                                       'toolCall': {'args': {'command': command}}}
+                        elif harness == 'codex':
+                            payload = {'hook_event_name': 'PreToolUse', 'tool_name': 'exec_command',
+                                       'arguments': {'cmd': command}}
+                        else:
+                            payload = {'hook_event_name': 'PreToolUse', 'tool_name': 'Bash',
+                                       'tool_input': {'command': command}}
+                        result = subprocess.run(
+                            [sys.executable, str(ROOT / 'hooks/pacer-guard.py'), '--harness', harness],
+                            input=json.dumps(payload), text=True, capture_output=True,
+                            cwd=raw, env=env, timeout=15)
+                        if harness == 'agy':
+                            self.assertEqual(result.returncode, 0, result.stderr)
+                            verdict = json.loads(result.stdout)
+                            self.assertEqual(verdict['decision'], 'deny' if blocked else 'allow')
+                            message = verdict.get('reason', '')
+                        else:
+                            self.assertEqual(result.returncode, 2 if blocked else 0, result.stderr)
+                            message = result.stderr
+                        if blocked:
+                            for required in ('Raw Markdown upload blocked', 'built HTML',
+                                             '/report-page', 'skills/report-page/template.html'):
+                                self.assertIn(required, message)
 
 
 class SkillText(unittest.TestCase):

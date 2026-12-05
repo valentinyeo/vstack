@@ -7,11 +7,51 @@ import sys
 from pathlib import Path
 
 MAX_WORDS = 160
+BUILT_HTML_GUIDANCE = (
+    'publish built HTML (.html) to https://yeoux.net via yeoshare, built with /report-page '
+    '(~/.local/share/vstack/skills/report-page/template.html), never raw .md or .markdown'
+)
+YEOUX_MARKDOWN_MESSAGE = (
+    'Raw Markdown upload blocked: yeoshare publishes built HTML (.html), never raw .md/.markdown. '
+    'Build a styled Rat Stack HTML page with /report-page '
+    '(~/.local/share/vstack/skills/report-page/template.html) and upload the .html file instead.'
+)
+YEOUX_MARKDOWN_URL = re.compile(
+    r'''https?://yeoux\.net/(?:explorations|reports|wireframes)/[^\s)>\]"']+'''
+    r'''\.(?:md|markdown)(?:[#?][^\s)>\]"']*)?(?=$|[\s)>\]"']|[.,;!](?:\s|$))''', re.I)
+
+
+def yeoshare_markdown_block(command):
+    """Check positional uploads using the shared shell-group parser."""
+    from importlib import import_module
+    for args in import_module('pacer-guard').groups(command):
+        if Path(args[0]).name != 'yeoshare' or any(
+                flag in args[1:] for flag in ('--delete', '-h', '--help')):
+            continue
+        values = iter(args[1:])
+        options = True
+        for arg in values:
+            if options and arg == '--':
+                options = False
+            elif options and arg in ('--project', '--title', '--date'):
+                next(values, None)
+            elif options and arg.startswith('-'):
+                continue
+            elif arg.strip('\"\'').lower().endswith(('.md', '.markdown')):
+                return YEOUX_MARKDOWN_MESSAGE
+    return None
+
+
+def yeoux_markdown_links(text):
+    """Find published Markdown URLs; callers supply visible text, retaining link targets."""
+    return list(dict.fromkeys(match.group(0) for match in YEOUX_MARKDOWN_URL.finditer(text)))
+
+
 REPLY_BREVITY_MESSAGE = (
     "BLOCKED by reply_brevity_guard: cut the reply to short scannable pospeak + i-have-adhd "
     "shape ({violations}). Lead with one bold verdict, max 160 prose words, max 5 short bullets "
-    "(<=35 words each), zero em dashes or filler openers/closers. For longer write-ups, publish "
-    "to https://yeoux.net via yeoshare and link it with a 3-line summary."
+    "(<=35 words each), zero em dashes or filler openers/closers. For longer write-ups, "
+    + BUILT_HTML_GUIDANCE + " and link it with a 3-line summary."
 )
 FENCE = re.compile(
     r"^[ ]{0,3}(?:(?P<ticks>`{3,})(?!`)[^`\n]*|(?P<tildes>~{3,})(?!~)[^\n]*)"
@@ -113,8 +153,7 @@ def reply_brevity_violations(text, payload=None):
                                       if not line.lstrip().startswith('|')))
     if total_words > MAX_WORDS:
         found.append(f'reply is {total_words} words (limit 160) — cut to BLUF + <=5 short bullets, '
-                     'or publish the full write-up to https://yeoux.net via yeoshare '
-                     'and link it with a 3-line summary')
+                     'or ' + BUILT_HTML_GUIDANCE + ' and link it with a 3-line summary')
     paragraphs = []
     for block in re.split(r'\n\s*\n', text):
         items, prose = [], []
@@ -122,7 +161,7 @@ def reply_brevity_violations(text, payload=None):
         def flush_list():
             if len(items) > 5:
                 found.append(f'list has {len(items)} items (limit 5) — keep the top 5 '
-                             'or publish full list to yeoux.net')
+                             'or ' + BUILT_HTML_GUIDANCE)
             for item in items:
                 w = word_count(item)
                 if w > 35:
@@ -208,6 +247,27 @@ def self_test():
                         + '\n' + json.dumps({'type': 'user', 'message': {'content': [
                             {'type': 'tool_result', 'content': 'Give me a deep dive'}]}}) + '\n')
         assert not explicit_long_request({'transcript_path': str(path), **long})
+    for command in ('yeoshare notes.md', 'yeoshare --report /tmp/summary.markdown',
+                    'yeoshare --wireframe flow.md', 'true && /usr/bin/yeoshare "notes.MD"',
+                    'env MODE=1 yeoshare --title "Report title" --report notes.md',
+                    'yeoshare -- --notes.md'):
+        assert yeoshare_markdown_block(command) == YEOUX_MARKDOWN_MESSAGE, command
+    for command in ('yeoshare --report page.html', 'echo yeoshare notes.md',
+                    'yeoshare --delete https://yeoux.net/reports/old.md',
+                    'yeoshare -h notes.md', 'yeoshare --help notes.md',
+                    'yeoshare --project project.md --title title.markdown --date date.md page.html',
+                    'yeoshare --title=notes.md --exploration page.html'):
+        assert yeoshare_markdown_block(command) is None, command
+    for section in ('explorations', 'reports', 'wireframes'):
+        url = f'https://yeoux.net/{section}/a.MARKDOWN?download=1#top'
+        assert yeoux_markdown_links(f'[Report]({url})') == [url]
+    assert not yeoux_markdown_links('[Report](https://yeoux.net/reports/a.html)')
+    for message in (REPLY_BREVITY_MESSAGE, *reply_brevity_violations('word ' * 161),
+                    *reply_brevity_violations('\n'.join('- item' for _ in range(6)))):
+        if message.startswith(('paragraph', 'bullet')):
+            continue
+        for required in ('built HTML', '/report-page', 'template.html', 'never raw .md'):
+            assert required in message, message
     print('reply_brevity_guard self-test ok')
     return 0
 
