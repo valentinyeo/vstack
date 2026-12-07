@@ -70,6 +70,9 @@ OPENER = re.compile(
     r"|^(?:Certainly|Absolutely)[!,.]|^Sure(?:!|,\s+(?:I'd be happy|I can|let me)\b)"
     r"|^Let me (?:start|begin|walk|explain|think)\b|^I'?ll (?:now|start|begin|go ahead)\b"
     r"|^(?:Looking at your\b|To answer your question\b|Thanks for )", re.I)
+NOTHING_WAITS = re.compile(
+    r"^(?:nothing\s+(?:waits|is\s+waiting|is\s+blocked|needs\s+your?\b)"
+    r"|no\s+(?:action|decision|call)\s+(?:waits|needed|is\s+waiting))\b", re.I)
 CLOSER = re.compile(
     r"\b(?:Hope (?:this|that) helps|Happy to (?:help|clarify|dig|assist)|Feel free to|"
     r"Don'?t hesitate to|If you (?:have any|need any) (?:questions|help)|"
@@ -143,6 +146,9 @@ def reply_brevity_violations(text, payload=None):
     first = next((line.strip().lstrip('#* ').strip() for line in text.splitlines() if line.strip()), '')
     if OPENER.search(first):
         found.append('filler opener — lead with the verdict')
+    if NOTHING_WAITS.search(first) and word_count(text) > 15:
+        found.append("empty 'Nothing waits on you' opener — lead with the actual outcome or verdict instead; "
+                     "only open with waiting items when something actually waits on the user")
     if CLOSER.search(text[-400:]):
         found.append('filler closer — end after the useful information')
     if re.search(r'\b(?:Uh oh|Oh no|Oops)\b', text, re.I):
@@ -262,6 +268,11 @@ def self_test():
         url = f'https://yeoux.net/{section}/a.MARKDOWN?download=1#top'
         assert yeoux_markdown_links(f'[Report]({url})') == [url]
     assert not yeoux_markdown_links('[Report](https://yeoux.net/reports/a.html)')
+    assert reply_brevity_violations(
+        '**Nothing waits on you from Vstack; all verification checks are live.**\n\n- Tests pass across all repos.')
+    assert reply_brevity_violations(
+        '**Nothing is blocked on you right now.**\n\n- Three UI fixes shipped to production and passed live checks.')
+    assert not reply_brevity_violations('Nothing changed and nothing waits on you.')
     for message in (REPLY_BREVITY_MESSAGE, *reply_brevity_violations('word ' * 161),
                     *reply_brevity_violations('\n'.join('- item' for _ in range(6)))):
         if message.startswith(('paragraph', 'bullet')):
