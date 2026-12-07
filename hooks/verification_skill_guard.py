@@ -19,10 +19,10 @@ READ_ONLY = ('cat', 'head', 'tail', 'less', 'more')
 # Documented verify commands: explicit paths, filenames and CLI invocations in backticks.
 DOC_SPAN = re.compile(r'`([^`\n]{1,200})`')
 DOC_PATH = re.compile(r'(?:\./|(?:scripts|hooks|skills|tools|bin)/)[\w./@+-]+')
-DOC_EXEC = re.compile(r'[\w.+-]+\.(?:py|sh|bash|mjs|cjs|js|ts|rb|exe)')
+DOC_EXEC = re.compile(r'[\w./@+-]+\.(?:py|sh|bash|mjs|cjs|js|ts|rb|exe)')
 DOC_CLI = re.compile(r'^\s*([a-z][a-z0-9]*(?:-[a-z0-9]+)+)\s+\S')
 # Tool calls worth a repo walk: verify work, hosted CI reads and pushes.
-QUICK = re.compile(r'verif(?:y|ier)|evidence|ci-log|premise|formal|check-invariants|\b(?:tlc|tla|quint|kani|alloy|z3)\b'
+QUICK = re.compile(r'verif(?:y|ier)|evidence|ci-log|premise|formal|check-invariants|tlc2\.tlc|\b(?:tlc|tla|quint|kani|alloy|z3)\b'
                    r'|hypertask|multibotd|\.audit|ship-ready-check|skill-validate|--self-test|\bgh\s+run\b|\bgh\s+api\b'
                    r'|\bgit\s+push\b|(?:scripts|hooks|skills|tools)/[\w./@+-]+', re.I)
 # A red CI or verifier line, escaped or not, means the last push is not proven yet.
@@ -358,8 +358,9 @@ def activity(payload, data, command, repo, cwd, skills=None, documented=None):
             reading = tool in READ_ONLY
             if tool in guard.INFRA_QUIET and not reading:
                 continue
-            checker = any(re.fullmatch(r'(?:check-invariants(?:\.py)?|tlc|tla|quint|kani|alloy|z3)',
-                                      Path(arg).name, re.I) for arg in args[:2])
+            checker = (any(re.fullmatch(r'(?:check-invariants(?:\.py)?|tlc|tla|quint|kani|alloy|z3)',
+                                        Path(arg).name, re.I) for arg in args[:2]) or
+                       any(re.fullmatch(r'tlc2\.tlc', arg, re.I) for arg in args))
             if checker and not reading:
                 found.update({p: True for p in formal_skills(repo)})
             if not reading:
@@ -445,7 +446,7 @@ def transcript_skills(payload, repo):
     documented = {p: documented_commands(p) for p in skills}
     skill_rels = [(p, p.parent.resolve(), p.parent.relative_to(repo)) for p in skills]
     common = common_git_dir(repo)
-    terms = [r'verify', r'formal', r'check-invariants', r'\b(?:tlc|tla|quint|kani|alloy|z3)\b']
+    terms = [r'verify', r'formal', r'check-invariants', r'tlc2\.tlc', r'\b(?:tlc|tla|quint|kani|alloy|z3)\b']
     terms.extend(re.escape(n) for names in documented.values() for n in names if len(n) >= 4)
     quick = re.compile('|'.join(sorted(set(terms))), re.I)
     tool_hint = re.compile(r'"(?:tool_calls|tool_use|function_call|tool_name|toolName|toolCall)"')
@@ -953,8 +954,9 @@ def self_test():
         # Documented fenced code block commands (e.g. Hypertask formal-verification SKILL.md) also count.
         fenced_formal = repo / '.agents/skills/app-fenced-formal/SKILL.md'
         fenced_formal.parent.mkdir(parents=True, exist_ok=True)
-        fenced_formal.write_text('```sh\nnode scripts/formal-verification/run.mjs seat-billing # one check\n```\n')
-        assert 'run.mjs' in documented_commands(fenced_formal), documented_commands(fenced_formal)
+        fenced_formal.write_text('```sh\nnode scripts/formal-verification/run.mjs seat-billing # one check\nformal/check.sh\n```\n')
+        assert {'run.mjs', 'check.sh'}.issubset(documented_commands(fenced_formal))
+        assert activity({'tool_name': 'Bash'}, {}, 'java -cp /tmp/tla2tools.jar tlc2.TLC model.tla', repo, repo).get(formal_skills(repo)[0]) is True
         fenced_formal.unlink()
         # Formal verification runs are only demanded when changed files overlap covered files.
         assert formal_relevant(repo, {'core.py'}, {formal_skills(repo)[0]: formal_skills(repo)[0].read_text()})
