@@ -73,6 +73,20 @@ OPENER = re.compile(
 NOTHING_WAITS = re.compile(
     r"^(?:nothing\s+(?:waits|is\s+waiting|is\s+blocked|needs\s+your?\b)"
     r"|no\s+(?:action|decision|call)\s+(?:waits|needed|is\s+waiting))\b", re.I)
+BURIED_CONFIRM = re.compile(
+    r"\b(?:reply|type|send|say)\s+['\"]?(?:go|yes|ok|start|confirm|approve|proceed|1\s+or\s+2|option\s+\w+)['\"]?"
+    r"(?:\s+(?:to|when|if|and)\b|[.,!]|$)"
+    r"|\b(?:confirm|approve)\s+(?:before\s+I\s+(?:start|begin|kick\s+off|launch|proceed|run|ship)"
+    r"|to\s+(?:start|begin|kick\s+off|launch|proceed|run|ship))"
+    r"|\b(?:waiting|paused|idle|holding)\s+(?:on|for)\s+(?:your?\s+(?:go|yes|confirmation|approval|reply|ok|input|decision)"
+    r"|you\s+to\s+(?:confirm|reply|approve|say\s+go))"
+    r"|\bonce\s+you\s+(?:confirm|reply|approve|say\s+['\"]?go['\"]?),?\s+I(?:'ll|\s+will)\s+(?:start|begin|kick\s+off|launch|run)",
+    re.I)
+IDLE_ANNOUNCED = re.compile(
+    r"(?:^|\b)(?:please\s+confirm|waiting\s+on\s+you|paused\b|idle\b|blocked\s+on\s+you"
+    r"|confirm\s+before|decision\s+needed|approval\s+needed|need\s+your?\s+(?:confirmation|approval|go|decision|input)"
+    r"|reply\s+['\"]?(?:go|yes|1|2)\b|before\s+I\s+(?:start|begin|kick\s+off|launch))|\?$",
+    re.I)
 CLOSER = re.compile(
     r"\b(?:Hope (?:this|that) helps|Happy to (?:help|clarify|dig|assist)|Feel free to|"
     r"Don'?t hesitate to|If you (?:have any|need any) (?:questions|help)|"
@@ -143,12 +157,19 @@ def reply_brevity_violations(text, payload=None):
     found = []
     if '—' in text:
         found.append('em dash (—) banned — use period, comma, or parentheses')
-    first = next((line.strip().lstrip('#* ').strip() for line in text.splitlines() if line.strip()), '')
+    non_empty = [line.strip() for line in text.splitlines() if line.strip()]
+    first = non_empty[0].lstrip('#* ').strip() if non_empty else ''
+    rest = '\n'.join(non_empty[1:])
     if OPENER.search(first):
         found.append('filler opener — lead with the verdict')
     if NOTHING_WAITS.search(first) and word_count(text) > 15:
         found.append("empty 'Nothing waits on you' opener — lead with the actual outcome or verdict instead; "
                      "only open with waiting items when something actually waits on the user")
+    if rest and BURIED_CONFIRM.search(rest) and not IDLE_ANNOUNCED.search(first):
+        found.append("buried confirmation trap — you paused waiting for user confirmation at the bottom "
+                     "instead of the first sentence; start reversible work without asking, or open the very "
+                     "first line with 'Waiting on you: please confirm ... before I start' so the user sees "
+                     "the agent is idle")
     if CLOSER.search(text[-400:]):
         found.append('filler closer — end after the useful information')
     if re.search(r'\b(?:Uh oh|Oh no|Oops)\b', text, re.I):
@@ -273,6 +294,15 @@ def self_test():
     assert reply_brevity_violations(
         '**Nothing is blocked on you right now.**\n\n- Three UI fixes shipped to production and passed live checks.')
     assert not reply_brevity_violations('Nothing changed and nothing waits on you.')
+    # VSTA-441: Clickshades Matt real screenshot trap — buried 'Reply "go"' at the bottom.
+    assert reply_brevity_violations(
+        '**This autopilot builds only the new Click Blades wiper dev store.**\n\n'
+        '- **Owner 1** Wire all 2,506 cars.\n'
+        '- **Start** Reply "go" to kick off Owners 1 and 2 now.')
+    assert not reply_brevity_violations(
+        '**Waiting on you: please confirm before I start the Click Blades autopilot.**\n\n'
+        '- **Owner 1** Wire all 2,506 cars.\n'
+        '- **Start** Reply "go" to kick off Owners 1 and 2 now.')
     for message in (REPLY_BREVITY_MESSAGE, *reply_brevity_violations('word ' * 161),
                     *reply_brevity_violations('\n'.join('- item' for _ in range(6)))):
         if message.startswith(('paragraph', 'bullet')):
