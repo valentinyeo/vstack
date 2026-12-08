@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """One session's own self-wake loop: a systemd user timer runs a cheap check and
 wakes the idle Multibot chat only when the check passes. Each loop owns its own
-state file and unit pair; nothing is shared between loops."""
+state file and unit pair; nothing is shared between loops. A loop whose check
+keeps crashing, or that stays silent for too long, wakes the chat so an armed
+loop can never stall unnoticed."""
 import argparse
 import json
 import os
@@ -19,6 +21,8 @@ from gh_api_guard import gh_api_block, uses_github
 
 SLUG = re.compile(r'[a-z0-9][a-z0-9-]{0,40}')
 SPAN = re.compile(r'[1-9][0-9]*(s|m|min|h)')
+DEFAULT_ERROR_THRESHOLD = 2
+DEFAULT_MAX_SILENT = 6 * 3600
 
 
 def state_dir():
@@ -81,6 +85,21 @@ def span_seconds(span):
     return int(span[:match.start(1)]) * {'s': 1, 'm': 60, 'min': 60, 'h': 3600}[match[1]]
 
 
+def silence(value):
+    """'0' turns the staleness watchdog off; any SPAN (30m, 6h) sets its window."""
+    if value == '0':
+        return 0
+    if not SPAN.fullmatch(value):
+        raise argparse.ArgumentTypeError(f'invalid silence span: {value!r}')
+    return span_seconds(value)
+
+
+def strike_count(value):
+    if not value.isdigit():
+        raise argparse.ArgumentTypeError(f'invalid count: {value!r}')
+    return int(value)
+
+
 def start(args):
     reason = gh_api_block(args.check)
     if reason:
@@ -98,9 +117,13 @@ def start(args):
     timer = (f'[Unit]\nDescription=agent-loop {args.name} timer\n\n[Timer]\nOnBootSec=1m\n'
              f'OnUnitActiveSec={args.every}\nRandomizedDelaySec=10s\nPersistent=false\n\n'
              '[Install]\nWantedBy=timers.target\n')
+    max_silent = args.max_silent if args.max_silent is not None else (
+        0 if args.once else DEFAULT_MAX_SILENT)
     config = {'name': args.name, 'session': args.session, 'every': args.every, 'check': args.check,
               'prompt': args.prompt, 'once': args.once, 'cooldown': args.cooldown,
-              'systemd': not args.no_enable, 'last_wake_at': 0}
+              'systemd': not args.no_enable, 'armed_at': time.time(),
+              'consecutive_errors': 0, 'error_threshold': args.error_threshold,
+              'last_alert_at': 0, 'last_wake_at': 0, 'max_silent': max_silent}
     write_atomic(state_dir() / f'{args.name}.json', json.dumps(config, sort_keys=True) + '\n')
     timer_path, service_path = unit_paths(args.name)
     write_atomic(service_path, service)
@@ -124,6 +147,123 @@ def remove(name, use_systemctl):
         systemctl('daemon-reload')
 
 
+def error_text(error):
+    """A failed check's message plus whatever it managed to write before dying."""
+    parts = [str(error).strip()]
+    for extra in (getattr(error, 'stderr', None), getattr(error, 'output', None)):
+        if extra:
+            parts.append((extra.decode('utf-8', 'replace') if isinstance(extra, bytes)
+                          else extra).strip())
+    return ': '.join(part for part in parts if part)[:400]
+
+
+def run_check(command, env):
+    """Return (code, stdout, stderr). A code of None means the check crashed or timed out."""
+    try:
+        check = subprocess.run(['/bin/bash', '-lc', command], env=env, capture_output=True,
+                               text=True, timeout=60, check=False)
+    except subprocess.SubprocessError as error:
+        kind = 'timeout after 60s' if getattr(error, 'timeout', None) else 'check crashed'
+        detail = error_text(error)
+        return None, '', (f'{kind}: {detail}' if detail else kind)[:400]
+    return (check.returncode, (check.stdout or '').strip()[:600],
+            (check.stderr or '').strip()[:400])
+
+
+def failure_detail(code, error):
+    if code is None:
+        return error
+    return f'exit {code}' + (f': {error}' if error else '')
+
+
+def save(config, path, args):
+    """--dry-run must leave the state file byte-identical, so a dry tick never writes."""
+    if not args.dry_run:
+        write_atomic(path, json.dumps(config, sort_keys=True) + '\n')
+
+
+def deliver(config, binary, message):
+    # multibotd refuses to message the session that sends, so never pass our own id along.
+    env = {key: value for key, value in os.environ.items() if key != 'MULTIBOT_SESSION_ID'}
+    subprocess.run([binary, 'sessions', 'send', config['session'], message],
+                   env=env, timeout=30, check=True)
+
+
+def normal_wake(config, path, binary, args, now, output):
+    """exit 0 wakes the chat, then disarms a --once loop even when the send fails."""
+    config['consecutive_errors'] = 0
+    config.pop('last_error', None)
+    if now - config.get('last_wake_at', 0) < config.get('cooldown', 0):
+        save(config, path, args)
+        return 0
+    message = config['prompt'] + (f'\n\n{output}' if output else '')
+    if args.dry_run:
+        print(f'WOULD WAKE {config["session"]}: {message}')
+        return 0
+    config['last_wake_at'] = now
+    save(config, path, args)
+    try:
+        deliver(config, binary, message)
+    finally:
+        # Even a timed-out or failed send may already have queued the wake, so disarm first.
+        if config.get('once'):
+            remove(args.name, config.get('systemd', True))
+    return 0
+
+
+def crash_alert(config, path, binary, args, now, detail):
+    """A check that crashed or timed out counts strikes; enough strikes wakes the chat."""
+    config['consecutive_errors'] = int(config.get('consecutive_errors', 0)) + 1
+    config['last_error'] = detail
+    threshold = int(config.get('error_threshold', DEFAULT_ERROR_THRESHOLD))
+    cooldown = config.get('cooldown', 0)
+    recent = max(config.get('last_wake_at', 0), config.get('last_alert_at', 0))
+    if threshold <= 0 or config['consecutive_errors'] < threshold or now - recent < cooldown:
+        save(config, path, args)
+        return 0
+    message = (f'[agent-loop error] {args.name} check failed {config["consecutive_errors"]} '
+               f'times in a row ({detail}). Fix or stop this loop before it stalls.')
+    if args.dry_run:
+        print(f'WOULD WAKE {config["session"]}: {message}')
+        return 0
+    # Keep last_wake_at for real wakes only, so an alert never disarms a --once loop.
+    config['last_alert_at'] = now
+    config['consecutive_errors'] = 0
+    save(config, path, args)
+    deliver(config, binary, message)
+    return 0
+
+
+def watch_staleness(config, path, binary, args, now):
+    """exit 1 is a normal no-match, but a loop that never matches must not stay silent."""
+    changed = bool(config.get('consecutive_errors'))
+    config['consecutive_errors'] = 0
+    last_activity = max(config.get('armed_at', 0), config.get('last_wake_at', 0),
+                        config.get('last_alert_at', 0))
+    if last_activity == 0:
+        # State written before the watchdog existed: give it a clean window from now.
+        config['armed_at'] = now
+        save(config, path, args)
+        return 0
+    max_silent = int(config.get('max_silent', 0 if config.get('once') else DEFAULT_MAX_SILENT))
+    recent = max(config.get('last_wake_at', 0), config.get('last_alert_at', 0))
+    silent = now - last_activity
+    if not (max_silent > 0 and silent >= max_silent and now - recent >= config.get('cooldown', 0)):
+        if changed:
+            save(config, path, args)
+        return 0
+    message = (f'[agent-loop stale] {args.name} has been silent for {silent / 3600:.1f}h '
+               '(check keeps returning exit 1). Inspect your loop state or check script to make '
+               'sure you are not stalled.')
+    if args.dry_run:
+        print(f'WOULD WAKE {config["session"]}: {message}')
+        return 0
+    config['last_alert_at'] = now
+    save(config, path, args)
+    deliver(config, binary, message)
+    return 0
+
+
 def tick(args):
     path = state_dir() / f'{args.name}.json'
     try:
@@ -137,27 +277,13 @@ def tick(args):
             return 0
         check_env = dict(os.environ)
         check_env.setdefault('HT_SESSION_NAME', f'loop-{args.name}'[:32])
-        check = subprocess.run(['/bin/bash', '-lc', config['check']], env=check_env,
-                               capture_output=True, text=True, timeout=60, check=False)
+        code, output, error = run_check(config['check'], check_env)
         now = time.time()
-        if check.returncode or now - config.get('last_wake_at', 0) < config.get('cooldown', 0):
-            return 0
-        output = check.stdout.strip()[:600]
-        message = config['prompt'] + (f'\n\n{output}' if output else '')
-        if args.dry_run:
-            print(f'WOULD WAKE {config["session"]}: {message}')
-            return 0
-        config['last_wake_at'] = now
-        write_atomic(path, json.dumps(config, sort_keys=True) + '\n')
-        # multibotd refuses to message the session that sends, so never pass our own id along.
-        env = {key: value for key, value in os.environ.items() if key != 'MULTIBOT_SESSION_ID'}
-        try:
-            subprocess.run([binary, 'sessions', 'send', config['session'], message],
-                           env=env, timeout=30, check=True)
-        finally:
-            # Even a timed-out or failed send may already have queued the wake, so disarm first.
-            if config.get('once'):
-                remove(args.name, config.get('systemd', True))
+        if code == 0:
+            return normal_wake(config, path, binary, args, now, output)
+        if code is None or code >= 2:
+            return crash_alert(config, path, binary, args, now, failure_detail(code, error))
+        return watch_staleness(config, path, binary, args, now)
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         print(f'agent-loop {args.name}: skipped: {error}')
     return 0
@@ -204,6 +330,12 @@ def main(argv=None):
     arm.add_argument('--prompt', required=True, help='wake message')
     arm.add_argument('--once', action='store_true', help='remove the loop after the first wake')
     arm.add_argument('--cooldown', type=int, default=0, help='minimum seconds between wakes')
+    arm.add_argument('--error-threshold', type=strike_count, default=DEFAULT_ERROR_THRESHOLD,
+                     help='consecutive check crashes or timeouts before waking the session; '
+                          '0 disables')
+    arm.add_argument('--max-silent', type=silence, default=None,
+                     help='wake a silent recurring loop after this span (30m, 6h); 0 disables. '
+                          'Defaults to 6h, or 0 with --once')
     arm.add_argument('--no-enable', action='store_true', help='write files without systemctl')
     beat = commands.add_parser('tick', help='one heartbeat (run by the timer)')
     beat.add_argument('--name', required=True, type=slug)

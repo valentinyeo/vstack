@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import unittest.mock
 
@@ -69,6 +70,21 @@ class AgentLoop(unittest.TestCase):
                                '--check', check, '--prompt', 'Wake: PR changed.', '--no-enable', *extra)
         self.assertEqual(result.returncode, 0, result.stderr)
         return result
+
+    def state_of(self, name='pr-watch'):
+        return json.loads((self.state / f'{name}.json').read_text())
+
+    def patch_state(self, name='pr-watch', **changes):
+        """Rewrite the armed loop's state, with None removing a key."""
+        path = self.state / f'{name}.json'
+        config = json.loads(path.read_text())
+        for key, value in changes.items():
+            if value is None:
+                config.pop(key, None)
+            else:
+                config[key] = value
+        path.write_text(json.dumps(config, sort_keys=True) + '\n')
+        return config
 
     def sent(self):
         path = self.home / 'sent.log'
@@ -274,6 +290,182 @@ class AgentLoop(unittest.TestCase):
         self.assertEqual((self.home / 'systemctl.log').read_text().splitlines(), [
             '--user daemon-reload', '--user enable --now agent-loop-live.timer',
             '--user disable --now agent-loop-live.timer', '--user daemon-reload'])
+
+    def test_start_records_the_watchdog_defaults(self):
+        self.start()
+        config = self.state_of()
+        self.assertEqual((config['error_threshold'], config['max_silent']),
+                         (2, 21600))
+        self.assertEqual(config['consecutive_errors'], 0)
+        self.assertGreater(config['armed_at'], 0)
+        self.assertEqual(config['last_alert_at'], 0)
+        self.start('once-loop', 'echo done', '--once')
+        self.assertEqual(self.state_of('once-loop')['max_silent'], 0)
+
+    def test_start_takes_watchdog_flags(self):
+        self.start('pr-watch', 'echo PR 12 merged', '--error-threshold', '0', '--max-silent', '30m')
+        config = self.state_of()
+        self.assertEqual((config['error_threshold'], config['max_silent']), (0, 1800))
+        self.start('off', 'echo done', '--max-silent', '0')
+        self.assertEqual(self.state_of('off')['max_silent'], 0)
+
+    def test_start_rejects_bad_watchdog_flags(self):
+        base = ['start', '--check', 'true', '--prompt', 'p', '--name', 'ok', '--session', 'mb-1',
+                '--every', '5m']
+        for flag, value in (('--max-silent', '-5m'), ('--max-silent', 'soon'),
+                            ('--max-silent', '0m'), ('--error-threshold', '-1'),
+                            ('--error-threshold', 'two')):
+            with self.subTest(flag=flag, value=value):
+                result = self.run_loop(*base, flag, value)
+                self.assertEqual(result.returncode, 2)
+        self.assertFalse(self.state.exists())
+
+    def test_a_single_check_crash_records_a_strike_without_waking(self):
+        self.start(check='echo boom >&2; exit 2')
+        self.assertEqual(self.run_loop('tick', '--name', 'pr-watch').returncode, 0)
+        self.assertEqual(self.sent(), [])
+        config = self.state_of()
+        self.assertEqual(config['consecutive_errors'], 1)
+        self.assertIn('exit 2', config['last_error'])
+        self.assertIn('boom', config['last_error'])
+        self.assertEqual(config['last_alert_at'], 0)
+
+    def test_two_check_crashes_in_a_row_wake_with_the_error(self):
+        self.start(check='echo boom >&2; exit 2')
+        self.run_loop('tick', '--name', 'pr-watch')
+        self.run_loop('tick', '--name', 'pr-watch')
+        self.assertEqual(len(self.sent()), 1)
+        message = self.sent()[0]
+        self.assertIn('[agent-loop error]', message)
+        self.assertIn('check failed 2 times in a row', message)
+        self.assertIn('exit 2', message)
+        self.assertIn('boom', message)
+        config = self.state_of()
+        self.assertEqual(config['consecutive_errors'], 0)
+        self.assertGreater(config['last_alert_at'], 0)
+        self.assertEqual(config['last_wake_at'], 0, 'an alert must not count as a wake')
+
+    def test_three_slow_crashes_do_not_spam_inside_the_cooldown(self):
+        self.start('pr-watch', 'exit 2', '--cooldown', '3600')
+        for _ in range(5):
+            self.run_loop('tick', '--name', 'pr-watch')
+        self.assertEqual(len(self.sent()), 1)
+
+    def test_an_exit_one_between_crashes_resets_the_strike_count(self):
+        self.start(check='exit 2')
+        self.run_loop('tick', '--name', 'pr-watch')
+        self.assertEqual(self.state_of()['consecutive_errors'], 1)
+        self.patch_state(check='echo nothing yet; exit 1')
+        self.run_loop('tick', '--name', 'pr-watch')
+        self.assertEqual(self.state_of()['consecutive_errors'], 0)
+        self.patch_state(check='exit 2')
+        self.run_loop('tick', '--name', 'pr-watch')
+        self.assertEqual(self.sent(), [])
+        self.assertEqual(self.state_of()['consecutive_errors'], 1)
+
+    def test_error_threshold_zero_never_alerts(self):
+        self.start('pr-watch', 'exit 2', '--error-threshold', '0')
+        for _ in range(4):
+            self.run_loop('tick', '--name', 'pr-watch')
+        self.assertEqual(self.sent(), [])
+        self.assertEqual(self.state_of()['consecutive_errors'], 4)
+
+    def test_check_timeouts_count_as_crashes_and_wake_with_the_detail(self):
+        self.start(check='true')
+        module = load_loop_module()
+        real_run = subprocess.run
+        args = argparse.Namespace(name='pr-watch', dry_run=False)
+
+        def fake_run(command, *others, **kwargs):
+            if command[0] == '/bin/bash':
+                raise subprocess.TimeoutExpired(command, 60, stderr='still running')
+            return real_run(command, *others, **kwargs)
+
+        with unittest.mock.patch.dict(os.environ, self.env, clear=True), \
+                unittest.mock.patch.object(module.subprocess, 'run', side_effect=fake_run):
+            self.assertEqual(module.tick(args), 0)
+            self.assertEqual(self.sent(), [])
+            self.assertEqual(self.state_of()['consecutive_errors'], 1)
+            self.assertIn('timeout after 60s', self.state_of()['last_error'])
+            self.assertEqual(module.tick(args), 0)
+        self.assertEqual(len(self.sent()), 1)
+        self.assertIn('[agent-loop error]', self.sent()[0])
+        self.assertIn('timeout after 60s', self.sent()[0])
+        self.assertIn('still running', self.sent()[0])
+        self.assertEqual(self.state_of()['consecutive_errors'], 0)
+
+    def test_a_stalled_recurring_loop_wakes_once_per_window(self):
+        self.start('pr-watch', 'echo nothing yet; exit 1', '--max-silent', '1m')
+        self.patch_state(armed_at=time.time() - 7200)
+        self.run_loop('tick', '--name', 'pr-watch')
+        self.assertEqual(len(self.sent()), 1)
+        self.assertIn('[agent-loop stale]', self.sent()[0])
+        self.assertIn('has been silent for 2.0h', self.sent()[0])
+        self.assertGreater(self.state_of()['last_alert_at'], 0)
+        self.run_loop('tick', '--name', 'pr-watch')
+        self.assertEqual(len(self.sent()), 1, 'a fresh alert restarts the silent window')
+        self.patch_state(last_alert_at=time.time() - 7200)
+        self.run_loop('tick', '--name', 'pr-watch')
+        self.assertEqual(len(self.sent()), 2)
+
+    def test_staleness_respects_the_cooldown(self):
+        self.start('pr-watch', 'exit 1', '--max-silent', '1m', '--cooldown', '86400')
+        self.patch_state(armed_at=time.time() - 7200, last_wake_at=time.time() - 7200)
+        self.run_loop('tick', '--name', 'pr-watch')
+        self.assertEqual(self.sent(), [])
+        self.assertEqual(self.state_of()['last_alert_at'], 0)
+
+    def test_legacy_state_with_an_old_wake_wakes_immediately(self):
+        self.start('pr-watch', 'echo nothing yet; exit 1')
+        self.patch_state(last_wake_at=time.time() - 4 * 86400, armed_at=None,
+                         last_alert_at=None, consecutive_errors=None,
+                         error_threshold=None, max_silent=None)
+        self.run_loop('tick', '--name', 'pr-watch')
+        self.assertEqual(len(self.sent()), 1)
+        self.assertIn('[agent-loop stale]', self.sent()[0])
+        self.assertIn('has been silent for 96.0h', self.sent()[0])
+
+    def test_legacy_state_without_timestamps_gets_a_fresh_window(self):
+        self.start('pr-watch', 'echo nothing yet; exit 1')
+        self.patch_state(last_wake_at=0, armed_at=None, last_alert_at=None, max_silent=None)
+        self.run_loop('tick', '--name', 'pr-watch')
+        self.assertEqual(self.sent(), [])
+        self.assertAlmostEqual(self.state_of()['armed_at'], time.time(), delta=60)
+
+    def test_once_loop_survives_a_crash_alert_then_disarms_on_success(self):
+        self.start('pr-watch', 'exit 2', '--once')
+        self.run_loop('tick', '--name', 'pr-watch')
+        self.run_loop('tick', '--name', 'pr-watch')
+        self.assertEqual(len(self.sent()), 1)
+        self.assertIn('[agent-loop error]', self.sent()[0])
+        self.assertTrue(all(path.exists() for path in self.files('pr-watch')))
+        self.patch_state(check='echo done')
+        self.run_loop('tick', '--name', 'pr-watch')
+        self.assertEqual(len(self.sent()), 2)
+        self.assertIn('Wake: PR changed.\n\ndone', self.sent()[1])
+        self.assertFalse(any(path.exists() for path in self.files('pr-watch')))
+
+    def test_once_loop_never_runs_the_staleness_watchdog(self):
+        self.start('pr-watch', 'exit 1', '--once')
+        self.patch_state(armed_at=time.time() - 4 * 86400)
+        self.run_loop('tick', '--name', 'pr-watch')
+        self.assertEqual(self.sent(), [])
+
+    def test_dry_run_never_writes_state_and_never_wakes(self):
+        self.start('pr-watch', 'exit 2')
+        self.patch_state(consecutive_errors=1)
+        before = (self.state / 'pr-watch.json').read_text()
+        result = self.run_loop('tick', '--name', 'pr-watch', '--dry-run')
+        self.assertIn('WOULD WAKE', result.stdout)
+        self.assertIn('[agent-loop error]', result.stdout)
+        self.assertEqual(self.sent(), [])
+        self.assertEqual((self.state / 'pr-watch.json').read_text(), before)
+        self.patch_state(armed_at=time.time() - 4 * 86400, check='echo nothing yet; exit 1')
+        before = (self.state / 'pr-watch.json').read_text()
+        result = self.run_loop('tick', '--name', 'pr-watch', '--dry-run')
+        self.assertIn('[agent-loop stale]', result.stdout)
+        self.assertEqual(self.sent(), [])
+        self.assertEqual((self.state / 'pr-watch.json').read_text(), before)
 
 
 if __name__ == '__main__':
