@@ -24,6 +24,8 @@ WRAPPERS = {
     'systemd-run': {'-p', '--property', '-u', '--unit', '--setenv'},
 }
 HOST = re.compile(r'\bapi\.github\.com\b', re.I)
+# agent-loop check kinds that read GitHub, so `start` enforces --every 5m on them.
+LOOP_CHECKS = ('pr', 'deploy')
 # `gh api` flags whose next word is a value, so a header or jq filter is never read as a field flag.
 API_VALUES = {
     '-H', '--header', '-q', '--jq', '--hostname', '--cache', '--input', '--preview',
@@ -261,11 +263,21 @@ def _api_unbounded_pagination(rest):
     return None
 
 
+def _loop_check_github(args) -> bool:
+    """`agent-loop check pr|deploy` reads GitHub through its own cached REST calls."""
+    if not args or Path(args[0]).name != 'agent-loop':
+        return False
+    words = [arg for arg in args[1:] if not arg.startswith('-')]
+    return len(words) > 1 and words[0] == 'check' and words[1] in LOOP_CHECKS
+
+
 def uses_github(command) -> bool:
     for original, _ in _invocations(command):
         args = _unwrap(original)
         if not args:
             continue
+        if _loop_check_github(args):
+            return True
         if Path(args[0]).name in ('gh', 'gh.real'):
             if _gh_args(args)[:1] not in (['budget'], ['auth']):
                 return True
@@ -284,7 +296,8 @@ def gh_api_block(command, depth=0) -> str | None:
             continue
         name, rest = Path(args[0]).name, _gh_args(args)
         host = name not in (*SHELLS, 'watch') and any(HOST.search(arg) for arg in args)
-        if loop and ((name in ('gh', 'gh.real') and rest[:1] != ['budget']) or host):
+        if loop and ((name in ('gh', 'gh.real') and rest[:1] != ['budget']) or host
+                     or _loop_check_github(args)):
             return RULE + f'no shell polling loops hitting GitHub. Use {WAIT} or ~/.local/bin/agent-loop start --every 5m ...'
         if name == 'gh.real' or args[0].endswith('gh-release/gh') or (name == 'gh' and '--no-cache' in args):
             return RULE + 'shared cache bypass is forbidden. ' + REST
@@ -338,6 +351,8 @@ def self_test():
         'gh api --paginate repos/valentinyeo/vstack/pulls',
         'gh api repos/valentinyeo/vstack/issues --paginate',
         'gh api --slurp repos/valentinyeo/vstack/pulls',
+        # VSTA-443: agent-loop's own GitHub checks are still GitHub polling.
+        'while true; do agent-loop check pr --repo o/r --pr 12; sleep 30; done',
     )
     safe = (
         'gh api repos/valentinyeo/vstack/pulls?state=open', 'gh api repos/valentinyeo/vstack/pulls/469',
@@ -378,10 +393,19 @@ def self_test():
         assert gh_api_block(f'{tool} https://api.github.com/repos/o/r/pulls')
     for command in safe:
         assert gh_api_block(command) is None, command
-    for command in ('gh api repos/o/r/pulls/12', "bash -lc 'gh run list'", 'echo $(gh api repos/o/r/pulls)'):
+    for command in ('agent-loop check pr --repo o/r --pr 12',
+                    'agent-loop check deploy --repo o/r --sha abc1234',
+                    'agent-loop check board --board 13556'):
+        assert gh_api_block(command) is None, command
+    for command in ('gh api repos/o/r/pulls/12', "bash -lc 'gh run list'", 'echo $(gh api repos/o/r/pulls)',
+                    'agent-loop check pr --repo o/r --pr 12',
+                    '~/.local/bin/agent-loop check deploy --repo o/r --sha abc1234',
+                    "bash -lc 'agent-loop check pr --repo o/r --pr 12'"):
         assert uses_github(command), command
     for command in ('gh budget', 'gh auth status', 'gh --help', 'gh --version', 'echo gh api',
                     'grep api.github.com notes', "bash -lc 'echo api.github.com'",
+                    'agent-loop check board --board 13556',
+                    'agent-loop start --every 5m --check "agent-loop check board --board 1"',
                     "cat <<'EOF'\ngh api repos/o/r/pulls\nEOF"):
         assert not uses_github(command), command
     print('gh_api_guard self-test ok')

@@ -18,7 +18,7 @@
 | Active verification, bugfix regression tests and two-failure retry breaker | `hooks/verification_skill_guard.py`, `playbooks/vps-bug-fix.md` |
 | Route verifier waits after tests stay green for 30 minutes | `tools/gh-wrapper/wait-checks`, `tests/test_wait_checks.py` |
 | Cached REST reads only | `hooks/gh_api_guard.py` |
-| Keep goal loops running | `hooks/mission_loop_guard.py` |
+| Keep goal loops running | `hooks/mission_loop_guard.py`, `scripts/loop_checks.py`, `tests/test_loop_checks.py` |
 | Never reopen settled decisions | `hooks/settled_decisions_guard.py` |
 | Use the approved stack | `hooks/stack_guard.py` |
 | Keep detached workers visible | `hooks/worker_visibility_guard.py` |

@@ -12,12 +12,16 @@ Install from `~/.local/share/vstack`, never a worktree into real HOME:
 Each owner checks its own board; no central daemon. GitHub reads use cached REST:
 
 ```sh
-board-check --board <id> --label '<owner>' --token-file <token-file>
+agent-loop check board --board <id> --label '<owner>' --token-file <token-file>
+agent-loop check pr --repo <owner>/<repo> --pr 412 --mode ready
+agent-loop check deploy --repo <owner>/<repo> --sha <sha>
 agent-loop start --name my-board --session <session-id> --every 5m \
-  --check "board-check --board <id> --label '<owner>' --token-file <token-file>" \
+  --check "agent-loop check board --board <id> --label '<owner>'" \
   --prompt 'Check my board and continue.'
-gh api --cache 1m repos/<owner>/<repo>/pulls/412 --jq .state
 ```
+
+Each check prints one short line and exits `0` (wake), `1` (still waiting) or `2`
+(the check broke, so the loop's two-strike alert reports it).
 
 ## CI checks
 

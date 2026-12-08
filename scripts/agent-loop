@@ -15,6 +15,7 @@ import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import loop_checks
 from host_units import quoted
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'hooks'))
 from gh_api_guard import gh_api_block, uses_github
@@ -344,8 +345,10 @@ def main(argv=None):
     halt.add_argument('--name', required=True, type=slug)
     halt.add_argument('--no-systemctl', action='store_true')
     commands.add_parser('list', help='show every armed loop')
+    loop_checks.add_commands(commands)
     args = parser.parse_args(argv)
-    return {'start': start, 'tick': tick, 'stop': stop, 'list': show}[args.command](args)
+    handlers = {'start': start, 'tick': tick, 'stop': stop, 'list': show, 'check': loop_checks.run}
+    return handlers[args.command](args)
 
 
 if __name__ == '__main__':
