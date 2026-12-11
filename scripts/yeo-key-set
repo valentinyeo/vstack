@@ -6,11 +6,14 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
 
 VAULT = 'Yeo UX Agents'
+# A save flushes the yeo-key cache, so the next read sees the value just written.
+REFRESH_TIMEOUT = 10
 
 
 class Parser(argparse.ArgumentParser):
@@ -18,6 +21,32 @@ class Parser(argparse.ArgumentParser):
         # argparse's default error includes rejected arguments, which may be secrets.
         self.exit(2, 'yeo-key-set: invalid arguments; pass the value on stdin or --from-env VAR, '
                   'never as a positional argument. See --help.\n')
+
+
+def refresh_command(title):
+    """The command that flushes the cache for this item, empty when no flush tool exists."""
+    for candidate in (os.environ.get('YEO_KEY_REFRESH_BIN', '').strip(),
+                      str(Path(__file__).resolve().parent / 'yeo-key-refresh'),
+                      shutil.which('yeo-key-refresh') or ''):
+        if candidate and os.access(candidate, os.X_OK):
+            return [candidate, title]
+    for candidate in (shutil.which('op-cache') or '',
+                      str(Path('~/projects/ceo/bin/op-cache').expanduser())):
+        if candidate and os.access(candidate, os.X_OK):
+            return [candidate, 'flush', VAULT, title]
+    return []
+
+
+def refresh_cache(title):
+    """Best effort: a missing or slow flush never fails a save that already landed."""
+    command = refresh_command(title)
+    if not command:
+        return
+    try:
+        subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=REFRESH_TIMEOUT)
+    except (OSError, subprocess.SubprocessError):
+        pass
 
 
 def main():
@@ -79,6 +108,7 @@ def main():
         print('yeo-key-set: could not save; check service-account setup and vault access '
               '(diagnostics redacted).', file=sys.stderr)
         return 1
+    refresh_cache(args.title)
     print(f'yeo-key-set: saved {args.title}/{args.field} in vault {VAULT} (value redacted)')
     return 0
 
@@ -106,10 +136,20 @@ sys.exit(int(os.environ.get('STUB_FAIL', '0')))
         token_file = root / 'token.env'
         token_file.write_text("export OP_SERVICE_ACCOUNT_TOKEN='stub-service-token'\n")
         state = root / 'state.json'
+        refresh_state = root / 'refresh.json'
+        refresh_stub = root / 'yeo-key-refresh'
+        refresh_stub.write_text(f'''#!{sys.executable}
+import json, os, pathlib, sys
+path = pathlib.Path(os.environ['REFRESH_STATE'])
+old = json.loads(path.read_text()) if path.exists() else []
+path.write_text(json.dumps(old + [sys.argv[1:]]))
+''')
+        refresh_stub.chmod(0o700)
         secret = 'stub-sensitive-1234; $()\n'  # gitleaks:allow trufflehog:ignore (stub value)
         env = dict(os.environ, HOME=raw, YEO_KEY_OP_BIN=str(stub),
                    YEO_KEY_TOKEN_FILE=str(token_file), STUB_STATE=str(state),
-                   STUB_FAIL='0', STUB_VALUE=secret)
+                   STUB_FAIL='0', STUB_VALUE=secret,
+                   YEO_KEY_REFRESH_BIN=str(refresh_stub), REFRESH_STATE=str(refresh_state))
 
         def run(args, value='', code=0):
             result = subprocess.run([sys.executable, __file__] + args, input=value,
@@ -119,10 +159,18 @@ sys.exit(int(os.environ.get('STUB_FAIL', '0')))
             assert 'stub-service-token' not in result.stdout + result.stderr, 'token leaked'
             return result
 
+        def refreshes():
+            """The item titles the save flushed, cleared after reading."""
+            found = json.loads(refresh_state.read_text()) if refresh_state.exists() else []
+            refresh_state.unlink(missing_ok=True)
+            return found
+
         try:
             expected = 'yeo-key-set: saved Stub/credential in vault Yeo UX Agents (value redacted)\n'
             assert run(['Stub'], secret).stdout == expected
             assert run(['Stub', 'credential', '--from-env', 'STUB_VALUE']).stdout == expected
+            # VSTA-450: a save flushes the item's cache, so the next yeo-key read sees it.
+            assert refreshes() == [['Stub'], ['Stub']], 'save did not refresh the item cache'
             history = json.loads(state.read_text())
             assert [entry[1] for entry in history] == ['create', 'edit']
             assert all(entry[-1] == f'credential[concealed]={secret}' for entry in history)
@@ -135,8 +183,10 @@ sys.exit(int(os.environ.get('STUB_FAIL', '0')))
                 run(['Stub'], value, 2)
             assert len(json.loads(state.read_text())) == 2
             run(['Stub', 'password', '--allow-short'], 'short')
+            assert refreshes() == [['Stub']], 'a saved short field still refreshes'
             env['STUB_FAIL'] = '1'
             run(['Stub'], secret, 1)
+            assert refreshes() == [], 'a failed save must not claim a cache refresh'
         except (AssertionError, OSError, ValueError):
             print('yeo-key-set self-test FAILED (details redacted)', file=sys.stderr)
             return 1

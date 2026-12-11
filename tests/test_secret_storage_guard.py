@@ -10,14 +10,16 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'hooks'))
-from secret_storage_guard import (SECRET_STORAGE_MESSAGE, has_literal_secret,  # noqa: E402
-                                  is_secret_target, item_scopes, repo_scopes,
-                                  secret_storage_block, yeo_key_item)
+from secret_storage_guard import (SECRET_STORAGE_MESSAGE, STALE_KEY_CACHE_MESSAGE,  # noqa: E402
+                                  has_literal_secret, is_secret_target, item_scopes,
+                                  repo_scopes, secret_storage_block, stale_key_cache_block,
+                                  yeo_key_item)
 
 # Fake values under test. They are not real keys, so the key scanners ignore them.
 CFAT = 'cfat_1234567890abcdef'  # gitleaks:allow trufflehog:ignore
@@ -30,6 +32,10 @@ JWT = 'eyJhbGciOiJIUzI1NiJ9'  # gitleaks:allow trufflehog:ignore
 PACER = ROOT / 'hooks/pacer-guard.py'
 SKILL = ROOT / 'skills/valentin-mode/SKILL.md'
 RULES = ROOT / 'CLAUDE.md'
+REFRESH = ROOT / 'scripts/yeo-key-refresh'
+KEY_SET = ROOT / 'scripts/yeo-key-set'
+STOP_HOOK = ROOT / 'hooks/no-bare-ids.py'
+VAULT = 'Yeo UX Agents'
 BLOCKED_WRITES = (
     ('/tmp/app/.env', f'CLOUDFLARE_API_TOKEN={CFAT}'),
     ('/tmp/app/.dev.vars', f'CLOUDFLARE_API_TOKEN={CFAT}'),
@@ -262,6 +268,230 @@ class SecretStorageGuard(unittest.TestCase):
                 self.assertIn(phrase, skill)
         self.assertIn('hooks/secret_storage_guard.py', RULES.read_text())
         self.assertIn('scripts/yeo-key-set', RULES.read_text())
+
+    def test_the_refresh_rule_is_documented_and_wired(self):
+        self.assertIn('yeo-key-refresh', SKILL.read_text())
+        self.assertIn('scripts/yeo-key-refresh', RULES.read_text())
+        self.assertIn('yeo-key-refresh', (ROOT / 'install').read_text())
+        self.assertIn('yeo-key-refresh', (ROOT / 'tests/install.sh').read_text())
+        self.assertLessEqual(len(RULES.read_bytes()), 4096)
+
+
+class YeoKeyRefresh(unittest.TestCase):
+    """A stale op-cache entry is why a saved key reads as missing (VSTA-450)."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        for folder in ('bin', 'home', 'empty'):
+            (self.root / folder).mkdir()
+        self.log = self.root / 'log.jsonl'
+        self.cache = self.stub(self.root / 'bin/op-cache', 'op-cache')
+        self.peer = self.stub(self.root / 'bin/peer-cache', 'peer',
+                              "sys.exit(int(os.environ.get('PEER_EXIT', '0')))")
+        self.yeo = self.stub(self.root / 'bin/yeo-key', 'yeo-key', "print('Stub Item')")
+        self.link = self.root / 'bin/yeo-key-link'
+        self.link.symlink_to(self.yeo)
+
+    def stub(self, path, label, tail=''):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f'''#!{sys.executable}
+import json, os, pathlib, sys
+with pathlib.Path(os.environ['STUB_LOG']).open('a') as stream:
+    stream.write(json.dumps(['{label}', *sys.argv[1:]]) + "\\n")
+{tail}
+sys.exit(int(os.environ.get('STUB_EXIT', '0')))
+''')
+        path.chmod(0o755)
+        return path
+
+    def run_refresh(self, *args, env=None, code=0):
+        base = {key: value for key, value in os.environ.items()
+                if key not in ('OP_CACHE_BIN', 'OP_CACHE_PEER_FILE', 'YEO_KEY_BIN')}
+        base.update(HOME=str(self.root / 'home'), PATH=str(self.root / 'empty'),
+                    STUB_LOG=str(self.log))
+        result = subprocess.run([sys.executable, str(REFRESH), *args], capture_output=True,
+                                text=True, timeout=60, env={**base, **(env or {})})
+        self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+        return result
+
+    def calls(self):
+        text = self.log.read_text() if self.log.exists() else ''
+        entries = [json.loads(line) for line in text.splitlines() if line.strip()]
+        self.log.write_text('')
+        return entries
+
+    def test_self_test(self):
+        self.assertEqual(self.run_refresh('--self-test').stdout, 'yeo-key-refresh self-test ok\n')
+
+    def test_flushes_the_vault_and_a_named_item(self):
+        result = self.run_refresh(env={'OP_CACHE_BIN': str(self.cache)})
+        self.assertEqual(result.stdout, f'yeo-key-refresh: flushed cache for {VAULT}\n')
+        self.assertEqual(result.stderr, '')
+        self.assertEqual(self.calls(), [['op-cache', 'flush', VAULT]])
+        item = 'OpenRouter API Key - Pecunia Jev only'
+        result = self.run_refresh(item, env={'OP_CACHE_BIN': str(self.cache)})
+        self.assertEqual(result.stdout, f'yeo-key-refresh: flushed cache for {VAULT} ({item})\n')
+        self.assertEqual(self.calls(), [['op-cache', 'flush', VAULT, item]])
+
+    def test_finds_the_cache_beside_a_symlinked_yeo_key(self):
+        result = self.run_refresh(env={'YEO_KEY_BIN': str(self.link)})
+        self.assertEqual(result.stdout, f'yeo-key-refresh: flushed cache for {VAULT}\n', result.stderr)
+        self.assertEqual(self.calls(), [['op-cache', 'flush', VAULT]])
+
+    def test_list_flushes_before_listing(self):
+        result = self.run_refresh('--list', env={'OP_CACHE_BIN': str(self.cache),
+                                                 'YEO_KEY_BIN': str(self.yeo)})
+        self.assertIn('Stub Item', result.stdout)
+        self.assertEqual(self.calls(), [['op-cache', 'flush', VAULT], ['yeo-key', '--list']])
+
+    def test_peer_cache_flush_warns_but_never_fails(self):
+        peer_file = self.root / 'peer'
+        peer_file.write_text(f'"{sys.executable}" "{self.peer}"\n')
+        env = {'OP_CACHE_BIN': str(self.cache), 'OP_CACHE_PEER_FILE': str(peer_file)}
+        result = self.run_refresh('Stub', env=dict(env))
+        self.assertEqual(result.stderr, '')
+        self.assertEqual(self.calls(), [['op-cache', 'flush', VAULT, 'Stub'],
+                                        ['peer', 'flush', VAULT, 'Stub']])
+        result = self.run_refresh(env={**env, 'PEER_EXIT': '1'})
+        self.assertIn('peer flush failed', result.stderr)
+        self.assertEqual(self.calls(), [['op-cache', 'flush', VAULT], ['peer', 'flush', VAULT]])
+
+    def test_a_missing_cache_warns_without_failing(self):
+        result = self.run_refresh()
+        self.assertEqual(result.stdout, '')
+        self.assertIn('op-cache not found', result.stderr)
+
+    def test_rejects_unknown_arguments_without_touching_the_cache(self):
+        for args in (['--bogus'], ['One', 'Two'], ['--list', 'One']):
+            with self.subTest(args=args):
+                self.run_refresh(*args, env={'OP_CACHE_BIN': str(self.cache)}, code=2)
+        self.assertEqual(self.calls(), [])
+
+
+class YeoKeySetRefreshes(unittest.TestCase):
+    """Saving a key flushes its cache entry, so the next read is not a stale miss."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        root = Path(self.temp.name)
+        self.refresh_log = root / 'refresh.json'
+        self.op = root / 'op'
+        self.op.write_text(f'''#!{sys.executable}
+import os, sys
+sys.exit(int(os.environ.get('STUB_FAIL', '0')))
+''')
+        self.op.chmod(0o755)
+        self.refresh = root / 'yeo-key-refresh'
+        self.refresh.write_text(f'''#!{sys.executable}
+import json, os, pathlib, sys
+path = pathlib.Path(os.environ['REFRESH_STATE'])
+old = json.loads(path.read_text()) if path.exists() else []
+path.write_text(json.dumps(old + [sys.argv[1:]]))
+''')
+        self.refresh.chmod(0o755)
+        token = root / 'token.env'
+        token.write_text("OP_SERVICE_ACCOUNT_TOKEN='stub-service-token'\n")
+        self.env = dict(PATH=os.defpath, HOME=str(root), YEO_KEY_OP_BIN=str(self.op),
+                        YEO_KEY_TOKEN_FILE=str(token), YEO_KEY_REFRESH_BIN=str(self.refresh),
+                        REFRESH_STATE=str(self.refresh_log))
+
+    def run_key_set(self, *args, value='', code=0):
+        result = subprocess.run([sys.executable, str(KEY_SET), *args], input=value,
+                                capture_output=True, text=True, env=self.env, timeout=20)
+        self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+        return result
+
+    def refreshes(self):
+        found = (json.loads(self.refresh_log.read_text())
+                 if self.refresh_log.exists() else [])
+        self.refresh_log.unlink(missing_ok=True)
+        return found
+
+    def test_a_save_flushes_the_item_and_keeps_the_saved_line_clean(self):
+        result = self.run_key_set('Stub', value='stub-value-1234')
+        self.assertEqual(result.stdout, 'yeo-key-set: saved Stub/credential in vault '
+                                       f'{VAULT} (value redacted)\n')
+        self.assertEqual(result.stderr, '')
+        self.assertEqual(self.refreshes(), [['Stub']])
+
+    def test_a_failed_save_never_claims_a_refresh(self):
+        self.env['STUB_FAIL'] = '1'
+        self.run_key_set('Stub', value='stub-value-1234', code=1)
+        self.assertEqual(self.refreshes(), [])
+
+    def test_self_test(self):
+        self.assertEqual(self.run_key_set('--self-test', code=0).stdout,
+                         'yeo-key-set self-test ok\n')
+
+
+class StopHookCacheGuard(unittest.TestCase):
+    """The Stop hook blocks a "missing from 1Password" reply with no flush in that turn."""
+
+    MISS = ('I checked 1Password and OpenRouter API Key - Pecunia Jev only is not in 1Password.')
+    PROMPT = {'type': 'user', 'message': {'role': 'user', 'content': 'Add my key?'}}
+    REFRESH = {'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'name': 'Bash',
+        'input': {'command': 'yeo-key-refresh "OpenRouter API Key - Pecunia Jev only"'}}]}}
+    FLUSH = {'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'name': 'Bash',
+        'input': {'command': 'op-cache flush "Yeo UX Agents"'}}]}}
+    RESULT = {'type': 'user', 'message': {'role': 'user', 'content': [
+        {'type': 'tool_result', 'tool_use_id': 'toolu_1', 'content': 'flushed'}]}}
+    SAY = {'type': 'assistant', 'message': {'content': [{'type': 'text', 'text': MISS}]}}
+    PLANNER = {'type': 'PLANNER_RESPONSE', 'source': 'MODEL', 'content': MISS}
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+
+    def stop(self, entries, harness='claude', extra=None):
+        path = Path(self.temp.name) / f'{harness}-{len(list(Path(self.temp.name).iterdir()))}.jsonl'
+        path.write_text(''.join(json.dumps(entry) + '\n' for entry in entries))
+        payload = {'transcript_path': str(path), **(extra or {})}
+        argv = [sys.executable, str(STOP_HOOK)]
+        if harness != 'claude':
+            argv += ['--harness', harness]
+        result = subprocess.run(argv, input=json.dumps(payload), capture_output=True,
+                                text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def assert_blocked(self, entries, harness='claude', extra=None):
+        output = self.stop(entries, harness, extra)
+        decision = json.loads(output or '{}').get('decision')
+        self.assertEqual(decision, 'continue' if harness == 'agy' else 'block', output)
+        self.assertIn(STALE_KEY_CACHE_MESSAGE, json.loads(output or '{}').get('reason', ''), output)
+
+    def assert_allowed(self, entries, harness='claude', extra=None):
+        output = self.stop(entries, harness, extra)
+        self.assertNotIn(STALE_KEY_CACHE_MESSAGE, output, output)
+        if harness == 'agy':
+            self.assertEqual(output.strip(), '{}', output)
+        else:
+            self.assertEqual(output.strip(), '', output)
+
+    def test_an_unrefreshed_miss_is_blocked_in_every_harness(self):
+        self.assert_blocked([self.PROMPT, self.SAY])
+        self.assert_blocked([{'role': 'user', 'content': 'Add my key?'}, self.SAY], 'codex',
+                            {'last_assistant_message': self.MISS})
+        self.assert_blocked([{'type': 'USER_INPUT', 'content': 'Add my key?'}, self.PLANNER], 'agy')
+
+    def test_a_flush_only_in_an_earlier_turn_still_blocks(self):
+        self.assert_blocked([self.REFRESH, self.PROMPT, self.RESULT, self.SAY])
+
+    def test_a_refresh_in_this_turn_allows_the_miss(self):
+        self.assert_allowed([self.PROMPT, self.REFRESH, self.RESULT, self.SAY])
+        self.assert_allowed([{'role': 'user', 'content': 'Add my key?'}, self.FLUSH, self.SAY],
+                            'codex', {'last_assistant_message': self.MISS})
+        self.assert_allowed([{'type': 'USER_INPUT', 'content': 'Add my key?'},
+                             {'type': 'PLANNER_RESPONSE', 'content': 'op-cache flush Yeo UX Agents'},
+                             self.PLANNER], 'agy')
+
+    def test_a_saved_key_reply_is_never_blocked(self):
+        self.assertIsNone(stale_key_cache_block(
+            'Saved the key in 1Password via yeo-key-set.', {}))
+        self.assertEqual(stale_key_cache_block(self.MISS, {}), STALE_KEY_CACHE_MESSAGE)
 
 
 if __name__ == '__main__':

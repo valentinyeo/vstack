@@ -1,0 +1,250 @@
+#!/usr/bin/env python3
+"""Flush the yeo-key cache so 1Password items Valentin just added are visible.
+
+`yeo-key` reads through `op-cache`: the vault list is cached for 24h and a miss for
+5m-24h, so a key placed in the vault after a miss stays "missing" until the cache is
+flushed. This script flushes it and keeps the peer copy in step.
+
+yeo-key-refresh                      flush the vault list and every cached miss
+yeo-key-refresh "<Item>"             flush that item too
+yeo-key-refresh --list               flush, then print `yeo-key --list`
+yeo-key-refresh --self-test
+
+op-cache is found through OP_CACHE_BIN, else beside the real path of yeo-key
+(YEO_KEY_BIN, PATH, ~/.local/bin/yeo-key), else on PATH or in ~/projects/ceo/bin.
+A flush never reads or prints a secret.
+"""
+import json
+import os
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+
+VAULT = 'Yeo UX Agents'
+FLUSH_TIMEOUT = 15
+PEER_TIMEOUT = 10
+LIST_TIMEOUT = 60
+USAGE = ('usage: yeo-key-refresh ["<Item>"] | yeo-key-refresh --list | '
+         'yeo-key-refresh --self-test')
+
+
+def yeo_key_path():
+    """The yeo-key launcher, from YEO_KEY_BIN, PATH or ~/.local/bin."""
+    for candidate in (os.environ.get('YEO_KEY_BIN', '').strip(),
+                      shutil.which('yeo-key') or '',
+                      str(Path('~/.local/bin/yeo-key').expanduser())):
+        if candidate and os.access(candidate, os.X_OK):
+            return candidate
+    return ''
+
+
+def op_cache_path():
+    """The op-cache program, preferring the one sitting beside the real yeo-key."""
+    configured = os.environ.get('OP_CACHE_BIN', '').strip()
+    if configured:
+        return configured
+    for candidate in (os.environ.get('YEO_KEY_BIN', '').strip(),
+                      shutil.which('yeo-key') or '',
+                      str(Path('~/.local/bin/yeo-key').expanduser())):
+        if not candidate:
+            continue
+        try:
+            beside = Path(candidate).expanduser().resolve().parent / 'op-cache'
+        except (OSError, RuntimeError):
+            continue
+        if os.access(str(beside), os.X_OK):
+            return str(beside)
+    for candidate in (shutil.which('op-cache') or '',
+                      str(Path('~/projects/ceo/bin/op-cache').expanduser())):
+        if candidate and os.access(candidate, os.X_OK):
+            return candidate
+    return ''
+
+
+def peer_file():
+    return Path(os.environ.get('OP_CACHE_PEER_FILE', '~/.config/op-cache/peer')).expanduser()
+
+
+def peer_prefix():
+    """The command that flushes the peer cache, empty when no peer is configured."""
+    try:
+        if not peer_file().is_file():
+            return []
+        return shlex.split(peer_file().read_text().strip())
+    except (OSError, UnicodeDecodeError, ValueError):
+        return []
+
+
+def flush_peer(item):
+    """Best effort: the peer cache is a copy, so a failed flush never fails the run."""
+    prefix = peer_prefix()
+    if not prefix:
+        return
+    command = [*prefix, 'flush', VAULT, *([item] if item else [])]
+    try:
+        result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, timeout=PEER_TIMEOUT)
+    except (OSError, subprocess.SubprocessError):
+        print('yeo-key-refresh: warning: peer flush failed', file=sys.stderr)
+        return
+    if result.returncode:
+        print('yeo-key-refresh: warning: peer flush failed', file=sys.stderr)
+
+
+def flush(item=None):
+    """Flush the vault list, cached misses and (when named) one item."""
+    cache = op_cache_path()
+    if not cache:
+        print('yeo-key-refresh: op-cache not found; nothing to flush', file=sys.stderr)
+        return 0
+    command = [cache, 'flush', VAULT, *([item] if item else [])]
+    try:
+        result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, timeout=FLUSH_TIMEOUT)
+    except (OSError, subprocess.SubprocessError):
+        print('yeo-key-refresh: could not run op-cache flush', file=sys.stderr)
+        return 1
+    if result.returncode:
+        print('yeo-key-refresh: op-cache flush failed', file=sys.stderr)
+        return 1
+    print(f'yeo-key-refresh: flushed cache for {VAULT}' + (f' ({item})' if item else ''))
+    flush_peer(item)
+    return 0
+
+
+def list_items():
+    """Run yeo-key --list against the freshly flushed cache."""
+    launcher = yeo_key_path()
+    if not launcher:
+        print('yeo-key-refresh: yeo-key not found', file=sys.stderr)
+        return 1
+    try:
+        result = subprocess.run([launcher, '--list'], timeout=LIST_TIMEOUT)
+    except (OSError, subprocess.SubprocessError):
+        print('yeo-key-refresh: yeo-key --list failed', file=sys.stderr)
+        return 1
+    return result.returncode
+
+
+def main(argv):
+    if '--self-test' in argv:
+        return self_test()
+    if '-h' in argv or '--help' in argv:
+        print(USAGE)
+        return 0
+    unknown = [arg for arg in argv if arg.startswith('-') and arg != '--list']
+    items = [arg.strip() for arg in argv if not arg.startswith('-') and arg.strip()]
+    if unknown or len(items) > 1 or ('--list' in argv and items):
+        print(f'yeo-key-refresh: invalid arguments. {USAGE}', file=sys.stderr)
+        return 2
+    if '--list' in argv:
+        code = flush()
+        return code or list_items()
+    return flush(items[0] if items else None)
+
+
+def self_test():
+    with tempfile.TemporaryDirectory() as raw:
+        root = Path(raw)
+        home, empty = root / 'home', root / 'empty'
+        for folder in (home, empty, root / 'bin', root / 'link'):
+            folder.mkdir()
+        log = root / 'log.jsonl'
+        cache_stub = root / 'bin' / 'op-cache'
+        cache_stub.write_text(f'''#!{sys.executable}
+import json, os, pathlib, sys
+with pathlib.Path(os.environ['STUB_LOG']).open('a') as stream:
+    stream.write(json.dumps(['op-cache', *sys.argv[1:]]) + "\\n")
+sys.exit(int(os.environ.get('STUB_EXIT', '0')))
+''')
+        peer_stub = root / 'bin' / 'peer-cache'
+        peer_stub.write_text(f'''#!{sys.executable}
+import json, os, pathlib, sys
+with pathlib.Path(os.environ['STUB_LOG']).open('a') as stream:
+    stream.write(json.dumps(['peer', *sys.argv[1:]]) + "\\n")
+sys.exit(int(os.environ.get('PEER_EXIT', '0')))
+''')
+        yeo_stub = root / 'bin' / 'yeo-key'
+        yeo_stub.write_text(f'''#!{sys.executable}
+import json, os, pathlib, sys
+with pathlib.Path(os.environ['STUB_LOG']).open('a') as stream:
+    stream.write(json.dumps(['yeo-key', *sys.argv[1:]]) + "\\n")
+print('Stub Item\\tAPI Credential')
+''')
+        for script in (cache_stub, peer_stub, yeo_stub):
+            script.chmod(0o755)
+        # A symlink proves the locator follows yeo-key to the program beside it.
+        link = root / 'link' / 'yeo-key'
+        link.symlink_to(yeo_stub)
+        peer_file = root / 'peer'
+        base = {key: value for key, value in os.environ.items()
+                if key not in ('OP_CACHE_BIN', 'OP_CACHE_PEER_FILE', 'YEO_KEY_BIN')}
+        base.update(HOME=str(home), PATH=str(empty), STUB_LOG=str(log))
+
+        def run(args, env=None, code=0):
+            result = subprocess.run([sys.executable, __file__, *args], capture_output=True,
+                                    text=True, timeout=60, env={**base, **(env or {})})
+            assert result.returncode == code, (args, result.returncode, result.stderr)
+            return result
+
+        def recorded():
+            entries = [json.loads(line) for line in log.read_text().splitlines() if line.strip()]
+            log.write_text('')
+            return entries
+
+        try:
+            result = run([], {'OP_CACHE_BIN': str(cache_stub)})
+            assert result.stdout == f'yeo-key-refresh: flushed cache for {VAULT}\n', result.stdout
+            assert result.stderr == '', result.stderr
+            assert recorded() == [['op-cache', 'flush', VAULT]], 'vault flush'
+            result = run(['Stub Item'], {'OP_CACHE_BIN': str(cache_stub)})
+            assert result.stdout == f'yeo-key-refresh: flushed cache for {VAULT} (Stub Item)\n'
+            assert recorded() == [['op-cache', 'flush', VAULT, 'Stub Item']], 'item flush'
+            # A symlinked yeo-key still finds the op-cache beside its real file.
+            result = run([], {'YEO_KEY_BIN': str(link)})
+            assert result.stdout == f'yeo-key-refresh: flushed cache for {VAULT}\n', result.stderr
+            assert recorded() == [['op-cache', 'flush', VAULT]], 'symlink locator'
+            listing = run(['--list'], {'OP_CACHE_BIN': str(cache_stub), 'YEO_KEY_BIN': str(yeo_stub)})
+            assert 'Stub Item' in listing.stdout, listing.stdout
+            assert recorded() == [['op-cache', 'flush', VAULT],
+                                  ['yeo-key', '--list']], 'list flushes first'
+            peer_file.write_text(f'"{sys.executable}" "{peer_stub}"\n')
+            result = run(['Stub Item'], {'OP_CACHE_BIN': str(cache_stub),
+                                         'OP_CACHE_PEER_FILE': str(peer_file)})
+            assert recorded() == [['op-cache', 'flush', VAULT, 'Stub Item'],
+                                  ['peer', 'flush', VAULT, 'Stub Item']], 'peer flush'
+            assert result.stderr == '', result.stderr
+            # A failing peer only warns: the local cache is already flushed.
+            result = run([], {'OP_CACHE_BIN': str(cache_stub), 'OP_CACHE_PEER_FILE': str(peer_file),
+                              'PEER_EXIT': '1'})
+            assert 'peer flush failed' in result.stderr, result.stderr
+            assert recorded() == [['op-cache', 'flush', VAULT], ['peer', 'flush', VAULT]]
+            # A failing op-cache flush is a real failure, with no confirmation line.
+            result = run([], {'OP_CACHE_BIN': str(cache_stub), 'STUB_EXIT': '1'}, 1)
+            assert result.stdout == '', result.stdout
+            recorded()
+            # A stale or unusable peer prefix is ignored, not fatal.
+            peer_file.write_text('')
+            result = run([], {'OP_CACHE_BIN': str(cache_stub), 'OP_CACHE_PEER_FILE': str(peer_file)})
+            assert result.stderr == '', result.stderr
+            assert recorded() == [['op-cache', 'flush', VAULT]], 'empty peer prefix'
+            # Nothing installed: warn, change nothing, and stay green so a save never fails.
+            absent = {'HOME': str(home)}
+            result = run([], absent)
+            assert result.stdout == '' and 'op-cache not found' in result.stderr, result.stderr
+            assert run([], absent).returncode == 0
+            for bad in (['--bogus'], ['One', 'Two'], ['--list', 'One']):
+                run(bad, {'OP_CACHE_BIN': str(cache_stub)}, 2)
+            assert recorded() == [], 'bad arguments never touch the cache'
+        except (AssertionError, OSError, ValueError, subprocess.SubprocessError) as exc:
+            print(f'yeo-key-refresh self-test FAILED ({exc})', file=sys.stderr)
+            return 1
+    print('yeo-key-refresh self-test ok')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

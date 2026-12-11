@@ -9,9 +9,12 @@ that write. Only `yeo-key`, `yeo-key-set` and `ci-key-set` may access 1Password 
 secret_storage_guard.py --self-test
 """
 from pathlib import Path
+import json
+import os
 import re
 import shlex
 import sys
+import tempfile
 
 SECRET_STORAGE_MESSAGE = (
     'Secret storage guard: save tokens and API keys in 1Password vault "Yeo UX Agents" '
@@ -37,6 +40,14 @@ DEDICATED_KEY_MESSAGE = (
     '({repo_scope}). Never reuse a key marked for another app or purpose; create a dedicated key '
     'yourself if the provider allows it (and save it under its own item with yeo-key-set), or ask '
     'Valentin for a dedicated key.'
+)
+# Valentin, 2026-12-11 (VSTA-450): yeo-key reads through op-cache, which holds the vault list for
+# 24h and a miss for 5m-24h. A chat read a stale miss and told him a key he had just saved was
+# missing, so a miss claim now needs a flush in the same turn.
+STALE_KEY_CACHE_MESSAGE = (
+    '1Password cache guard: yeo-key reads are cached in op-cache for 24h (and misses for 5m-24h). '
+    'Run `yeo-key-refresh` (or `yeo-key-refresh "<Item>"`) and re-check with `yeo-key` before '
+    'reporting a key missing from 1Password.'
 )
 # Canonical project family -> the lowercase aliases that name it in a path or an item title.
 PROJECT_SCOPES = {
@@ -227,6 +238,90 @@ def item_scopes(item_name):
     if any(marker in text for marker in SHARED_KEY_MARKERS):
         return set()
     return matched_scopes(item_name)
+
+
+VAULT_WORD = (r'(?:1password|1pass|the\s+(?:1password\s+|agent\s+|yeo\s+ux\s+agents\s+)?vault'
+              r'|yeo-key)')
+# Each pattern names a claim that a key is absent from 1Password or the vault.
+MISSING_KEY_CLAIMS = tuple(re.compile(pattern, re.I) for pattern in (
+    r'(?:not|isn\'t|is not|missing|absent|cannot find|can\'t find|could not find|couldn\'t find'
+    r'|did not find|didn\'t find|not seeing|don\'t see|do not see'
+    r'|no (?:entry|item|key|secret|token|match)[^\n.!?]{0,40})'
+    r'\b[^\n.!?]{0,60}\b(?:in|from|inside)\s+' + VAULT_WORD,
+    r'\b' + VAULT_WORD + r'\b[^\n.!?]{0,60}\b(?:does not have|doesn\'t have|has no|is missing'
+    r'|still missing|doesn\'t contain|does not contain|isn\'t showing|not showing|isn\'t an item)\b',
+))
+# The cache rule itself is advice, not a claim that a key is absent.
+REFRESH_ADVICE = re.compile(r'\byeo-key-refresh\b|\bop-cache\s+flush\b|\bbefore reporting\b',
+                            re.I)
+CACHE_FLUSH = re.compile(r'\b(?:yeo-key-refresh|op-cache\s+flush)\b')
+TRANSCRIPT_TAIL = 512 * 1024
+USER_LINE = re.compile(r'"type"\s*:\s*"(?:user|USER_INPUT)"|"role"\s*:\s*"user"')
+
+
+def missing_key_claims(text):
+    """Sentences claiming a key is absent from the vault, minus the cache advice itself."""
+    found = []
+    for sentence in re.split(r'(?<=[.!?])\s+|\n+', text if isinstance(text, str) else ''):
+        sentence = ' '.join(sentence.split())
+        if not sentence or REFRESH_ADVICE.search(sentence):
+            continue
+        if any(pattern.search(sentence) for pattern in MISSING_KEY_CLAIMS):
+            found.append(sentence)
+    return found
+
+
+def user_turn(line):
+    """True for a real prompt from Valentin, never a tool result or a sidechain line."""
+    try:
+        entry = json.loads(line)
+    except ValueError:
+        return False
+    if not isinstance(entry, dict) or entry.get('isSidechain'):
+        return False
+    if entry.get('type') == 'USER_INPUT':
+        return True
+    message = entry.get('message') if isinstance(entry.get('message'), dict) else {}
+    if (message.get('role') or entry.get('role')) != 'user':
+        return False
+    content = message.get('content', entry.get('content'))
+    if isinstance(content, list):
+        kinds = {block.get('type') for block in content if isinstance(block, dict)}
+        return bool(kinds - {'tool_result'})
+    return True
+
+
+def turn_tail(payload):
+    """Transcript text from the last real user message onward, empty when unreadable."""
+    payload = payload if isinstance(payload, dict) else {}
+    path = payload.get('transcript_path') or payload.get('transcriptPath')
+    if not isinstance(path, str) or not path.strip():
+        return ''
+    try:
+        with Path(path).open('rb') as stream:
+            stream.seek(0, os.SEEK_END)
+            stream.seek(max(0, stream.tell() - TRANSCRIPT_TAIL))
+            chunk = stream.read().decode('utf-8', 'replace')
+    except (OSError, ValueError):
+        return ''
+    start, offset = None, 0
+    for line in chunk.splitlines(keepends=True):
+        if USER_LINE.search(line) and user_turn(line):
+            start = offset
+        offset += len(line)
+    return chunk[start:] if start is not None else chunk
+
+
+def cache_refreshed_this_turn(payload):
+    """True when yeo-key-refresh or op-cache flush already ran since the last user message."""
+    return bool(CACHE_FLUSH.search(turn_tail(payload)))
+
+
+def stale_key_cache_block(text, payload=None):
+    """Block a missing-key claim made without flushing the cache in the same turn."""
+    if not missing_key_claims(text):
+        return None
+    return None if cache_refreshed_this_turn(payload) else STALE_KEY_CACHE_MESSAGE
 
 
 def active_directory(cwd, command=''):
@@ -448,6 +543,49 @@ def self_test():
                 word in found for word in ('Secret storage guard', 'triage', 'pecunia',
                                            'dedicated key')):
             bad.append(f'dedicated key message: {found}')
+    # VSTA-450: a fresh miss needs a cache flush, and a flush in an earlier turn does not count.
+    miss = 'I checked 1Password and OpenRouter API Key - Pecunia Jev only is not in 1Password.'
+    prompt = {'type': 'user', 'message': {'role': 'user', 'content': 'Did you add my key?'}}
+    refresh = {'type': 'assistant', 'message': {'content': [{'type': 'text',
+        'text': 'yeo-key-refresh "OpenRouter API Key - Pecunia Jev only"'}]}}
+    flushed = {'type': 'assistant', 'message': {'content': [{'type': 'text',
+        'text': 'op-cache flush "Yeo UX Agents"'}]}}
+    tool_result = {'type': 'user', 'message': {'role': 'user', 'content': [
+        {'type': 'tool_result', 'tool_use_id': 'toolu_1', 'content': 'flushed'}]}}
+    with tempfile.TemporaryDirectory() as raw:
+        def transcript(name, *entries):
+            path = Path(raw) / name
+            path.write_text(''.join(json.dumps(entry) + '\n' for entry in entries))
+            return {'transcript_path': str(path)}
+
+        cases = (
+            ('no refresh', transcript('miss.jsonl', prompt), STALE_KEY_CACHE_MESSAGE),
+            ('refresh in this turn', transcript('fresh.jsonl', prompt, refresh, tool_result), None),
+            ('op-cache flush in this turn', transcript('flush.jsonl', prompt, flushed), None),
+            ('refresh only in the previous turn',
+             transcript('stale.jsonl', refresh, prompt, tool_result), STALE_KEY_CACHE_MESSAGE),
+            ('codex shape after a refresh', transcript(
+                'codex.jsonl', {'role': 'user', 'content': 'Add the key'},
+                {'role': 'assistant', 'content': 'yeo-key-refresh done'}), None),
+            ('codex shape without a refresh', transcript(
+                'codex-miss.jsonl', {'role': 'user', 'content': 'Add the key'},
+                {'role': 'assistant', 'content': 'nothing'}), STALE_KEY_CACHE_MESSAGE),
+            ('antigravity shape after a flush', transcript(
+                'agy.jsonl', {'type': 'USER_INPUT', 'content': 'Add the key'},
+                {'type': 'PLANNER_RESPONSE', 'content': 'op-cache flush Yeo UX Agents'}), None),
+            ('missing transcript', {'transcript_path': str(Path(raw) / 'nope.jsonl')},
+             STALE_KEY_CACHE_MESSAGE),
+        )
+        for label, payload, expected in cases:
+            if stale_key_cache_block(miss, payload) != expected:
+                bad.append(f'cache guard: {label}')
+        for text in ('Saved the key in 1Password via yeo-key-set.',
+                     'The token is in 1Password and works.',
+                     STALE_KEY_CACHE_MESSAGE,
+                     'yeo-key reads are cached in op-cache, so run yeo-key-refresh before '
+                     'reporting a key missing from 1Password.'):
+            if stale_key_cache_block(text, {}) is not None:
+                bad.append(f'cache guard blocks normal 1Password prose: {text}')
     print('secret_storage_guard self-test ok' if not bad
           else f'secret_storage_guard self-test FAILED {bad}')
     return 1 if bad else 0

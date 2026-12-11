@@ -107,7 +107,7 @@ for run in 1 2; do
     [ ! -L "$TEST_HOME/.local/bin/$name" ]
   done
   [ "$(cat "$TEST_HOME/.claude/hooks/user-hook.py")" = 'user hook' ]
-  for name in ci-key-set yeo-key-set repo-tidy vps-state ship-ready-check vstack-feedback excalidraw-share host-tidy agent-loop board-check agent-events context-audit; do
+  for name in ci-key-set yeo-key-set yeo-key-refresh repo-tidy vps-state ship-ready-check vstack-feedback excalidraw-share host-tidy agent-loop board-check agent-events context-audit; do
     [ -x "$TEST_HOME/.local/bin/$name" ]
   done
   [ "$(readlink -f "$TEST_HOME/.local/bin/agent-events")" = "$ROOT/scripts/agent-events" ]

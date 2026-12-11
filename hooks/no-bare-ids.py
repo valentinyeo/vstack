@@ -56,6 +56,7 @@ from mission_loop_guard import MISSION_LOOP_MESSAGE, mission_loop_violation  # n
 from settled_decisions_guard import (SETTLED_DECISION_MESSAGE,  # noqa: E402
                                      settled_decision_reasks)
 from stack_guard import STACK_REPLY_MESSAGE, off_stack_new_project_pitches  # noqa: E402
+from secret_storage_guard import STALE_KEY_CACHE_MESSAGE, stale_key_cache_block  # noqa: E402
 from verification_skill_guard import verification_reply_block
 from reply_brevity_guard import (REPLY_BREVITY_MESSAGE, reply_brevity_violations,
                                  YEOUX_MARKDOWN_MESSAGE, yeoux_markdown_links)
@@ -397,6 +398,9 @@ def reason(payload):
     mission = mission_loop_violation(visible(text))
     if mission:
         why.append(MISSION_LOOP_MESSAGE.format(phrases="; ".join(f'"{line}"' for line in mission)))
+    cache_miss = stale_key_cache_block(visible(text), payload)
+    if cache_miss:
+        why.append(cache_miss)
     verification = verification_reply_block(visible(text), payload)
     if verification:
         why.append(verification)
@@ -691,6 +695,38 @@ def self_test():
             if reason({'cwd': str(repo / 'src'),
                        'last_assistant_message': 'Option 1 auto-release is already settled.'}):
                 bad.append('a settled statement from a nested directory passes')
+        # VSTA-450: a missing-key claim is only fair after a cache flush in the same turn.
+        miss = 'I checked 1Password and OpenRouter API Key - Pecunia Jev only is not in 1Password.'
+        prompt = {'type': 'user', 'message': {'role': 'user', 'content': 'Add my key?'}}
+        refresh = {'type': 'assistant', 'message': {'content': [{'type': 'text',
+            'text': 'yeo-key-refresh "OpenRouter API Key - Pecunia Jev only"'}]}}
+        flush = {'type': 'assistant', 'message': {'content': [{'type': 'text',
+            'text': 'op-cache flush "Yeo UX Agents"'}]}}
+        result = {'type': 'user', 'message': {'role': 'user', 'content': [
+            {'type': 'tool_result', 'tool_use_id': 'toolu_1', 'content': 'flushed'}]}}
+        say = {'type': 'assistant', 'message': {'content': [{'type': 'text', 'text': miss}]}}
+
+        def cache_transcript(name, *entries):
+            path = Path(raw) / name
+            path.write_text(''.join(json.dumps(entry) + '\n' for entry in entries))
+            return {'transcript_path': str(path)}
+
+        for label, entries, blocked in (
+                ('miss', (prompt, say), True),
+                ('refresh', (prompt, refresh, result, say), False),
+                ('op-cache flush', (prompt, flush, say), False),
+                ('earlier turn', (refresh, prompt, result, say), True)):
+            payload = cache_transcript(f'cache-{label.replace(" ", "-")}.jsonl', *entries)
+            if (STALE_KEY_CACHE_MESSAGE in reason(payload)) != blocked:
+                bad.append(f'cache guard: {label}')
+        output = io.StringIO()
+        with patch.object(sys, 'argv', [__file__]), \
+                patch.object(sys, 'stdin', io.StringIO(json.dumps(
+                    cache_transcript('cache-stop.jsonl', prompt, say)))), \
+                contextlib.redirect_stdout(output):
+            main()
+        if STALE_KEY_CACHE_MESSAGE not in json.loads(output.getvalue() or '{}').get('reason', ''):
+            bad.append('Stop contract drops the cache guard')
     print("no-bare-ids self-test ok" if not bad else f"no-bare-ids self-test FAILED {bad}")
     return 1 if bad else 0
 
