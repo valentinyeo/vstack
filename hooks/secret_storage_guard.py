@@ -72,6 +72,12 @@ PROJECT_SCOPES = {
 # Items these markers name are shared by design, so they carry no single project scope.
 SHARED_KEY_MARKERS = ('yeoux site', 'yeoux admin', 'hetzner wrangler', 'yeo ux', 'opencode',
                       'valentinyeo')
+# VSTA-451: an item counts as exclusive to one app only when its title says "for <app>" or
+# "<app> only". A bare service-account or VPS title ("Service Account Auth Token:
+# hypertask-agents-vps") is multi-purpose, so it stays usable everywhere.
+DEDICATED_MARKER = re.compile(r'\b(?:only\s+for|for|only)\b', re.I)
+# A repo may legitimately read a key scoped to the company it acts for.
+COMPATIBLE_SCOPES = {'pecunia': frozenset({'hypertask'})}
 WRITE_TOOLS = frozenset({'write', 'edit', 'multiedit', 'write_file', 'edit_file',
                          'replace_file_content', 'multi_replace_file_content'})
 PATH_KEYS = ('file_path', 'filepath', 'target_file', 'targetfile', 'path', 'file',
@@ -237,6 +243,8 @@ def item_scopes(item_name):
     text = normalized(item_name)
     if any(marker in text for marker in SHARED_KEY_MARKERS):
         return set()
+    if not DEDICATED_MARKER.search(text):
+        return set()
     return matched_scopes(item_name)
 
 
@@ -310,6 +318,50 @@ def turn_tail(payload):
             start = offset
         offset += len(line)
     return chunk[start:] if start is not None else chunk
+
+
+def user_text(line):
+    """The words inside one real user turn, empty when the line carries none."""
+    try:
+        entry = json.loads(line)
+    except ValueError:
+        return ''
+    if not isinstance(entry, dict):
+        return ''
+    message = entry.get('message') if isinstance(entry.get('message'), dict) else {}
+    content = message.get('content', entry.get('content'))
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return '\n'.join(block['text'] for block in content
+                         if isinstance(block, dict) and isinstance(block.get('text'), str))
+    return ''
+
+
+def recent_user_text(payload, limit=3):
+    """What Valentin himself typed in the last few turns, empty when unreadable."""
+    payload = payload if isinstance(payload, dict) else {}
+    path = payload.get('transcript_path') or payload.get('transcriptPath')
+    if not isinstance(path, str) or not path.strip():
+        return ''
+    try:
+        with Path(path).open('rb') as stream:
+            stream.seek(0, os.SEEK_END)
+            stream.seek(max(0, stream.tell() - TRANSCRIPT_TAIL))
+            chunk = stream.read().decode('utf-8', 'replace')
+    except (OSError, ValueError):
+        return ''
+    turns = [user_text(line) for line in chunk.splitlines()
+             if USER_LINE.search(line) and user_turn(line)]
+    return '\n'.join(text for text in turns[-limit:] if text.strip())
+
+
+def user_named_item(payload, item_name):
+    """True when Valentin's own recent words name this 1Password item."""
+    name = normalized(item_name).strip().lower()
+    if len(name) < 4:
+        return False
+    return name in normalized(recent_user_text(payload)).lower()
 
 
 def cache_refreshed_this_turn(payload):
@@ -418,7 +470,7 @@ def secret_storage_block(payload, data, command, cwd=None):
             nested = next((i + 1 for i, word in enumerate(rest)
                            if re.fullmatch(r'-[a-z]*c[a-z]*', word)), len(rest))
             if nested < len(rest):
-                blocked = secret_storage_block({}, {}, rest[nested], active_cwd)
+                blocked = secret_storage_block(payload, {}, rest[nested], active_cwd)
                 if blocked:
                     return blocked
         if name in ('yeo-key', 'yeo-key-set'):
@@ -426,7 +478,11 @@ def secret_storage_block(payload, data, command, cwd=None):
             if item:
                 dedicated = item_scopes(item)
                 current = repo_scopes(active_cwd)
-                if dedicated and current and not (dedicated & current):
+                allowed = set(current)
+                for scope in current:
+                    allowed.update(COMPATIBLE_SCOPES.get(scope, ()))
+                if (dedicated and allowed and not (dedicated & allowed)
+                        and not user_named_item(payload, item)):
                     return DEDICATED_KEY_MESSAGE.format(
                         item=item, item_scope=', '.join(sorted(dedicated)),
                         repo_scope=', '.join(sorted(current)))
@@ -543,6 +599,39 @@ def self_test():
                 word in found for word in ('Secret storage guard', 'triage', 'pecunia',
                                            'dedicated key')):
             bad.append(f'dedicated key message: {found}')
+    # VSTA-451: only "for"/"only" titles are app-exclusive, and an item Valentin names himself
+    # in chat is his call. Multi-purpose service accounts stay readable from every repo.
+    for name, expected in (('Service Account Auth Token: hypertask-agents-vps', set()),
+                           ('Hypertask Billing only', {'hypertask'}),
+                           ('Jev for Triage Openrouter', {'triage'})):
+        if item_scopes(name) != expected:
+            bad.append(f'item scope: {name}')
+    narrowed = (
+        ('yeo-key "Service Account Auth Token: hypertask-agents-vps" credential', pecunia, False),
+        ('yeo-key "Hypertask Billing only" credential', pecunia, False),
+        ('yeo-key "Jev for Triage Openrouter" credential', pecunia, True),
+        ('yeo-key "Deepseek Platform only for Pi Durable" credential', pecunia, True),
+        ('yeo-key "OpenRouter API Key - Pecunia Jev only" credential', triage, True),
+    )
+    for command, directory, blocked in narrowed:
+        found = secret_storage_block({}, {}, command, directory)
+        if bool(found) != blocked:
+            bad.append(f'narrowed key: {command} in {directory}')
+    with tempfile.TemporaryDirectory() as naming:
+        path = Path(naming) / 'named.jsonl'
+        path.write_text(json.dumps({'type': 'user', 'message': {'role': 'user', 'content': (
+            'its in yeo ux Service Account Auth Token: hypertask-agents-vps, get it fomr htere; '
+            'use "Jev for Triage Openrouter" for the pecunia invoices')}}) + '\n')
+        named = {'transcript_path': str(path)}
+        for command in ('yeo-key "Jev for Triage Openrouter" credential',
+                        'yeo-key "Service Account Auth Token: hypertask-agents-vps" credential'):
+            if secret_storage_block(named, {}, command, pecunia) is not None:
+                bad.append(f'user-named key blocked: {command}')
+        for command, directory in (
+                ('yeo-key "Deepseek Platform only for Pi Durable" credential', pecunia),
+                ('yeo-key "OpenRouter API Key - Pecunia Jev only" credential', triage)):
+            if secret_storage_block(named, {}, command, directory) is None:
+                bad.append(f'unnamed key allowed: {command} in {directory}')
     # VSTA-450: a fresh miss needs a cache flush, and a flush in an earlier turn does not count.
     miss = 'I checked 1Password and OpenRouter API Key - Pecunia Jev only is not in 1Password.'
     prompt = {'type': 'user', 'message': {'role': 'user', 'content': 'Did you add my key?'}}

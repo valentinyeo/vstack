@@ -97,9 +97,27 @@ TRIAGE_KEYS = (
     'yeo-key "Jev for Triage Openrouter" credential',
     'yeo-key "Triage Hub Wazig" credential',
 )
+# VSTA-451: only a "for"/"only" title is app-exclusive, and Valentin naming an item is his call.
+SERVICE_ACCOUNT = 'Service Account Auth Token: hypertask-agents-vps'
+SERVICE_ACCOUNT_KEYS = (
+    f'yeo-key "{SERVICE_ACCOUNT}" credential',
+    f'yeo-key --env "{SERVICE_ACCOUNT}" -- node run.js',
+)
+COMPANY_KEY = 'yeo-key "Hypertask Billing only" credential'
 
 
 class SecretStorageGuard(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+
+    def transcript(self, text, role='user'):
+        """A transcript holding one real turn from Valentin."""
+        path = Path(self.temp.name) / f'turn-{len(list(Path(self.temp.name).iterdir()))}.jsonl'
+        entry = {'type': 'user', 'message': {'role': role, 'content': text}}
+        path.write_text(json.dumps(entry) + '\n')
+        return path
+
     def env(self, worker=False):
         """An owner chat by default, a plan-pick worker when asked."""
         clean = {key: value for key, value in os.environ.items()
@@ -159,6 +177,11 @@ class SecretStorageGuard(unittest.TestCase):
         return [{'tool_name': 'Bash', 'cwd': cwd, 'tool_input': {'command': command, 'cwd': cwd}},
                 {'toolName': 'run_command',
                  'toolCall': {'name': 'run_command', 'args': {'CommandLine': command, 'cwd': cwd}}}]
+
+    def shell_named(self, command, cwd, transcript):
+        """A shell call in a repo, with the chat transcript the harness hands the hook."""
+        return [{**payload, 'transcript_path': str(transcript)}
+                for payload in self.shell_in(command, cwd)]
 
     def test_literal_secret_writes_are_blocked(self):
         for path, content in BLOCKED_WRITES:
@@ -248,6 +271,8 @@ class SecretStorageGuard(unittest.TestCase):
         self.assertEqual(item_scopes('Jev for Triage Openrouter'), {'triage'})
         self.assertEqual(item_scopes('Deepseek Platform only for Pi Durable'), {'pi-durable'})
         self.assertEqual(item_scopes('OpenRouter API Key - Pecunia Jev only'), {'pecunia'})
+        self.assertEqual(item_scopes(SERVICE_ACCOUNT), set())
+        self.assertEqual(item_scopes('Hypertask Billing only'), {'hypertask'})
         self.assertEqual(item_scopes('Yeoux Site Share'), set())
         self.assertEqual(item_scopes('Deepgram'), set())
         self.assertEqual(repo_scopes('/tmp/pecunia-wt-1'), {'pecunia'})
@@ -256,6 +281,35 @@ class SecretStorageGuard(unittest.TestCase):
         self.assertEqual(yeo_key_item('yeo-key', ['--env', 'Shared', '--', 'cmd']), 'Shared')
         self.assertIsNone(yeo_key_item('yeo-key', ['--list']))
         self.assertEqual(yeo_key_item('yeo-key-set', ['--vault', 'Yeo UX Agents', 'Item']), 'Item')
+
+    def test_a_multi_purpose_service_account_key_is_allowed_in_pecunia(self):
+        for command in SERVICE_ACCOUNT_KEYS:
+            for payload in self.shell_in(command, PECUNIA):
+                self.assert_allowed(payload, f'{command} in pecunia')
+
+    def test_a_key_scoped_to_the_company_pecunia_bills_is_allowed(self):
+        for payload in self.shell_in(COMPANY_KEY, PECUNIA):
+            self.assert_allowed(payload, f'{COMPANY_KEY} in pecunia')
+
+    def test_a_key_the_user_names_in_chat_is_allowed(self):
+        command = 'yeo-key "Jev for Triage Openrouter" credential'
+        named = self.transcript('its in yeo ux Service Account Auth Token: hypertask-agents-vps, '
+                                'get it fomr htere and use "Jev for Triage Openrouter" too')
+        for payload in self.shell_named(command, PECUNIA, named):
+            self.assert_allowed(payload, f'{command} named by Valentin')
+        for payload in self.shell_named(SERVICE_ACCOUNT_KEYS[0], PECUNIA, named):
+            self.assert_allowed(payload, f'{SERVICE_ACCOUNT} named by Valentin')
+
+    def test_unnamed_dedicated_keys_stay_denied_in_pecunia(self):
+        other = self.transcript('its in yeo ux Service Account Auth Token: hypertask-agents-vps')
+        for command in REUSED_KEYS:
+            with self.subTest(command=command):
+                self.assertIsNotNone(secret_storage_block({}, {}, command, PECUNIA))
+            for payload in self.shell_named(command, PECUNIA, other):
+                self.assert_denied(payload, f'{command} in pecunia, unnamed')
+        owned = 'yeo-key "OpenRouter API Key - Pecunia Jev only" credential'
+        for payload in self.shell_named(owned, TRIAGE, other):
+            self.assert_denied(payload, f'{owned} in triage')
 
     def test_skill_and_rule_table_anchor_the_dedicated_key_rule(self):
         self.assertIn('dedicated key', SKILL.read_text().lower())
