@@ -32,6 +32,35 @@ RAW_OP_MESSAGE = (
     'service-account loading). Use yeo-key --list, yeo-key --env "<Item>" -- <cmd>, '
     'yeo-key-set "<Item>" <field>, or ci-key-set.'
 )
+DEDICATED_KEY_MESSAGE = (
+    'Secret storage guard: 1Password item "{item}" is dedicated to {item_scope}, not this repo '
+    '({repo_scope}). Never reuse a key marked for another app or purpose; create a dedicated key '
+    'yourself if the provider allows it (and save it under its own item with yeo-key-set), or ask '
+    'Valentin for a dedicated key.'
+)
+# Canonical project family -> the lowercase aliases that name it in a path or an item title.
+PROJECT_SCOPES = {
+    'pecunia': ('pecunia', 'pecunia oss'),
+    'triage': ('triage', 'triage hub', 'triage web', 'triage lc'),
+    'pi-durable': ('pi durable',),
+    'screencast2': ('screencast2', 'screencast'),
+    'chromescribe': ('chromescribe',),
+    'multibot': ('multibot', 'multi bot', 'multiprompt'),
+    'tiny-dictation': ('tiny dictation',),
+    'endless-testing': ('endless testing',),
+    'funeral-prints': ('funeral prints',),
+    'vetsak': ('vetsak',),
+    'baybella': ('baybella',),
+    'clickshades': ('clickshades', 'click shades'),
+    'clickblades': ('clickblades', 'click blades'),
+    'postbox': ('postbox',),
+    'hypertask': ('hypertask', 'hypertasks'),
+    'software-factory': ('software factory', 'softwar factory', 'sf companion'),
+    'wazig': ('wazig',),
+}
+# Items these markers name are shared by design, so they carry no single project scope.
+SHARED_KEY_MARKERS = ('yeoux site', 'yeoux admin', 'hetzner wrangler', 'yeo ux', 'opencode',
+                      'valentinyeo')
 WRITE_TOOLS = frozenset({'write', 'edit', 'multiedit', 'write_file', 'edit_file',
                          'replace_file_content', 'multi_replace_file_content'})
 PATH_KEYS = ('file_path', 'filepath', 'target_file', 'targetfile', 'path', 'file',
@@ -175,9 +204,83 @@ def written_targets(segment):
     return [item for item in trimmed if item and not item.startswith('&')]
 
 
-def secret_storage_block(payload, data, command):
+def normalized(text):
+    """A name with separators folded to spaces, so path and item spellings compare."""
+    return re.sub(r'[_-]+', ' ', str(text).lower())
+
+
+def matched_scopes(text):
+    """Every canonical project family this text names, on word boundaries."""
+    normalized_text = normalized(text)
+    found = set()
+    for family, aliases in PROJECT_SCOPES.items():
+        for alias in aliases:
+            if re.search(r'(?<![a-z0-9])' + re.escape(alias) + r'(?![a-z0-9])', normalized_text):
+                found.add(family)
+                break
+    return found
+
+
+def item_scopes(item_name):
+    """The project families a 1Password item title is dedicated to, empty when shared."""
+    text = normalized(item_name)
+    if any(marker in text for marker in SHARED_KEY_MARKERS):
+        return set()
+    return matched_scopes(item_name)
+
+
+def active_directory(cwd, command=''):
+    """The directory the command runs in, following a leading `cd <dir>` first."""
+    active = str(cwd) if isinstance(cwd, (str, Path)) and str(cwd).strip() else ''
+    if isinstance(command, str) and command:
+        match = re.search(r'(?:^|[;&|]\s*)cd\s+([^\s;&|]+)', command)
+        yeo = re.search(r'\byeo-key(-set)?\b', command)
+        if match and yeo and match.start() < yeo.start():
+            target = match.group(1).strip('"\'')
+            if target.startswith('/') or not active:
+                active = target
+            else:
+                active = str(Path(active) / target)
+    return active
+
+
+def repo_scopes(cwd, command=''):
+    """The project families this working directory belongs to, worktrees included."""
+    active = active_directory(cwd, command)
+    return matched_scopes(active) if active else set()
+
+
+def yeo_key_item(name, rest):
+    """The 1Password item name a yeo-key or yeo-key-set invocation reads or writes."""
+    if name == 'yeo-key':
+        if any(word in ('--list', '-l', '-h', '--help', '--version') for word in rest):
+            return None
+    elif name == 'yeo-key-set':
+        if any(word in ('-h', '--help') for word in rest):
+            return None
+    else:
+        return None
+    valued = ('--from-env', '--vault', '--category')
+    index = 0
+    while index < len(rest):
+        word = rest[index]
+        if word == '--':
+            if name == 'yeo-key-set':
+                return None
+            index += 1
+            continue
+        if word.startswith('-') or not word.strip():
+            pair = word.split('=', 1)[0]
+            index += 2 if pair in valued and '=' not in word else 1
+            continue
+        return word.strip('"\'')
+    return None
+
+
+def secret_storage_block(payload, data, command, cwd=None):
     """Keep secret access on sanctioned tools and block plaintext secret writes."""
     values = fields(data)
+    active_cwd = cwd or values.get('cwd')
     if tool_name(payload) in ('read', 'read_file', 'read_file_content', 'view_file'):
         if any(isinstance(values.get(key), str)
                and Path(values[key]).name.lower() == 'op-service-account.env' for key in PATH_KEYS):
@@ -210,13 +313,28 @@ def secret_storage_block(payload, data, command):
         rest = words[index + 1:]
         end = next((i for i, word in enumerate(rest) if re.fullmatch(r'[;|&()<>\n]+', word)), len(rest))
         rest = rest[:end]
+        if name == 'cd' and rest and not rest[0].startswith('-'):
+            target = rest[0].strip('"\'')
+            if target.startswith('/') or not active_cwd:
+                active_cwd = target
+            else:
+                active_cwd = str(Path(str(active_cwd)) / target)
         if name in ('bash', 'sh', 'zsh', 'dash'):
             nested = next((i + 1 for i, word in enumerate(rest)
                            if re.fullmatch(r'-[a-z]*c[a-z]*', word)), len(rest))
             if nested < len(rest):
-                blocked = secret_storage_block({}, {}, rest[nested])
+                blocked = secret_storage_block({}, {}, rest[nested], active_cwd)
                 if blocked:
                     return blocked
+        if name in ('yeo-key', 'yeo-key-set'):
+            item = yeo_key_item(name, rest)
+            if item:
+                dedicated = item_scopes(item)
+                current = repo_scopes(active_cwd)
+                if dedicated and current and not (dedicated & current):
+                    return DEDICATED_KEY_MESSAGE.format(
+                        item=item, item_scope=', '.join(sorted(dedicated)),
+                        repo_scope=', '.join(sorted(current)))
         if name == 'yeo-key' and any(word.split('=')[0] == '--print' for word in rest):
             return SECRET_PRINT_MESSAGE
         if name == 'op':
@@ -305,6 +423,31 @@ def self_test():
         for command in commands:
             if secret_storage_block({}, {}, command) != message:
                 bad.append(f'secret access: {command}')
+    # VSTA-448: a key dedicated to one app must never cross into another repo.
+    pecunia = '/home/valentin/projects/pecunia-oss'
+    triage = '/home/valentin/projects/triage-hub'
+    reuse = (
+        (f'yeo-key "Jev for Triage Openrouter" credential', pecunia, True),
+        (f'yeo-key --env "Jev for Triage Openrouter" -- node run.js', pecunia, True),
+        (f'yeo-key "Deepseek Platform only for Pi Durable" credential', pecunia, True),
+        (f'yeo-key-set "Jev for Triage Openrouter" credential', pecunia, True),
+        (f'cd {pecunia} && yeo-key "Jev for Triage Openrouter" credential', None, True),
+        ('yeo-key "OpenRouter API Key - Pecunia Jev only" credential', pecunia, False),
+        ('yeo-key "Jev for Triage Openrouter" credential', triage, False),
+        ('yeo-key "Triage Hub Wazig" credential', triage, False),
+        ('yeo-key --env "Yeoux Site Share" -- cmd', pecunia, False),
+        ('yeo-key "Deepgram" credential', pecunia, False),
+        ('yeo-key --list', pecunia, False),
+        ('yeo-key "Jev for Triage Openrouter" credential', '/home/valentin', False),
+    )
+    for command, directory, blocked in reuse:
+        found = secret_storage_block({}, {}, command, directory)
+        if bool(found) != blocked:
+            bad.append(f'dedicated key: {command} in {directory}')
+        elif blocked and 'Triage' in command and not all(
+                word in found for word in ('Secret storage guard', 'triage', 'pecunia',
+                                           'dedicated key')):
+            bad.append(f'dedicated key message: {found}')
     print('secret_storage_guard self-test ok' if not bad
           else f'secret_storage_guard self-test FAILED {bad}')
     return 1 if bad else 0

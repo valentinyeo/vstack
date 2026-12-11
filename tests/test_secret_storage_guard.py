@@ -16,7 +16,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'hooks'))
 from secret_storage_guard import (SECRET_STORAGE_MESSAGE, has_literal_secret,  # noqa: E402
-                                  is_secret_target, secret_storage_block)
+                                  is_secret_target, item_scopes, repo_scopes,
+                                  secret_storage_block, yeo_key_item)
 
 # Fake values under test. They are not real keys, so the key scanners ignore them.
 CFAT = 'cfat_1234567890abcdef'  # gitleaks:allow trufflehog:ignore
@@ -71,6 +72,24 @@ ALLOWED_WRITES = (
     ('/tmp/app/.env', 'API_KEY=$MY_KEY'),
     ('tests/test_auth.py', f'GH_TOKEN={GH}'),
     ('~/.config/hypertask-agents/credentials/sessions/foo-token', JWT),
+)
+PECUNIA = '/home/valentin/projects/pecunia-oss'
+TRIAGE = '/home/valentin/projects/triage-hub'
+# VSTA-448: a key dedicated to one app must never cross into another repo.
+REUSED_KEYS = (
+    'yeo-key "Jev for Triage Openrouter" credential',
+    'yeo-key --env "Jev for Triage Openrouter" -- cmd',
+    'yeo-key "Deepseek Platform only for Pi Durable" credential',
+)
+OWN_KEYS = (
+    'yeo-key "OpenRouter API Key - Pecunia Jev only" credential',
+    'yeo-key --env "Yeoux Site Share" -- cmd',
+    'yeo-key "Deepgram" credential',
+    'yeo-key --list',
+)
+TRIAGE_KEYS = (
+    'yeo-key "Jev for Triage Openrouter" credential',
+    'yeo-key "Triage Hub Wazig" credential',
 )
 
 
@@ -128,6 +147,12 @@ class SecretStorageGuard(unittest.TestCase):
         return [{'tool_name': 'Bash', 'tool_input': {'command': command}},
                 {'toolName': 'run_command',
                  'toolCall': {'name': 'run_command', 'args': {'CommandLine': command}}}]
+
+    def shell_in(self, command, cwd):
+        """The same shell call, in a harness that names the working directory."""
+        return [{'tool_name': 'Bash', 'cwd': cwd, 'tool_input': {'command': command, 'cwd': cwd}},
+                {'toolName': 'run_command',
+                 'toolCall': {'name': 'run_command', 'args': {'CommandLine': command, 'cwd': cwd}}}]
 
     def test_literal_secret_writes_are_blocked(self):
         for path, content in BLOCKED_WRITES:
@@ -194,6 +219,41 @@ class SecretStorageGuard(unittest.TestCase):
         data = {'file_path': '/tmp/app/.env', 'content': f'CLOUDFLARE_API_TOKEN={CFAT}'}
         self.assertEqual(secret_storage_block(payload, data, ''), SECRET_STORAGE_MESSAGE)
         self.assertIsNone(secret_storage_block({}, {}, 'yeo-key "Item" credential'))
+
+    def test_a_key_dedicated_to_another_app_is_denied(self):
+        for command in REUSED_KEYS:
+            for payload in self.shell_in(command, PECUNIA):
+                self.assert_denied(payload, f'{command} in pecunia')
+
+    def test_cross_project_reuse_is_caught_after_a_cd(self):
+        command = f'cd {PECUNIA} && yeo-key "Jev for Triage Openrouter" credential'
+        for payload in self.shell(command):
+            self.assert_denied(payload, command)
+
+    def test_a_dedicated_or_shared_key_is_allowed(self):
+        for command in OWN_KEYS:
+            for payload in self.shell_in(command, PECUNIA):
+                self.assert_allowed(payload, f'{command} in pecunia')
+        for command in TRIAGE_KEYS:
+            for payload in self.shell_in(command, TRIAGE):
+                self.assert_allowed(payload, f'{command} in triage')
+
+    def test_unit_scopes(self):
+        self.assertEqual(item_scopes('Jev for Triage Openrouter'), {'triage'})
+        self.assertEqual(item_scopes('Deepseek Platform only for Pi Durable'), {'pi-durable'})
+        self.assertEqual(item_scopes('OpenRouter API Key - Pecunia Jev only'), {'pecunia'})
+        self.assertEqual(item_scopes('Yeoux Site Share'), set())
+        self.assertEqual(item_scopes('Deepgram'), set())
+        self.assertEqual(repo_scopes('/tmp/pecunia-wt-1'), {'pecunia'})
+        self.assertEqual(repo_scopes('/home/valentin/projects/triage-hub'), {'triage'})
+        self.assertEqual(repo_scopes('/home/valentin'), set())
+        self.assertEqual(yeo_key_item('yeo-key', ['--env', 'Shared', '--', 'cmd']), 'Shared')
+        self.assertIsNone(yeo_key_item('yeo-key', ['--list']))
+        self.assertEqual(yeo_key_item('yeo-key-set', ['--vault', 'Yeo UX Agents', 'Item']), 'Item')
+
+    def test_skill_and_rule_table_anchor_the_dedicated_key_rule(self):
+        self.assertIn('dedicated key', SKILL.read_text().lower())
+        self.assertIn('tests/test_secret_storage_guard.py', RULES.read_text())
 
     def test_skill_and_rule_table_document_it(self):
         skill = SKILL.read_text()
