@@ -49,6 +49,19 @@ STALE_KEY_CACHE_MESSAGE = (
     'Run `yeo-key-refresh` (or `yeo-key-refresh "<Item>"`) and re-check with `yeo-key` before '
     'reporting a key missing from 1Password.'
 )
+# VSTA-453: OpenRouter models launch after training cutoffs, so a slug guessed from memory is
+# usually wrong, and Jev Router's only correct slug is `typesafe/jev-router`.
+JEV_ROUTER_MESSAGE = (
+    'Secret storage guard: Jev Router\'s exact OpenRouter model ID is "typesafe/jev-router" '
+    '(verify live slugs at https://openrouter.ai/api/v1/models; never guess a Jev slug or '
+    'substitute another model on a Jev-only key).'
+)
+# A guessed Jev slug: `typesafe/` is not in the optional prefix list, so the real ID never matches.
+WRONG_JEV_SLUG = re.compile(
+    r'(["\'])(?:(?:openrouter|jev|anthropic|google|openai|deepseek)/)?jev[-_]router\1', re.I)
+MODEL_FIELD = re.compile(r'"model"\s*:\s*"([^"]+)"', re.I)
+DOC_SUFFIXES = ('.md', '.txt', '.rst')
+JEV_ROUTER_SLUG = 'typesafe/jev-router'
 # Canonical project family -> the lowercase aliases that name it in a path or an item title.
 PROJECT_SCOPES = {
     'pecunia': ('pecunia', 'pecunia oss'),
@@ -136,6 +149,20 @@ def is_secret_target(path):
                 or '.spec.' in part or (part.startswith('test_') and part.endswith('.py'))):
             return False
     return bool(SECRET_BASENAME.search(name))
+
+
+def is_test_or_doc_path(path):
+    """True for a doc or a test, where a model slug may legitimately appear as an example."""
+    if not isinstance(path, str) or not path.strip():
+        return False
+    text = path.strip().strip('"\'').replace('\\', '/').lower()
+    if text.endswith(DOC_SUFFIXES):
+        return True
+    for part in (item for item in text.split('/') if item):
+        if (part in SKIP_PARTS or 'fixture' in part or 'mock' in part or '.test.' in part
+                or '.spec.' in part or part.startswith('test_')):
+            return True
+    return False
 
 
 def literal_value(value):
@@ -436,6 +463,9 @@ def secret_storage_block(payload, data, command, cwd=None):
         path = next((values[key] for key in PATH_KEYS if isinstance(values.get(key), str)), None)
         if path and is_secret_target(path) and has_literal_secret(written_text(values)):
             return SECRET_STORAGE_MESSAGE
+        if (path and not is_test_or_doc_path(path)
+                and WRONG_JEV_SLUG.search(written_text(values))):
+            return JEV_ROUTER_MESSAGE
         return None
     if not isinstance(command, str) or not command.strip():
         return None
@@ -486,6 +516,11 @@ def secret_storage_block(payload, data, command, cwd=None):
                     return DEDICATED_KEY_MESSAGE.format(
                         item=item, item_scope=', '.join(sorted(dedicated)),
                         repo_scope=', '.join(sorted(current)))
+                # On a Jev-only key the only correct model is the live `typesafe/jev-router`.
+                if re.search(r'\bjev\b', normalized(item)) and any(
+                        model.strip() and model.strip().lower() != JEV_ROUTER_SLUG
+                        for model in MODEL_FIELD.findall(command)):
+                    return JEV_ROUTER_MESSAGE
         if name == 'yeo-key' and any(word.split('=')[0] == '--print' for word in rest):
             return SECRET_PRINT_MESSAGE
         if name == 'op':
@@ -675,6 +710,31 @@ def self_test():
                      'reporting a key missing from 1Password.'):
             if stale_key_cache_block(text, {}) is not None:
                 bad.append(f'cache guard blocks normal 1Password prose: {text}')
+    # VSTA-453: a guessed Jev slug, or another model on a Jev-only key, is denied.
+    jev_writes = (
+        ('/tmp/app/sorter.ts', 'const model = "jev-router";', JEV_ROUTER_MESSAGE),
+        ('/tmp/app/sorter.ts', 'const model = "openrouter/jev-router";', JEV_ROUTER_MESSAGE),
+        ('/tmp/app/sorter.ts', f'const model = "{JEV_ROUTER_SLUG}";', None),
+        ('tests/test_sorter.py', 'const model = "jev-router";', None),
+        ('docs/notes.md', 'const model = "jev-router";', None),
+    )
+    for path, content, expected in jev_writes:
+        found = secret_storage_block({'toolName': 'Write'}, {'file_path': path, 'content': content},
+                                     '')
+        if found != expected:
+            bad.append(f'jev write: {path} {content}')
+    jev_keys = 'OpenRouter API Key - Pecunia Jev only'
+    jev_commands = (
+        (f'yeo-key --env "{jev_keys}" -- app \'{{"model":"google/gemini-2.5-flash"}}\'',
+         JEV_ROUTER_MESSAGE),
+        (f'yeo-key --env "{jev_keys}" -- app \'{{"model":"{JEV_ROUTER_SLUG}"}}\'', None),
+        ('yeo-key --env "OpenRouter API Key - Softwar Factory" -- app '
+         '\'{"model":"google/gemini-2.5-flash"}\'', None),
+    )
+    for command, expected in jev_commands:
+        found = secret_storage_block({}, {}, command)
+        if found != expected:
+            bad.append(f'jev key: {command} -> {found}')
     print('secret_storage_guard self-test ok' if not bad
           else f'secret_storage_guard self-test FAILED {bad}')
     return 1 if bad else 0

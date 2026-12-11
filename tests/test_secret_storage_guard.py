@@ -16,10 +16,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'hooks'))
-from secret_storage_guard import (SECRET_STORAGE_MESSAGE, STALE_KEY_CACHE_MESSAGE,  # noqa: E402
-                                  has_literal_secret, is_secret_target, item_scopes,
-                                  repo_scopes, secret_storage_block, stale_key_cache_block,
-                                  yeo_key_item)
+from secret_storage_guard import (JEV_ROUTER_MESSAGE, SECRET_STORAGE_MESSAGE,  # noqa: E402
+                                  STALE_KEY_CACHE_MESSAGE, has_literal_secret, is_secret_target,
+                                  item_scopes, repo_scopes, secret_storage_block,
+                                  stale_key_cache_block, yeo_key_item)
 
 # Fake values under test. They are not real keys, so the key scanners ignore them.
 CFAT = 'cfat_1234567890abcdef'  # gitleaks:allow trufflehog:ignore
@@ -104,6 +104,27 @@ SERVICE_ACCOUNT_KEYS = (
     f'yeo-key --env "{SERVICE_ACCOUNT}" -- node run.js',
 )
 COMPANY_KEY = 'yeo-key "Hypertask Billing only" credential'
+# VSTA-453: OpenRouter slugs must be read live, and a Jev-only key has exactly one model.
+CATALOG = 'https://openrouter.ai/api/v1/models'
+JEV_ITEM = 'OpenRouter API Key - Pecunia Jev only'
+GEMINI = 'google/gemini-2.5-flash'
+OTHER_ITEM = 'OpenRouter API Key - Softwar Factory'
+
+
+def shell_payloads(command):
+    """The harness shapes for one shell command."""
+    return [{'tool_name': 'Bash', 'tool_input': {'command': command}},
+            {'toolName': 'run_command',
+             'toolCall': {'name': 'run_command', 'args': {'CommandLine': command}}}]
+
+
+def write_payloads(path, content):
+    """The harness shapes for one file write."""
+    data = {'path': path, 'content': content, 'cwd': '/tmp'}
+    return [{'tool_name': 'write_file', 'tool_input': dict(data)},
+            {'toolName': 'write_file', 'toolCall': {'name': 'write_file', 'args': dict(data)}},
+            {'toolName': 'Write',
+             'tool_input': {'Path': path, 'Content': content, 'cwd': '/tmp'}}]
 
 
 class SecretStorageGuard(unittest.TestCase):
@@ -329,6 +350,72 @@ class SecretStorageGuard(unittest.TestCase):
         self.assertIn('yeo-key-refresh', (ROOT / 'install').read_text())
         self.assertIn('yeo-key-refresh', (ROOT / 'tests/install.sh').read_text())
         self.assertLessEqual(len(RULES.read_bytes()), 4096)
+
+
+class JevRouterCatalog(unittest.TestCase):
+    """VSTA-453: read OpenRouter slugs live, and never guess a slug on a Jev-only key."""
+
+    def check(self, payloads, blocked, label):
+        """Every harness and worker lane agrees on this verdict."""
+        env = {key: value for key, value in os.environ.items()
+               if key not in ('PLAN_PICK_WORKER', 'MULTIBOT_SESSION_ID')}
+        for worker in (False, True):
+            for harness in ('claude', 'codex', 'agy'):
+                for payload in payloads:
+                    result = subprocess.run(
+                        [sys.executable, str(PACER), '--harness', harness],
+                        input=json.dumps(payload), capture_output=True, text=True, timeout=20,
+                        env={**env, 'PLAN_PICK_WORKER': '1'} if worker else env)
+                    output = result.stdout + result.stderr
+                    with self.subTest(label=label, harness=harness, worker=worker):
+                        if harness == 'agy':
+                            decision = json.loads(result.stdout or '{}').get('decision')
+                            self.assertEqual(decision, 'deny' if blocked else 'allow', output)
+                        else:
+                            self.assertEqual(result.returncode, 2 if blocked else 0, output)
+
+    def test_a_free_catalog_get_is_allowed_on_every_harness(self):
+        for command in (f'curl -fsS {CATALOG}', f'curl {CATALOG}?limit=500',
+                        f'curl -X GET {CATALOG}', f'curl -s {CATALOG} -H "Authorization: Bearer x"'):
+            self.check(shell_payloads(command), False, command)
+
+    def test_openrouter_posts_and_bodies_stay_blocked(self):
+        for command in (f'curl -X POST {CATALOG}', f'curl -XPOST {CATALOG}',
+                        f"curl -d '{{}}' {CATALOG}", f'curl --json "{{}}" {CATALOG}',
+                        'curl -X POST https://openrouter.ai/api/v1/chat/completions',
+                        'curl https://api.openai.com/v1/models'):
+            self.check(shell_payloads(command), True, command)
+
+    def test_a_guessed_jev_slug_is_denied_and_the_real_one_passes(self):
+        for content in ('const model = "jev-router";', "const model = 'jev-router';",
+                        'const model = "openrouter/jev-router";'):
+            self.check(write_payloads('/tmp/app/sorter.ts', content), True, content)
+        self.check(write_payloads('/tmp/app/sorter.ts', 'const model = "typesafe/jev-router";'),
+                   False, 'typesafe/jev-router write')
+
+    def test_docs_and_tests_may_name_a_slug_as_an_example(self):
+        for path in ('tests/test_sorter.py', 'docs/notes.md', 'README.md',
+                     '/tmp/app/sorter.spec.ts'):
+            self.check(write_payloads(path, 'const model = "jev-router";'), False, path)
+
+    def test_another_model_on_a_jev_only_key_is_denied(self):
+        for command in (f'yeo-key --env "{JEV_ITEM}" -- app \'{{"model":"{GEMINI}"}}\'',
+                        f'yeo-key --env "{JEV_ITEM}" -- app \'{{"model":"jev-router"}}\'',
+                        'yeo-key --env "Jev for Triage Openrouter" -- node app.js '
+                        f'\'{{"model":"{GEMINI}"}}\''):
+            self.check(shell_payloads(command), True, command)
+        for command in (f'yeo-key --env "{JEV_ITEM}" -- app \'{{"model":"typesafe/jev-router"}}\'',
+                        f'yeo-key --env "{OTHER_ITEM}" -- app \'{{"model":"{GEMINI}"}}\''):
+            self.check(shell_payloads(command), False, command)
+
+    def test_the_guards_and_docs_anchor_the_router(self):
+        guessed = secret_storage_block({'toolName': 'Write'},
+                                       {'file_path': '/tmp/app/sorter.ts',
+                                        'content': 'const model = "jev-router";'}, '')
+        self.assertEqual(guessed, JEV_ROUTER_MESSAGE)
+        self.assertIn('typesafe/jev-router', SKILL.read_text())
+        self.assertIn(CATALOG, SKILL.read_text())
+        self.assertIn('typesafe/jev-router', RULES.read_text())
 
 
 class YeoKeyRefresh(unittest.TestCase):

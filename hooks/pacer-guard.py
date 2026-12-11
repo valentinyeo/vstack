@@ -274,6 +274,22 @@ def paid_provider(rest):
     return None
 
 
+OPENROUTER_CATALOG = re.compile(r'^https?://(?:www\.)?openrouter\.ai/api/v1/models(?:\?[^\s]*)?$')
+CURL_BODY = ('-d', '--data', '--data-raw', '--data-binary', '--data-urlencode', '--json',
+             '-F', '--form', '-T', '--upload-file')
+
+
+def openrouter_catalog_read(rest):
+    """True only for a free, body-less GET of OpenRouter's public model catalog."""
+    hosts = [arg for arg in rest if PAID_HOSTS.search(arg)]
+    methods = [rest[i + 1] if arg in ('-X', '--request') and i + 1 < len(rest) else
+               re.sub(r'^(?:--request=|-X)', '', arg) for i, arg in enumerate(rest)
+               if arg in ('-X', '--request') or re.match(r'--request=|-X', arg)]
+    return (bool(hosts) and all(OPENROUTER_CATALOG.match(arg) for arg in hosts)
+            and not any(arg in CURL_BODY for arg in rest)
+            and all(method.upper() in ('GET', 'HEAD') for method in methods))
+
+
 def paid_api_block(command, depth=0):
     """A direct pay-per-use AI API call; workers are not exempt, run-verifier is."""
     if depth > 4 or not isinstance(command, str):
@@ -290,7 +306,8 @@ def paid_api_block(command, depth=0):
         if name == 'run-verifier' or script == 'run-verifier' or any(arg in HELP_FLAGS for arg in rest):
             continue
         if (name in HTTP_TOOLS or name.startswith('python')) and any(PAID_HOSTS.search(arg) for arg in rest):
-            return PAID_API_MESSAGE
+            if not openrouter_catalog_read(rest):
+                return PAID_API_MESSAGE
         if paid_provider(rest):
             return PAID_API_MESSAGE
     return None
@@ -824,6 +841,10 @@ def main():
         assert yeoshare_markdown_block('yeoshare --report page.html') is None
         assert yeoshare_markdown_block('yeoshare --delete https://yeoux.net/reports/old.md') is None
         paid_api_self_test()
+        # VSTA-453: the free public catalog GET reads; a POST or a body stays blocked.
+        assert paid_api_block('curl -fsS https://openrouter.ai/api/v1/models') is None
+        assert paid_api_block('curl -X POST https://openrouter.ai/api/v1/models') == PAID_API_MESSAGE
+        assert paid_api_block('curl -d "{}" https://openrouter.ai/api/v1/models') == PAID_API_MESSAGE
         build_infra_self_test()
         assert new_project_scaffold_block('npx create-next-app my-app') == STACK_COMMAND_MESSAGE
         assert new_project_scaffold_block('cargo init') is None
