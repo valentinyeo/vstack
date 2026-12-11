@@ -22,6 +22,7 @@ DOC_PATH = re.compile(r'(?:\./|(?:scripts|hooks|skills|tools|bin)/)[\w./@+-]+')
 DOC_EXEC = re.compile(r'[\w./@+-]+\.(?:py|sh|bash|mjs|cjs|js|ts|rb|exe)')
 DOC_CLI = re.compile(r'^\s*([a-z][a-z0-9]*(?:-[a-z0-9]+)+)\s+\S')
 # Tool calls worth a repo walk: verify work, hosted CI reads and pushes.
+CI_BUILD_VERIFY = re.compile(r'\b(?:pnpm\s+(?:install|build|test|--filter\b[^\n]*\bbuild)|npm\s+(?:ci|install|run\s+build)|cargo\s+(?:build|test))\b', re.I)
 QUICK = re.compile(r'verif(?:y|ier)|evidence|ci-log|premise|formal|check-invariants|tlc2\.tlc|\b(?:tlc|tla|quint|kani|alloy|z3)\b'
                    r'|hypertask|multibotd|\.audit|ship-ready-check|skill-validate|--self-test|\bgh\s+run\b|\bgh\s+api\b'
                    r'|\bgit\s+push\b|(?:scripts|hooks|skills|tools)/[\w./@+-]+', re.I)
@@ -187,6 +188,15 @@ def documented_commands(skill):
 def current_branch(repo):
     branch = git(repo, 'rev-parse', '--abbrev-ref', 'HEAD')
     return '' if branch in ('', 'HEAD') else branch
+
+
+def pr_branch_push(repo, name, args):
+    """A push to a non-default branch, where hosted CI runs the build."""
+    if name != 'git' or 'push' not in args[1:] or current_branch(repo) in ('', 'main', 'master'):
+        return False
+    tail = args[args.index('push', 1) + 1:]
+    return not any(a in ('main', 'master') or a.endswith((':main', ':master'))
+                   for a in tail if not a.startswith('-'))
 
 
 def evidence_command(command):
@@ -718,10 +728,14 @@ def verification_usage_block(payload, data, command, cwd):
                         '. Add/update their feature map rows via /maintain-verification-skill in this PR.')
         for skill, text in texts.items():
             touched = sorted(p for p in changed if p != str(skill.relative_to(repo)) and referenced(p, text))
-            relevant = formal_skills(repo) if skill in formal_skills(repo) else verify_skills(repo)
-            if touched and str(skill.relative_to(repo)) not in changed and not (set(relevant) & runs):
-                maintain = '/maintain-formal-verification-skill' if skill in formal_skills(repo) else '/maintain-verification-skill'
-                return f'Verified-code drift: {", ".join(touched)}. Run {maintain} for {skill.relative_to(repo)} or rerun its verification on the current HEAD tree.'
+            is_formal = skill in formal_skills(repo)
+            relevant = formal_skills(repo) if is_formal else verify_skills(repo)
+            owner_dir = next((str(v.parent.relative_to(repo)) + '/' for v in verify_skills(repo) if skill == v or v.parent in skill.parents), None)
+            maintained = str(skill.relative_to(repo)) in changed or (owner_dir is not None and any(p.startswith(owner_dir) for p in changed))
+            ci_push = not is_formal and pr_branch_push(repo, name, args) and any(
+                CI_BUILD_VERIFY.search(texts.get(v) or v.read_text(errors='replace')) for v in relevant)
+            if touched and not maintained and not ci_push and not (set(relevant) & runs):
+                return f'Verified-code drift: {", ".join(touched)}. Run /maintain-{"formal-" if is_formal else ""}verification-skill for {skill.relative_to(repo)} or rerun its verification on the current HEAD tree.'
     for repo in pushes:
         record_push(payload, repo)
     return None

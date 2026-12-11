@@ -380,6 +380,44 @@ class VerificationUsage(unittest.TestCase):
                 self.assertFalse(self.hook('claude', read=artifact, session=session, extra=extra)[0])
                 self.assertFalse(self.hook('claude', 'git push', session=session, extra=extra)[0])
 
+    def test_sibling_feature_map_update_satisfies_shared_code_drift(self):
+        hub = '.claude/skills/verify-app/features/hub.md'
+        chats = '.claude/skills/verify-app/features/chats.md'
+        page = 'apps/web/src/features/page.ts'
+        for path in (hub, chats):
+            self.write(path, f'{page}\n')
+        self.commit()
+        self.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+        self.write(page, 'export const page = 1;\n')
+        self.read_both()
+        blocked, why = self.hook('claude', 'git push')
+        self.assertTrue(blocked, why)
+        self.assertIn('Verified-code drift', why)
+        self.assertIn('chats.md', why)
+        self.write(hub, f'{page}\nMaintained the shared page row.\n')
+        blocked, why = self.hook('claude', 'git push')
+        self.assertFalse(blocked, why)
+
+    def test_ci_build_verify_allows_pr_branch_push_but_not_merge_done_or_formal_drift(self):
+        page = 'apps/web/src/features/page.ts'
+        self.write(VERIFY, (self.repo / VERIFY).read_text()
+                   + '\npnpm install\npnpm --filter @sf-companion/web build\n')
+        self.write(MAP, f'{page}\n')
+        self.commit()
+        self.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+        self.git('checkout', '-qb', 'feat/dropdown')
+        self.write(page, 'export const page = 1;\n')
+        self.read_both()
+        self.assertFalse(self.hook('claude', 'git push origin feat/dropdown')[0])
+        for command in ('git push origin HEAD:main', 'git push origin main',
+                        'gh pr merge 1 --squash',
+                        'hypertask task move VSTA-1 --section Done'):
+            blocked, why = self.hook('claude', command)
+            self.assertTrue(blocked, (command, why))
+        self.write('core.py', 'drifted invariant\n')
+        blocked, why = self.hook('claude', 'git push origin feat/dropdown')
+        self.assertTrue(blocked, why)
+        self.assertIn('/maintain-formal-verification-skill', why)
 
 
 if __name__ == '__main__':
