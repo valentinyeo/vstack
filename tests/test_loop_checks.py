@@ -255,6 +255,18 @@ class LoopChecks(unittest.TestCase):
         self.assertEqual(self.board_calls(),
                          ['--board 13556 --label Vstack Maintainer --token-file /tmp/jwt'])
 
+    def test_board_forwards_owner_and_keeps_its_exit_code(self):
+        self.board_result(1)
+        result = self.run_loop('check', 'board', '--board', '13556',
+                               '--owner', 'Vstack Maintainer')
+        self.assertEqual((result.returncode, result.stdout), (1, ''))
+        self.assertEqual(self.board_calls(), ['--board 13556 --owner Vstack Maintainer'])
+        self.board_result(0, 'todo VSTA-1: card\n')
+        result = self.run_loop('check', 'board', '--board', '13556',
+                               '--owner', 'Vstack Maintainer')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), 'todo VSTA-1: card')
+
     def test_board_error_is_broken(self):
         self.board_result(2, '', 'board-check: no board token\n')
         result = self.run_loop('check', 'board', '--board', '13556')

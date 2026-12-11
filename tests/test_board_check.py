@@ -176,6 +176,67 @@ class BoardCheckTest(unittest.TestCase):
         self.assertEqual([row['key'] for row in found['todo']], ['VSTA-3'])
         self.assertEqual(found['stale_doing'], [])
 
+    def test_assignee_names_reads_strings_and_nested_objects(self):
+        self.assertEqual(m.assignee_names(None), set())
+        self.assertEqual(m.assignee_names([' Vstack Maintainer ', '', '  ']),
+                         {'vstack maintainer'})
+        self.assertEqual(m.assignee_names([{'displayName': 'Vstack Maintainer'},
+                                           {'name': 'yeoux.net'},
+                                           {'agentDisplayName': 'Bot'},
+                                           {'agent': {'displayName': 'Nested'}}]),
+                         {'vstack maintainer', 'yeoux.net', 'bot', 'nested'})
+        self.assertEqual(m.assignee_names([{'agent': 'not-a-dict'}, {'displayName': ''}]), set())
+
+    def test_without_owner_every_assignee_is_kept(self):
+        # Backwards compatible: no --owner means other agents' cards still wake.
+        cards = [card('VSTA-1', 'Todo', assignees=[{'displayName': 'yeoux.net'}]),
+                 card('VSTA-2', 'Todo', assignees=[{'displayName': 'Vstack Maintainer'}]),
+                 card('VSTA-3', 'Todo')]
+        found = self.found(cards)
+        self.assertEqual([row['key'] for row in found['todo']], ['VSTA-1', 'VSTA-2', 'VSTA-3'])
+
+    def test_owner_keeps_unassigned_cards_and_skips_other_owners(self):
+        cards = [card('VSTA-1', 'Todo'),
+                 card('VSTA-2', 'Todo', assignees=[{'displayName': 'Vstack Maintainer'}]),
+                 card('VSTA-3', 'Todo', assignees=[{'displayName': 'vstack maintainer'}]),
+                 card('VSTA-4', 'Todo', assignees=[{'agent': {'displayName': 'Vstack Maintainer'}}]),
+                 card('VSTA-5', 'Todo', assignees=[{'displayName': 'yeoux.net'},
+                                                   {'displayName': 'Vstack Maintainer'}]),
+                 card('VSTA-6', 'Todo', assignees=[{'displayName': 'yeoux.net'}]),
+                 card('VSTA-7', 'Todo', assignees=[{'displayName': 'VSTACK MAINTAINER'}])]
+        found = self.found(cards, owners=['Vstack Maintainer'])
+        self.assertEqual([row['key'] for row in found['todo']],
+                         ['VSTA-1', 'VSTA-2', 'VSTA-3', 'VSTA-4', 'VSTA-5', 'VSTA-7'])
+
+    def test_owner_filter_also_applies_to_doing_and_review(self):
+        cards = [card('VSTA-1', 'Doing', assignees=[{'name': 'Vstack Maintainer'}]),
+                 card('VSTA-2', 'Doing', assignees=[{'displayName': 'yeoux.net'}]),
+                 card('VSTA-3', 'AI Review', assignees=[{'displayName': 'yeoux.net'}])]
+        found = self.found(cards, owners=['vstack maintainer'])
+        self.assertEqual([row['key'] for row in found['stale_doing']], ['VSTA-1'])
+        self.assertEqual(found['needs_review'], [])
+
+    def test_owner_flag_keeps_and_skips_cards(self):
+        code, out, _ = self.run_main(
+            ['--board', '1', '--token-file', str(self.token), '--owner', 'Vstack Maintainer'],
+            cards=[('VSTA-1', 'Todo', {'assignees': [{'displayName': 'yeoux.net'}]}),
+                   ('VSTA-2', 'Todo', {'assignees': [{'displayName': 'Vstack Maintainer'}]}),
+                   ('VSTA-3', 'Todo')])
+        self.assertEqual(code, 0)
+        self.assertIn('todo VSTA-2', out)
+        self.assertIn('todo VSTA-3', out)
+        self.assertNotIn('VSTA-1', out)
+
+    def test_owner_flag_is_repeatable(self):
+        code, out, _ = self.run_main(
+            ['--board', '1', '--token-file', str(self.token),
+             '--owner', 'Vstack Maintainer', '--owner', 'yeoux.net'],
+            cards=[('VSTA-1', 'Todo', {'assignees': [{'displayName': 'yeoux.net'}]}),
+                   ('VSTA-2', 'Todo', {'assignees': [{'displayName': 'Other Bot'}]})])
+        self.assertEqual(code, 0)
+        self.assertIn('todo VSTA-1', out)
+        self.assertNotIn('VSTA-2', out)
+
     def test_clean_board_exits_one_and_says_nothing(self):
         code, out, err = self.run_main(['--board', '1', '--token-file', str(self.token)],
                                        cards=[('VSTA-1', 'Done')])

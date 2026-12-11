@@ -162,6 +162,37 @@ def selected(task, include, exclude):
     return not (exclude and names & exclude)
 
 
+def assignee_names(assignees):
+    """Casefolded names of everyone on a card, from strings or nested objects."""
+    names = set()
+    for item in assignees or ():
+        if isinstance(item, str):
+            text = item.strip().casefold()
+            if text:
+                names.add(text)
+            continue
+        if not isinstance(item, dict):
+            continue
+        agent = item.get('agent')
+        candidates = [item.get('displayName'), item.get('name'), item.get('agentDisplayName'),
+                      agent.get('displayName') if isinstance(agent, dict) else None]
+        for candidate in candidates:
+            text = str(candidate or '').strip().casefold()
+            if text:
+                names.add(text)
+    return names
+
+
+def owned_by(task, owners):
+    """Keep unassigned cards and cards with a matching owner; skip other owners' cards."""
+    if not owners:
+        return True
+    names = assignee_names(task.get('assignees'))
+    if not names:
+        return True
+    return bool(names & owners)
+
+
 def open_blocker(row):
     """`task list` sends only open blockers; a done or blocked row still counts as shut."""
     return isinstance(row, dict) and not row.get('sectionIsDone') and row.get('status') in (None, '', 'Normal')
@@ -224,16 +255,19 @@ def fetch(board, token, run=None):
 
 
 def check(board, token, include=(), exclude=(), run=None, now=None, leases=None, procs=None,
-          units=None):
+          units=None, owners=()):
     """Group the actionable cards: stale doing, waiting review, and untouched backlog."""
     cards = fetch(board, token, run)
     now = time.time() if now is None else now
     units = running_units() if units is None else units
     include, exclude = label_forms(include), label_forms(exclude)
+    owners = {str(item).strip().casefold() for item in (owners or ()) if str(item).strip()}
     found = {'stale_doing': [], 'needs_review': [], 'todo': []}
     for task in cards:
         key = str(task.get('ticketNumber') or '').strip()
         if not key or skip(task) or not selected(task, include, exclude):
+            continue
+        if not owned_by(task, owners):
             continue
         column = section_name(task)
         kind = ('stale_doing' if column in STALE else 'needs_review' if column in REVIEW
@@ -275,11 +309,15 @@ def main(argv=None):
     parser.add_argument('--board', required=True, help='Hypertask board (project) id')
     parser.add_argument('--label', action='append', default=[], help='keep only cards with this label')
     parser.add_argument('--exclude-label', action='append', default=[], help='drop cards with this label')
+    parser.add_argument('--owner', action='append', default=[],
+                        help='keep unassigned cards and cards assigned to this owner; '
+                             'skip cards assigned only to other owners')
     parser.add_argument('--token-file', help='file holding a board JWT')
     parser.add_argument('--json', action='store_true', help='machine-readable output')
     args = parser.parse_args(argv)
     try:
-        found = check(args.board, load_token(args), args.label, args.exclude_label)
+        found = check(args.board, load_token(args), args.label, args.exclude_label,
+                      owners=args.owner)
     except CheckError as error:
         print(f'board-check: {error}', file=sys.stderr)
         return 2
