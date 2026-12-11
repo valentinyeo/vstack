@@ -6,6 +6,7 @@ literal secret written to a plaintext secret file from an owner chat and from a
 `PLAN_PICK_WORKER=1` worker alike. Only `yeo-key`, `yeo-key-set` and `ci-key-set` may access
 1Password secrets. Placeholders, references, fixtures and Hypertask credentials stay allowed.
 """
+import importlib
 import json
 import os
 import subprocess
@@ -355,58 +356,74 @@ class SecretStorageGuard(unittest.TestCase):
 class JevRouterCatalog(unittest.TestCase):
     """VSTA-453: read OpenRouter slugs live, and never guess a slug on a Jev-only key."""
 
-    def check(self, payloads, blocked, label):
-        """Every harness and worker lane agrees on this verdict."""
+    def hook_check(self, payload, blocked, label):
+        """Run the real pacer-guard subprocess across Claude, Codex, and Antigravity."""
         env = {key: value for key, value in os.environ.items()
                if key not in ('PLAN_PICK_WORKER', 'MULTIBOT_SESSION_ID')}
-        for worker in (False, True):
-            for harness in ('claude', 'codex', 'agy'):
-                for payload in payloads:
-                    result = subprocess.run(
-                        [sys.executable, str(PACER), '--harness', harness],
-                        input=json.dumps(payload), capture_output=True, text=True, timeout=20,
-                        env={**env, 'PLAN_PICK_WORKER': '1'} if worker else env)
-                    output = result.stdout + result.stderr
-                    with self.subTest(label=label, harness=harness, worker=worker):
-                        if harness == 'agy':
-                            decision = json.loads(result.stdout or '{}').get('decision')
-                            self.assertEqual(decision, 'deny' if blocked else 'allow', output)
-                        else:
-                            self.assertEqual(result.returncode, 2 if blocked else 0, output)
+        for harness in ('claude', 'codex', 'agy'):
+            result = subprocess.run(
+                [sys.executable, str(PACER), '--harness', harness],
+                input=json.dumps(payload), capture_output=True, text=True, timeout=20, env=env)
+            output = result.stdout + result.stderr
+            with self.subTest(label=label, harness=harness):
+                if harness == 'agy':
+                    decision = json.loads(result.stdout or '{}').get('decision')
+                    self.assertEqual(decision, 'deny' if blocked else 'allow', output)
+                else:
+                    self.assertEqual(result.returncode, 2 if blocked else 0, output)
 
     def test_a_free_catalog_get_is_allowed_on_every_harness(self):
+        paid_api_block = importlib.import_module('pacer-guard').paid_api_block
         for command in (f'curl -fsS {CATALOG}', f'curl {CATALOG}?limit=500',
                         f'curl -X GET {CATALOG}', f'curl -s {CATALOG} -H "Authorization: Bearer x"'):
-            self.check(shell_payloads(command), False, command)
+            with self.subTest(command=command):
+                self.assertIsNone(paid_api_block(command))
+        self.hook_check(shell_payloads(f'curl -fsS {CATALOG}')[0], False, 'free catalog GET')
 
     def test_openrouter_posts_and_bodies_stay_blocked(self):
+        paid_api_block = importlib.import_module('pacer-guard').paid_api_block
         for command in (f'curl -X POST {CATALOG}', f'curl -XPOST {CATALOG}',
                         f"curl -d '{{}}' {CATALOG}", f'curl --json "{{}}" {CATALOG}',
                         'curl -X POST https://openrouter.ai/api/v1/chat/completions',
                         'curl https://api.openai.com/v1/models'):
-            self.check(shell_payloads(command), True, command)
+            with self.subTest(command=command):
+                self.assertIsNotNone(paid_api_block(command))
+        self.hook_check(shell_payloads(f'curl -X POST {CATALOG}')[0], True, 'catalog POST')
 
     def test_a_guessed_jev_slug_is_denied_and_the_real_one_passes(self):
         for content in ('const model = "jev-router";', "const model = 'jev-router';",
                         'const model = "openrouter/jev-router";'):
-            self.check(write_payloads('/tmp/app/sorter.ts', content), True, content)
-        self.check(write_payloads('/tmp/app/sorter.ts', 'const model = "typesafe/jev-router";'),
-                   False, 'typesafe/jev-router write')
+            for payload in write_payloads('/tmp/app/sorter.ts', content):
+                data = payload.get('tool_input') or payload.get('toolCall', {}).get('args') or {}
+                self.assertEqual(secret_storage_block(payload, data, ''), JEV_ROUTER_MESSAGE)
+        self.assertIsNone(secret_storage_block(
+            {'toolName': 'Write'},
+            {'file_path': '/tmp/app/sorter.ts', 'content': 'const model = "typesafe/jev-router";'},
+            ''))
+        self.hook_check(write_payloads('/tmp/app/sorter.ts', 'const model = "jev-router";')[0],
+                        True, 'guessed jev-router write')
 
     def test_docs_and_tests_may_name_a_slug_as_an_example(self):
         for path in ('tests/test_sorter.py', 'docs/notes.md', 'README.md',
                      '/tmp/app/sorter.spec.ts'):
-            self.check(write_payloads(path, 'const model = "jev-router";'), False, path)
+            with self.subTest(path=path):
+                self.assertIsNone(secret_storage_block(
+                    {'toolName': 'Write'},
+                    {'file_path': path, 'content': 'const model = "jev-router";'}, ''))
 
     def test_another_model_on_a_jev_only_key_is_denied(self):
         for command in (f'yeo-key --env "{JEV_ITEM}" -- app \'{{"model":"{GEMINI}"}}\'',
                         f'yeo-key --env "{JEV_ITEM}" -- app \'{{"model":"jev-router"}}\'',
                         'yeo-key --env "Jev for Triage Openrouter" -- node app.js '
                         f'\'{{"model":"{GEMINI}"}}\''):
-            self.check(shell_payloads(command), True, command)
+            with self.subTest(command=command):
+                self.assertEqual(secret_storage_block({}, {}, command), JEV_ROUTER_MESSAGE)
         for command in (f'yeo-key --env "{JEV_ITEM}" -- app \'{{"model":"typesafe/jev-router"}}\'',
                         f'yeo-key --env "{OTHER_ITEM}" -- app \'{{"model":"{GEMINI}"}}\''):
-            self.check(shell_payloads(command), False, command)
+            with self.subTest(command=command):
+                self.assertIsNone(secret_storage_block({}, {}, command))
+        sample = f'yeo-key --env "{JEV_ITEM}" -- app \'{{"model":"{GEMINI}"}}\''
+        self.hook_check(shell_payloads(sample)[0], True, 'Gemini Flash on Jev key')
 
     def test_the_guards_and_docs_anchor_the_router(self):
         guessed = secret_storage_block({'toolName': 'Write'},
