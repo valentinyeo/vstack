@@ -83,7 +83,9 @@ class BoardCheckTest(unittest.TestCase):
         (entry / 'cmdline').write_bytes(b'\0'.join(part.encode() for part in argv) + b'\0')
 
     def run_main(self, argv, cards=()):
-        with mock.patch.object(m, 'fetch', lambda board, token, run=None: [card(*row) for row in cards]), \
+        built = [row if isinstance(row, dict) else card(row[0], row[1], **(row[2] if len(row) > 2 else {}))
+                 for row in cards]
+        with mock.patch.object(m, 'fetch', lambda board, token, run=None: built), \
                 mock.patch.object(m, 'running_units', set):
             out, err = io.StringIO(), io.StringIO()
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
