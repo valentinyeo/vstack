@@ -161,6 +161,81 @@ class MarkdownUploads(unittest.TestCase):
                                 self.assertIn(required, message)
 
 
+def run_command_hook(harness, command, cwd, env):
+    """Run pacer-guard the way one harness does; return (blocked, message)."""
+    if harness == 'agy':
+        payload = {'hookEventName': 'PreToolUse', 'toolName': 'run_command',
+                   'toolCall': {'args': {'command': command}}}
+    elif harness == 'codex':
+        payload = {'hook_event_name': 'PreToolUse', 'tool_name': 'exec_command',
+                   'arguments': {'cmd': command}}
+    else:
+        payload = {'hook_event_name': 'PreToolUse', 'tool_name': 'Bash',
+                   'tool_input': {'command': command}}
+    result = subprocess.run(
+        [sys.executable, str(ROOT / 'hooks/pacer-guard.py'), '--harness', harness],
+        input=json.dumps(payload), text=True, capture_output=True,
+        cwd=cwd, env=env, timeout=15)
+    if harness == 'agy':
+        verdict = json.loads(result.stdout)
+        return verdict['decision'] == 'deny', verdict.get('reason', '')
+    return result.returncode == 2, result.stderr
+
+
+UNSTYLED_CARD = (
+    '<!doctype html><html><head><meta charset="utf-8"><style>'
+    'body{font-family:sans-serif}.card{border:1px solid #ddd;padding:16px}table{border-collapse:collapse}'
+    '</style></head><body><h1>Usage</h1><div class="card"><table><tr><td>Spend</td>'
+    '<td>$12</td></tr></table></div></body></html>'
+)
+
+
+class ReportTemplateUploads(unittest.TestCase):
+    """VSTA-447: `yeoshare --report` must carry the Rat Stack /report-page template."""
+
+    def setUp(self):
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        self.folder = folder
+        self.env = {**os.environ, 'HOME': str(folder), 'PLAN_PICK_WORKER': '1',
+                    'MULTIBOT_SESSION_ID': ''}
+
+    def write(self, name, text):
+        path = self.folder / name
+        path.write_text(text)
+        return path
+
+    def test_unstyled_report_is_blocked_on_every_harness(self):
+        plain = self.write('plain.html', UNSTYLED_CARD)
+        cases = (f'yeoshare --report {plain}', f'cd {self.folder} && yeoshare --report plain.html')
+        for harness in ('claude', 'codex', 'agy'):
+            for command in cases:
+                with self.subTest(harness=harness, command=command):
+                    blocked, message = run_command_hook(harness, command, self.folder, self.env)
+                    self.assertTrue(blocked, message)
+                    for required in ('Unstyled report upload blocked', 'template.html',
+                                     '@layer rat-base'):
+                        self.assertIn(required, message)
+
+    def test_styled_report_from_template_is_allowed_on_every_harness(self):
+        styled = self.write('styled.html', TEMPLATE.read_text())
+        for harness in ('claude', 'codex', 'agy'):
+            for command in (f'yeoshare --report {styled}',
+                            f'yeoshare --report --title "Usage" {styled}'):
+                with self.subTest(harness=harness, command=command):
+                    blocked, message = run_command_hook(harness, command, self.folder, self.env)
+                    self.assertFalse(blocked, message)
+
+    def test_report_targets_other_than_report_are_allowed_on_every_harness(self):
+        plain = self.write('plain.html', UNSTYLED_CARD)
+        for harness in ('claude', 'codex', 'agy'):
+            for command in (f'yeoshare {plain}', f'yeoshare --exploration {plain}',
+                            f'yeoshare --wireframe {plain}'):
+                with self.subTest(harness=harness, command=command):
+                    blocked, message = run_command_hook(harness, command, self.folder, self.env)
+                    self.assertFalse(blocked, message)
+
+
 class SkillText(unittest.TestCase):
     CONTRACT = (
         'yeoux.net',

@@ -16,29 +16,70 @@ YEOUX_MARKDOWN_MESSAGE = (
     'Build a styled Rat Stack HTML page with /report-page '
     '(~/.local/share/vstack/skills/report-page/template.html) and upload the .html file instead.'
 )
+YEOUX_UNSTYLED_REPORT_MESSAGE = (
+    'Unstyled report upload blocked: yeoshare --report requires a Rat Stack HTML page built from '
+    '/report-page (~/.local/share/vstack/skills/report-page/template.html) with @layer rat-base '
+    'and the Software Factory Companion header. Rebuild from template.html before uploading, or '
+    'omit --report only for standalone explorations/wireframes.'
+)
 YEOUX_MARKDOWN_URL = re.compile(
     r'''https?://yeoux\.net/(?:explorations|reports|wireframes)/[^\s)>\]"']+'''
     r'''\.(?:md|markdown)(?:[#?][^\s)>\]"']*)?(?=$|[\s)>\]"']|[.,;!](?:\s|$))''', re.I)
 
 
-def yeoshare_markdown_block(command):
-    """Check positional uploads using the shared shell-group parser."""
+def unstyled_report(path):
+    """True when an existing HTML file lacks the Rat Stack report-page markers."""
+    try:
+        with path.open('rb') as stream:
+            text = stream.read(65536).decode('utf-8', 'replace')
+    except OSError:
+        return False
+    if '@layer rat-base' not in text:
+        return True
+    return 'class="site-nav"' not in text and 'Software Factory Companion' not in text
+
+
+def yeoshare_markdown_block(command, cwd=None):
+    """Block raw Markdown uploads and unstyled --report HTML, using the shell-group parser."""
     from importlib import import_module
+    base = Path(cwd).expanduser() if cwd else Path.cwd()
     for args in import_module('pacer-guard').groups(command):
+        if Path(args[0]).name == 'cd' and len(args) == 2 and args[1] != '-':
+            try:
+                base = (base / Path(args[1]).expanduser()).resolve()
+            except OSError:
+                pass
+            continue
         if Path(args[0]).name != 'yeoshare' or any(
                 flag in args[1:] for flag in ('--delete', '-h', '--help')):
             continue
         values = iter(args[1:])
-        options = True
+        options, is_report, positional = True, False, []
         for arg in values:
             if options and arg == '--':
                 options = False
             elif options and arg in ('--project', '--title', '--date'):
                 next(values, None)
+            elif options and arg == '--report':
+                is_report = True
             elif options and arg.startswith('-'):
                 continue
-            elif arg.strip('\"\'').lower().endswith(('.md', '.markdown')):
+            else:
+                positional.append(arg)
+        for arg in positional:
+            if arg.strip('\"\'').lower().endswith(('.md', '.markdown')):
                 return YEOUX_MARKDOWN_MESSAGE
+        if not is_report:
+            continue
+        for arg in positional:
+            raw = arg.strip('\"\'')
+            if not raw.lower().endswith(('.html', '.htm')):
+                continue
+            target = Path(raw).expanduser()
+            if not target.is_absolute():
+                target = base / target
+            if target.is_file() and unstyled_report(target):
+                return YEOUX_UNSTYLED_REPORT_MESSAGE
     return None
 
 
@@ -285,6 +326,28 @@ def self_test():
                     'yeoshare --project project.md --title title.markdown --date date.md page.html',
                     'yeoshare --title=notes.md --exploration page.html'):
         assert yeoshare_markdown_block(command) is None, command
+    template = Path(__file__).resolve().parents[1] / 'skills/report-page/template.html'
+    with tempfile.TemporaryDirectory() as raw:
+        styled = Path(raw) / 'rat_stack.html'
+        if template.is_file():
+            styled.write_bytes(template.read_bytes())
+        else:
+            styled.write_text('<!doctype html><html><head><style>@layer rat-base {}</style></head>'
+                              '<body><header class="site-nav">Software Factory Companion</header>'
+                              '</body></html>')
+        plain = Path(raw) / 'plain.html'
+        plain.write_text('<!doctype html><html><head><style>body{font-family:sans-serif}</style>'
+                         '</head><body><h1>List</h1></body></html>')
+        # VSTA-447: --report must carry the Rat Stack /report-page template markers.
+        for command in (f'yeoshare --report {plain}',
+                        f'cd {raw} && yeoshare --report plain.html'):
+            assert yeoshare_markdown_block(command) == YEOUX_UNSTYLED_REPORT_MESSAGE, command
+        assert yeoshare_markdown_block('yeoshare --report plain.html',
+                                       cwd=raw) == YEOUX_UNSTYLED_REPORT_MESSAGE
+        assert yeoshare_markdown_block(f'yeoshare --report {styled}') is None
+        for command in (f'yeoshare {plain}', f'yeoshare --exploration {plain}',
+                        f'yeoshare --wireframe {plain}', f'yeoshare --delete {plain}'):
+            assert yeoshare_markdown_block(command) is None, command
     for section in ('explorations', 'reports', 'wireframes'):
         url = f'https://yeoux.net/{section}/a.MARKDOWN?download=1#top'
         assert yeoux_markdown_links(f'[Report]({url})') == [url]

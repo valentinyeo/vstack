@@ -917,7 +917,7 @@ def main():
             return 0
         blocked = isinstance(command, str) and heavy(command)
         # build_infra_block sits outside quota_block, so PLAN_PICK_WORKER=1 workers get no exemption.
-        reason = None if blocked else (yeoshare_markdown_block(command)
+        reason = None if blocked else (yeoshare_markdown_block(command, cwd)
                                        or paid_api_block(command) or gh_api_block(command)
                                        or build_infra_block(command)
                                        or new_project_scaffold_block(command)
