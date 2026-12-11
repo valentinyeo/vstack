@@ -8,7 +8,7 @@ disable-model-invocation: true
 
 One job: put findings on a page a tired reader understands in a minute. The page is built HTML, never markdown shown in a viewer.
 
-Default publish target, for every repo and every agent: **`https://yeoux.net`** through **`yeoshare`**. Explorations, quick HTML drafts (including pstack HTML drafts) and wireframes go up as plain standalone HTML, exactly as written, with no Rat Stack styling or template wrapping. Only a formal report builds from `template.html`. Two exceptions: Hypertask may use its own internal surfaces, and a repo that already has an established client-facing portal keeps that portal (for example Funeral Prints on `crolab.org`).
+Default publish target, for every repo and every agent: **`https://yeoux.net`** through **`yeoshare`**. The hub runs 100% on Rat Stack via **`sf-companion`**. Explorations, quick HTML drafts (including pstack HTML drafts) and wireframes go up as plain standalone HTML, exactly as written, without Rat Stack styling or template wrapping. A formal report builds from `template.html`, and `sf-companion` auto-styles plain `--report` uploads with the Rat Stack header and theme as a safety net. Two exceptions: HT Product Lead / Hypertask agents may use `hypertask.app` and Hypertask's own surfaces, and a repo that already has an established client-facing portal keeps that portal (for example Funeral Prints on `crolab.org`).
 
 Prior art: pstack `technical-writing` covers doc modes and `unslop` cuts AI tells; neither builds and publishes a scannable HTML page. This skill adds that page and its template.
 
@@ -40,11 +40,11 @@ Rules that follow from the pyramid:
    - Optional warning: another div.callout. Method last, two or three sentences.
    A quick HTML draft, an exploration or a wireframe needs none of this: upload the standalone file as written.
 6. **Images inline.** Shrink to about 640px wide JPEG, then embed as base64 so the page is one file. Look at every image yourself before it goes on the page.
-7. **Publish to `https://yeoux.net` with `yeoshare`**, the default hub for every repo and agent:
+7. **Publish to `https://yeoux.net` with `yeoshare`**, the default hub for every repo and agent, running on Rat Stack via `sf-companion`:
    - Explorations and quick HTML drafts: `yeoshare --project <repo> --title "<Title>" <file.html>`
-   - Formal reports: `yeoshare --report --project <repo> --title "<Title>" <file.html>`
+   - Formal reports: `yeoshare --report --project <repo> --title "<Title>" <file.html>` (build from `template.html`; `sf-companion` auto-styles plain uploads as a safety net)
    - Wireframes: `yeoshare --wireframe --project <repo> --title "<Title>" <file.html>`
-   Exceptions only: Hypertask may use its own internal surfaces, and a repo with an established client-facing portal keeps it (Funeral Prints on `crolab.org`). Never leave the page as a local `.html` path, a localhost preview or a throwaway pages site.
+   Exceptions only: HT Product Lead / Hypertask agents may use `hypertask.app` and Hypertask's own surfaces, and a repo with an established client-facing portal keeps it (Funeral Prints on `crolab.org`). Never leave the page as a local `.html` path, a localhost preview or a throwaway pages site.
    Then open the printed URL and check: it loads, images show, it reads well at phone width, dark mode works.
 
 ## Rules

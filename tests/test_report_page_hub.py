@@ -162,20 +162,37 @@ class MarkdownUploads(unittest.TestCase):
 
 
 class SkillText(unittest.TestCase):
+    CONTRACT = (
+        'yeoux.net',
+        'sf-companion',
+        'Rat Stack',
+        'HT Product Lead',
+        'hypertask.app',
+        'auto-styles',
+        'template.html',
+        'yeoshare --wireframe',
+        'crolab.org',
+        'standalone HTML',
+        'without Rat Stack styling',
+    )
+
+    def test_both_skills_state_the_hub_contract(self):
+        for skill in (MODE_SKILL, REPORT_SKILL):
+            text = skill.read_text()
+            for required in self.CONTRACT:
+                with self.subTest(skill=skill.name, required=required):
+                    self.assertIn(required, text)
+
     def test_valentin_mode_names_the_hub_and_its_exceptions(self):
         text = MODE_SKILL.read_text()
-        self.assertIn('yeoux.net', text)
-        self.assertIn('yeoshare --wireframe', text)
-        self.assertIn('crolab.org', text)
+        self.assertIn('yeoshare --report', text)
         self.assertIn('Hypertask', text)
-        self.assertIn('without Rat Stack styling', text)
-        self.assertIn('standalone HTML', text)
+        self.assertIn('primary publish hub', text)
 
     def test_report_page_skill_sends_pages_to_the_hub(self):
         text = REPORT_SKILL.read_text()
-        self.assertIn('yeoux.net', text)
-        self.assertIn('yeoshare --wireframe', text)
-        self.assertIn('crolab.org', text)
+        self.assertIn('yeoshare --report', text)
+        self.assertIn('Publish to `https://yeoux.net`', text)
 
     def test_template_header_links_the_upgraded_menu(self):
         text = TEMPLATE.read_text()
