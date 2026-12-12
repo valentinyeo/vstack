@@ -11,6 +11,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from mission_loop_guard import has_recurring_loop, has_repo_board_login
 from verification_skill_guard import formal_skills, repo_root, verify_skills
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -118,6 +119,36 @@ def git_root(path_str):
 
 DUPLICATE_TAIL = '. Stop, do not edit shared files, and alert Valentin immediately.'
 
+# VSTA-454: a board-owning repo whose session armed only a --once timer goes idle overnight.
+MISSION_LOOP_TAIL = (
+    '\n\nMission loop missing: this repo has a Hypertask board login, and this session has no '
+    'recurring (once=false) agent-loop armed. Arm a recurring board loop '
+    '(`~/.local/bin/agent-loop start --name <repo>-board --session "$MULTIBOT_SESSION_ID" '
+    '--every 5m --max-silent 0 --check "~/.local/bin/agent-loop check board ..." '
+    '--prompt "..."`) on turn 1 so open tickets never stall overnight.')
+
+
+def mission_loop_text(cwd, home, env=None):
+    """Warn on turn one when a board-owning repo has no recurring loop armed."""
+    env = env if env is not None else os.environ
+    session = (env.get('MULTIBOT_SESSION_ID') or '').strip()
+    if not session or env.get('PLAN_PICK_WORKER') == '1':
+        return ''
+    if not isinstance(cwd, str) or not cwd.strip():
+        return ''
+    try:
+        start = Path(cwd).expanduser()
+    except (OSError, ValueError):
+        return ''
+    if not start.is_dir() or not in_git_repo(start):
+        return ''
+    scoped = {**env, 'HOME': str(home)}
+    if not has_repo_board_login(start, scoped):
+        return ''
+    if has_recurring_loop(session, scoped):
+        return ''
+    return MISSION_LOOP_TAIL
+
 
 def duplicate_session_text(cwd, home, env=None):
     """Warn when another live session shares this title or this git repo."""
@@ -208,6 +239,7 @@ def answer(payload, home, harness, event='start'):
             # Turn one only: the audit never runs again once the marker exists.
             text += readiness_text(payload.get('cwd'), home)
             text += duplicate_session_text(payload.get('cwd'), home)
+            text += mission_loop_text(payload.get('cwd'), home)
         write_marker(mark, current)
     if harness == 'agy':
         return {'injectSteps': [{'systemMessage': {'systemMessage': text}}],
@@ -322,6 +354,34 @@ def self_test():
         finally:
             for key in dup_env:
                 del os.environ[key]
+        # VSTA-454: a board-owning repo without a recurring loop gets one line on turn one.
+        login = home / '.config/hypertask-agents/credentials/sessions'
+        login.mkdir(parents=True)
+        (login / 'boardrepo-agent-token').write_text('token\n')
+        board = home / 'boardrepo'
+        (board / '.git').mkdir(parents=True)
+        loop_env = {**os.environ, 'MULTIBOT_SESSION_ID': 'loop-sess',
+                    'AGENT_LOOP_STATE_DIR': str(home / 'loops')}
+        loop_env.pop('PLAN_PICK_WORKER', None)
+        (home / 'loops').mkdir()
+        saved = {key: os.environ.get(key) for key in ('MULTIBOT_SESSION_ID',
+                                                       'AGENT_LOOP_STATE_DIR', 'PLAN_PICK_WORKER')}
+        os.environ.update(loop_env)
+        os.environ.pop('PLAN_PICK_WORKER', None)
+        try:
+            missing = json.dumps(answer({'session_id': 'loop-missing', 'cwd': str(board)},
+                                        home, 'codex'))
+            assert 'Mission loop missing:' in missing, missing
+            Path(home / 'loops/board.json').write_text(json.dumps(
+                {'name': 'boardrepo-board', 'session': 'loop-sess', 'once': False}))
+            armed = json.dumps(answer({'session_id': 'loop-armed', 'cwd': str(board)}, home, 'codex'))
+            assert 'Mission loop missing:' not in armed, armed
+        finally:
+            for key, value in saved.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
     print('harness-start self-test ok')
     return 0
 

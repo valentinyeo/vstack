@@ -127,6 +127,45 @@ class MissionLoopGuard(unittest.TestCase):
                          Path('/home/tester/.local/state/agent-loop'))
         self.assertFalse(has_recurring_loop(SESSION, {'AGENT_LOOP_STATE_DIR': '/nope/missing'}))
 
+    def test_a_once_only_loop_holds_even_a_clean_shipped_reply(self):
+        self.arm('pecunia-vendors-deploy', once=True)
+        text = 'The sortable Vendors overview page is live and verified with zero errors.'
+        self.assertEqual(
+            mission_loop_violation(text, self.env()),
+            ['only --once loop(s) armed (pecunia-vendors-deploy) with no recurring loop'])
+        self.assertIn('no persistent recurring', self.blocked_by_hook(text))
+
+    def test_board_shipping_without_a_recurring_loop_is_blocked(self):
+        raw = tempfile.TemporaryDirectory()
+        self.addCleanup(raw.cleanup)
+        home = Path(raw.name)
+        login = home / '.config/hypertask-agents/credentials/sessions'
+        login.mkdir(parents=True)
+        (login / 'pecunia-oss-agent-token').write_text('token\n')
+        repo = home / 'pecunia-oss'
+        (repo / '.git').mkdir(parents=True)
+        transcript = home / 'turn.jsonl'
+        transcript.write_text(
+            json.dumps({'type': 'USER_INPUT', 'content': 'ship the vendors page'}) + '\n'
+            + json.dumps({'type': 'tool_use', 'content':
+                          'hypertask task move PECU-16 --section Done && git push origin main'})
+            + '\n')
+        env = self.env(extra={'HOME': str(home)})
+        payload = {'cwd': str(repo), 'transcript_path': str(transcript)}
+        clean = 'Vendors overview is live and verified.'
+        self.assertEqual(
+            mission_loop_violation(clean, env, payload),
+            ['shipped or updated board work with no recurring (once=false) mission/board loop armed'])
+        self.assertEqual(mission_loop_violation(
+            'No, UK residential rent does not need a monthly invoice.',
+            env, {'cwd': str(home / 'scratch')}), [])
+        for reply in ('Closed Done; board is clear with 0 open tickets.',
+                      'Blocked: waiting on Valentin'):
+            with self.subTest(reply=reply):
+                self.assertEqual(mission_loop_violation(reply, env, payload), [])
+        self.arm('pecunia-board', once=False)
+        self.assertEqual(mission_loop_violation(clean, env, payload), [])
+
     def test_skill_and_rule_table_name_the_guard(self):
         body = SKILL.read_text()
         for phrase in ('poteto-mode/playbooks/autonomous-run.md', '~/.local/bin/agent-loop',

@@ -255,6 +255,39 @@ class HarnessStart(unittest.TestCase):
             capture_output=True, text=True, timeout=10, env=env)
         self.assertEqual(json.loads(again.stdout), {})
 
+    def test_turn_one_warns_when_a_board_repo_has_no_recurring_loop(self):
+        repo = self.repo('boardrepo')
+        login = self.home / '.config/hypertask-agents/credentials/sessions'
+        login.mkdir(parents=True)
+        (login / 'boardrepo-agent-token').write_text('token\n')
+        loops = self.home / 'loops'
+        loops.mkdir()
+
+        def context(session_id, tag, extra=None, session=None):
+            env = {key: value for key, value in os.environ.items()
+                   if key not in ('MULTIBOT_SESSION_ID', 'PLAN_PICK_WORKER',
+                                  'AGENT_LOOP_STATE_DIR')}
+            env.update(HOME=str(self.home), AGENT_LOOP_STATE_DIR=str(loops))
+            if session is not None:
+                env['MULTIBOT_SESSION_ID'] = session
+            env.update(extra or {})
+            result = subprocess.run(
+                [sys.executable, str(HOOK), '--harness', 'codex', '--event', 'start'],
+                input=json.dumps({'session_id': session_id, 'cwd': str(repo)}),
+                capture_output=True, text=True, timeout=10, env=env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)['hookSpecificOutput']['additionalContext']
+
+        missing = context('board-missing', 'one', session='loop-sess')
+        self.assertIn('Mission loop missing:', missing)
+        self.assertIn('recurring (once=false) agent-loop', missing)
+        (loops / 'board.json').write_text(json.dumps(
+            {'name': 'boardrepo-board', 'session': 'loop-sess', 'once': False}))
+        self.assertNotIn('Mission loop missing:', context('board-armed', 'two', session='loop-sess'))
+        self.assertNotIn('Mission loop missing:', context(
+            'board-worker', 'three', extra={'PLAN_PICK_WORKER': '1'}, session='loop-sess'))
+        self.assertNotIn('Mission loop missing:', context('board-no-id', 'four'))
+
     def test_a_duplicate_check_stays_silent_without_a_session_or_daemon(self):
         repo = self.repo()
         sessions = [{'id': 'mine', 'title': 'Fix the widget', 'cwd': str(repo),

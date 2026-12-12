@@ -395,7 +395,7 @@ def reason(payload):
     stacks = off_stack_new_project_pitches(visible(text))
     if stacks:
         why.append(STACK_REPLY_MESSAGE.format(phrases="; ".join(f'"{line}"' for line in stacks)))
-    mission = mission_loop_violation(visible(text))
+    mission = mission_loop_violation(visible(text), payload=payload)
     if mission:
         why.append(MISSION_LOOP_MESSAGE.format(phrases="; ".join(f'"{line}"' for line in mission)))
     cache_miss = stale_key_cache_block(visible(text), payload)

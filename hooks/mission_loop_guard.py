@@ -48,10 +48,28 @@ OPEN_LABELLED = re.compile(
     r"\b(?:open\s+gaps?|remaining\s+gaps?|remaining\s+waves?|gaps?\s+left)\s*:\s*"
     r"(?!\s*(?:0|none|zero)\b)\S+", re.I)
 BELOW = re.compile(r"\bbelow\s+100%\b", re.I)
+NEXT_UP = re.compile(
+    r"\b(?:next\s+up\s+in\s+(?:the\s+)?queue|ready\s+to\s+kick\s+off|coming\s+next\s*:)\b", re.I)
 # A sentence that says the goal is met, so the number in it is not a gap.
 CLEARED = re.compile(
     r"\b(?:0|zero|no)\s+(?:open\s+)?(?:gaps?|remaining|items?\s+left|tickets?\s+left)\b"
     r"|\b100%\s*(?:complete|done|green|shipped|live)\b", re.I)
+# VSTA-454: a board-owning session can say the board itself is clear rather than a scorecard.
+BOARD_CLEARED = re.compile(
+    r'\b(?:board\s+is\s+(?:now\s+)?clear'
+    r'|(?:0|zero|no)\s+open\s+(?:cards?|tickets?|work|items?|tasks?)'
+    r'|all\s+(?:non-blocked\s+)?(?:cards?|tickets?|tasks?)\s+(?:are\s+)?(?:done|closed))\b', re.I)
+# A `--once` timer is not a mission loop, and a transcript that armed one is the trap.
+ONCE_START = re.compile(r'\bagent-loop\s+start\b[^\n]{0,200}\s--once\b')
+# Work that ships or updates a board, so a loopless owner can go idle with tickets open.
+ACTIVE_WORK = re.compile(
+    r'\b(?:hypertask\s+(?:task\s+(?:create|move|update)|comment\s+add)'
+    r'|plan-pick\b[^\n]{0,120}--detached|gh\s+pr\s+merge\b'
+    r'|git\s+(?:-C\s+\S+\s+)?push\b)', re.I)
+BOARD_CONTEXT = re.compile(
+    r'app\.hypertask\.ai/detail/project-|\bhypertask\s+(?:task|comment)\b|\bboard-check\b', re.I)
+TRANSCRIPT_TAIL = 512 * 1024
+USER_LINE = re.compile(r'"type"\s*:\s*"(?:user|USER_INPUT)"|"role"\s*:\s*"user"')
 # A sentence about the rule itself, or a refusal, is not a report of unfinished work.
 RULE_TALK = re.compile(r"\b(?:never|not|no|block|blocks|blocking|banned|forbid|forbids)\b", re.I)
 # A reply that names the decision it waits on is a legitimate stop.
@@ -90,6 +108,98 @@ def has_recurring_loop(session_id, env=None):
     return False
 
 
+def once_only_loops(session_id, env=None):
+    """The loop names this session armed with `once: true`, sorted, empty when none."""
+    if not session_id:
+        return []
+    try:
+        paths = sorted(state_dir(env).glob('*.json'))
+    except OSError:
+        return []
+    found = []
+    for path in paths:
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict) and data.get('session') == session_id and data.get('once') is True:
+            found.append(data.get('name') or path.stem)
+    return sorted(found)
+
+
+def has_repo_board_login(cwd, env=None):
+    """True when the repo around `cwd` has a Hypertask agent login for this host."""
+    if not isinstance(cwd, (str, Path)) or not str(cwd).strip():
+        return False
+    env = os.environ if env is None else env
+    try:
+        start = Path(cwd).expanduser().resolve()
+    except (OSError, ValueError):
+        return False
+    path = start
+    while not (path / '.git').exists() and path.parent != path:
+        path = path.parent
+    root = path if (path / '.git').exists() else start
+    slug = root.name.lower().strip()
+    if not slug:
+        return False
+    sessions = Path(env.get('HOME') or Path.home()) / '.config/hypertask-agents/credentials/sessions'
+    try:
+        entries = list(sessions.iterdir())
+    except OSError:
+        return False
+    for entry in entries:
+        if not entry.name.lower().startswith(slug):
+            continue
+        try:
+            if entry.is_dir() or entry.stat().st_size > 0:
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def user_turn(line):
+    """True for a real prompt, never a tool result or a sidechain line."""
+    try:
+        entry = json.loads(line)
+    except ValueError:
+        return False
+    if not isinstance(entry, dict) or entry.get('isSidechain'):
+        return False
+    if entry.get('type') == 'USER_INPUT':
+        return True
+    message = entry.get('message') if isinstance(entry.get('message'), dict) else {}
+    if (message.get('role') or entry.get('role')) != 'user':
+        return False
+    content = message.get('content', entry.get('content'))
+    if isinstance(content, list):
+        kinds = {block.get('type') for block in content if isinstance(block, dict)}
+        return bool(kinds - {'tool_result'})
+    return True
+
+
+def recent_transcript_tail(payload):
+    """The last 512 KB of transcript, and the slice from the last real user message onward."""
+    payload = payload if isinstance(payload, dict) else {}
+    path = payload.get('transcript_path') or payload.get('transcriptPath')
+    if not isinstance(path, str) or not path.strip():
+        return '', ''
+    try:
+        with Path(path).open('rb') as stream:
+            stream.seek(0, os.SEEK_END)
+            stream.seek(max(0, stream.tell() - TRANSCRIPT_TAIL))
+            chunk = stream.read().decode('utf-8', 'replace')
+    except (OSError, ValueError):
+        return '', ''
+    start, offset = None, 0
+    for line in chunk.splitlines(keepends=True):
+        if USER_LINE.search(line) and user_turn(line):
+            start = offset
+        offset += len(line)
+    return (chunk[start:] if start is not None else chunk), chunk
+
+
 def explicitly_blocked(visible_text):
     """True when the reply hands a real decision back to Valentin."""
     return bool(BLOCKED_ESCALATION.search(visible_text or ''))
@@ -107,12 +217,13 @@ def incomplete_goal_signals(visible_text):
             found.append(sentence)
             continue
         if (SUB_HUNDRED.search(sentence) or OPEN_LEFT.search(sentence)
-                or OPEN_LABELLED.search(sentence) or BELOW.search(sentence)):
+                or OPEN_LABELLED.search(sentence) or BELOW.search(sentence)
+                or NEXT_UP.search(sentence)):
             found.append(sentence)
     return found
 
 
-def mission_loop_violation(visible_text, env=None):
+def mission_loop_violation(visible_text, env=None, payload=None):
     """The unfinished sentences a goal-owning session cannot stop on, or [] when it may stop."""
     env = os.environ if env is None else env
     session = (env.get('MULTIBOT_SESSION_ID') or '').strip()
@@ -122,7 +233,23 @@ def mission_loop_violation(visible_text, env=None):
         return []
     if explicitly_blocked(visible_text or ''):
         return []
-    return incomplete_goal_signals(visible_text)
+    prose = incomplete_goal_signals(visible_text)
+    if prose:
+        return prose
+    if CLEARED.search(visible_text or '') or BOARD_CLEARED.search(visible_text or ''):
+        return []
+    once_loops = once_only_loops(session, env)
+    turn_tail, full_tail = recent_transcript_tail(payload)
+    if once_loops:
+        return [f'only --once loop(s) armed ({", ".join(once_loops)}) with no recurring loop']
+    if ONCE_START.search(turn_tail):
+        return ['armed a --once agent-loop with no recurring (once=false) mission/board loop']
+    cwd = (payload.get('cwd') if isinstance(payload, dict) else None) or ''
+    owns_board = (bool(cwd) and has_repo_board_login(cwd, env)) or bool(
+        BOARD_CONTEXT.search(full_tail)) or bool(BOARD_CONTEXT.search(visible_text or ''))
+    if owns_board and ACTIVE_WORK.search(turn_tail):
+        return ['shipped or updated board work with no recurring (once=false) mission/board loop armed']
+    return []
 
 
 def self_test():
@@ -143,6 +270,7 @@ def self_test():
         ('3 open gaps remaining in the migration.', 1, 'counted open gaps'),
         ('Wave 2: 2 tickets left to ship.', 1, 'tickets left'),
         ('Progress: 80% complete.', 1, 'a completion percentage'),
+        ('Next up in the queue: ready to kick off invoice split.', 1, 'next up in the queue'),
         ('Two waves to go, so the goal is not below 100%.', 0, 'the rule itself'),
         ('Scorecard is at 100% complete with 0 open gaps remaining.', 0, 'a finished goal'),
         ('10 of 10 gaps done.', 0, 'a complete ratio'),
@@ -179,6 +307,44 @@ def self_test():
         if mission_loop_violation(goal, worker) or mission_loop_violation(
                 goal, {'AGENT_LOOP_STATE_DIR': raw}):
             bad.append('a plan-pick worker or a session without an id is held to the rule')
+    # VSTA-454: a --once-only timer, and loopless board shipping, are both traps.
+    with tempfile.TemporaryDirectory() as raw:
+        home = Path(raw, 'home')
+        state = Path(raw, 'state')
+        state.mkdir()
+        transcript = Path(raw, 'turn.jsonl')
+        env = {'MULTIBOT_SESSION_ID': 'board-sess', 'AGENT_LOOP_STATE_DIR': str(state),
+               'HOME': str(home)}
+        clean = 'Vendors overview is live and verified.'
+        (state / 'once.json').write_text(json.dumps(
+            {'name': 'pecunia-vendors-deploy', 'session': 'board-sess', 'once': True}))
+        if not mission_loop_violation(clean, env):
+            bad.append('a --once loop alone does not hold a clean shipped reply')
+        (state / 'once.json').unlink()
+        login = home / '.config/hypertask-agents/credentials/sessions'
+        login.mkdir(parents=True)
+        (login / 'pecunia-oss-agent-token').write_text('token\n')
+        repo = home / 'pecunia-oss'
+        (repo / '.git').mkdir(parents=True)
+        transcript.write_text(
+            json.dumps({'type': 'USER_INPUT', 'content': 'ship the vendors page'}) + '\n'
+            + json.dumps({'type': 'tool_use', 'content':
+                          'hypertask task move PECU-16 --section Done && git push origin main'})
+            + '\n')
+        payload = {'cwd': str(repo), 'transcript_path': str(transcript)}
+        if not mission_loop_violation(clean, env, payload):
+            bad.append('shipped board work passes with no recurring loop')
+        for cleared in ('Closed Done; board is clear with 0 open tickets.',
+                        'All non-blocked tickets are done.'):
+            if mission_loop_violation(cleared, env, payload):
+                bad.append(f'a cleared board reply is held: {cleared!r}')
+        if mission_loop_violation('No, UK residential rent does not need a monthly invoice.',
+                                  env, {'cwd': str(home / 'scratch')}):
+            bad.append('a pure Q&A turn is held')
+        (state / 'mission.json').write_text(json.dumps(
+            {'name': 'pecunia-board', 'session': 'board-sess', 'once': False}))
+        if mission_loop_violation(clean, env, payload):
+            bad.append('an armed recurring loop still blocks shipped board work')
     print('mission_loop_guard self-test ok' if not bad else f'mission_loop_guard self-test FAILED {bad}')
     return 1 if bad else 0
 
