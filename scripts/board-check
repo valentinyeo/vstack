@@ -4,7 +4,8 @@
 Every board owner runs this from its own `agent-loop` tick. Exit 0 means there
 is work to pick up, so the loop wakes the chat. Exit 1 means the board is clean.
 Exit 2 means the check could not read the board, so nothing wakes. Nothing here
-writes: no board, no file, no daemon of its own (VSTA-383).
+writes unless `--write-pulse` is passed: no board, no daemon of its own
+(VSTA-383, VSTA-455).
 """
 import argparse
 from datetime import datetime
@@ -23,6 +24,7 @@ LEASE_WINDOW = 900
 STALE = {'doing', 'building', 'in progress'}
 REVIEW = {'checks', 'ai review', 'verifier', 'qa'}
 BACKLOG = {'todo', 'backlog'}
+DONE = {'done', 'no flag', 'completed', 'closed', 'archived'}
 AGENTS = {'claude', 'codex', 'pi', 'hax', 'opencode', 'gemini', 'cursor-agent'}
 NOISE = ('board-check', 'grep')
 
@@ -143,6 +145,119 @@ def section_name(task):
     return re.sub(r'\s+', ' ', str(task.get('section') or '').strip()).casefold()
 
 
+def pulse_dir(override=None, env=None):
+    """Where board velocity JSON lives, from the flag, the env, or the home default."""
+    env = os.environ if env is None else env
+    return Path(override or env.get('BOARD_PULSE_DIR')
+                or Path(env.get('HOME') or Path.home()) / '.local/state/board-pulse')
+
+
+def loop_status(board, env=None):
+    """The recurring agent-loop tick that watches this board, if one is armed."""
+    env = os.environ if env is None else env
+    state = Path(env.get('AGENT_LOOP_STATE_DIR')
+                 or Path(env.get('HOME') or Path.home()) / '.local/state/agent-loop')
+    needle = re.compile(r'--board(?:=|\s+)' + re.escape(str(board)) + r'(?![A-Za-z0-9])')
+    try:
+        paths = sorted(state.glob('*.json'))
+    except OSError:
+        paths = []
+    for path in paths:
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict) or data.get('once') is not False:
+            continue
+        if needle.search(str(data.get('check') or '')):
+            return {'armed': True, 'name': data.get('name') or path.stem,
+                    'every': str(data.get('every') or '5m')}
+    return {'armed': False, 'name': None, 'every': None}
+
+
+def done_timestamp(task):
+    """When a card reached Done, as epoch seconds, from the first stamp it carries."""
+    staleness = task.get('staleness')
+    raw = ((staleness.get('sectionChangedAt') if isinstance(staleness, dict) else None)
+           or task.get('completedAt') or task.get('updatedAt'))
+    if raw is None:
+        return None
+    try:
+        return stamp(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def is_done(task):
+    return bool(task.get('sectionIsDone')) or section_name(task) in DONE
+
+
+def compute_pulse(board, cards, include=(), exclude=(), owners=(), now=None, env=None):
+    """Open cards by column and Done cards inside rolling 1h, 3h and 12h windows."""
+    now = time.time() if now is None else now
+    include, exclude = label_forms(include), label_forms(exclude)
+    owners = {str(item).strip().casefold() for item in (owners or ()) if str(item).strip()}
+    todo = doing = review = other_open = 0
+    done_1h = done_3h = done_12h = 0
+    for task in cards:
+        if not selected(task, include, exclude) or not owned_by(task, owners):
+            continue
+        if is_done(task):
+            moment = done_timestamp(task)
+            if moment is None:
+                continue
+            age = now - moment
+            if age < 0:
+                continue
+            if age <= 3600:
+                done_1h += 1
+            if age <= 10800:
+                done_3h += 1
+            if age <= 43200:
+                done_12h += 1
+            continue
+        if task.get('status') not in (None, '', 'Normal'):
+            continue
+        column = section_name(task)
+        if column in BACKLOG:
+            todo += 1
+        elif column in STALE:
+            doing += 1
+        elif column in REVIEW:
+            review += 1
+        else:
+            other_open += 1
+    return {
+        'board': str(board),
+        'updated_at': round(now, 3),
+        'open': todo + doing + review + other_open,
+        'breakdown': {'todo': todo, 'doing': doing, 'review': review, 'other': other_open},
+        'done': {'1h': done_1h, '3h': done_3h, '12h': done_12h},
+        'loop': loop_status(board, env),
+        'filters': {'labels': sorted(include), 'exclude_labels': sorted(exclude),
+                    'owners': sorted(owners)},
+    }
+
+
+def write_pulse(board, pulse, directory=None, env=None):
+    """Replace one board's telemetry file atomically; a write failure never fails the check."""
+    target = pulse_dir(directory, env)
+    path = target / f'board-{board}.json'
+    temporary = target / f'.board-{board}.json.{os.getpid()}.tmp'
+    try:
+        target.mkdir(parents=True, exist_ok=True, mode=0o700)
+        temporary.write_text(json.dumps(pulse, indent=2) + '\n')
+        os.replace(temporary, path)
+    except OSError as error:
+        try:
+            temporary.unlink()
+        except OSError:
+            pass
+        print(f'board-check: cannot write pulse: {error}', file=sys.stderr)
+        return None
+    return path
+
+
 def label_forms(names):
     """Casefolded label names, with any `prefix:name` form reduced to its bare name."""
     forms = set()
@@ -255,7 +370,7 @@ def fetch(board, token, run=None):
 
 
 def check(board, token, include=(), exclude=(), run=None, now=None, leases=None, procs=None,
-          units=None, owners=()):
+          units=None, owners=(), pulse_out=None):
     """Group the actionable cards: stale doing, waiting review, and untouched backlog."""
     cards = fetch(board, token, run)
     now = time.time() if now is None else now
@@ -277,6 +392,8 @@ def check(board, token, include=(), exclude=(), run=None, now=None, leases=None,
                                 'section': column})
     for rows in found.values():
         rows.sort(key=lambda row: row['key'])
+    if isinstance(pulse_out, dict):
+        pulse_out.update(compute_pulse(board, cards, include, exclude, owners, now))
     return found
 
 
@@ -314,13 +431,21 @@ def main(argv=None):
                              'skip cards assigned only to other owners')
     parser.add_argument('--token-file', help='file holding a board JWT')
     parser.add_argument('--json', action='store_true', help='machine-readable output')
+    parser.add_argument('--write-pulse', action='store_true',
+                        help='write board velocity telemetry JSON to BOARD_PULSE_DIR')
+    parser.add_argument('--pulse-dir',
+                        help='directory for board-pulse JSON files; '
+                             'defaults to BOARD_PULSE_DIR or ~/.local/state/board-pulse')
     args = parser.parse_args(argv)
+    pulse = {}
     try:
         found = check(args.board, load_token(args), args.label, args.exclude_label,
-                      owners=args.owner)
+                      owners=args.owner, pulse_out=pulse)
     except CheckError as error:
         print(f'board-check: {error}', file=sys.stderr)
         return 2
+    if args.write_pulse:
+        write_pulse(args.board, pulse, args.pulse_dir)
     report(args.board, found, args.json)
     return 0 if any(found.values()) else 1
 

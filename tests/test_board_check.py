@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -282,6 +283,115 @@ class BoardCheckTest(unittest.TestCase):
         code, _, err = self.run_main(['--board', '1', '--token-file', str(self.home / 'missing')])
         self.assertEqual(code, 2)
         self.assertIn('cannot read token file', err)
+
+    # pulse (VSTA-455)
+
+    def loop_state(self, name, data):
+        state = self.home / 'loop'
+        state.mkdir(exist_ok=True)
+        (state / f'{name}.json').write_text(json.dumps(data))
+        return str(state)
+
+    def test_loop_status_finds_the_recurring_board_tick(self):
+        for name, check in (('space', 'agent-loop check board --board 13556 --owner X'),
+                            ('equals', 'agent-loop check board --board=13556')):
+            with self.subTest(check=check):
+                state = self.loop_state(name, {'name': 'board', 'once': False,
+                                               'every': '5m', 'check': check})
+                self.assertEqual(m.loop_status(13556, {'AGENT_LOOP_STATE_DIR': state}),
+                                 {'armed': True, 'name': 'board', 'every': '5m'})
+
+    def test_loop_status_ignores_once_other_boards_and_prefixes(self):
+        state = self.loop_state('once', {'once': True,
+                                         'check': 'agent-loop check board --board 13556'})
+        self.loop_state('other', {'once': False, 'check': 'agent-loop check board --board 999'})
+        self.loop_state('prefix', {'once': False,
+                                   'check': 'agent-loop check board --board 135560'})
+        self.assertEqual(m.loop_status(13556, {'AGENT_LOOP_STATE_DIR': state}),
+                         {'armed': False, 'name': None, 'every': None})
+
+    def test_compute_pulse_counts_open_by_column(self):
+        cards = [card('V1', 'Todo'), card('V2', 'Backlog'), card('V3', 'Doing'),
+                 card('V4', 'AI Review'), card('V5', 'Valentin Review'),
+                 card('V6', 'Done', sectionIsDone=True)]
+        pulse = m.compute_pulse(1, cards, now=self.now,
+                                env={'AGENT_LOOP_STATE_DIR': str(self.home / 'none')})
+        self.assertEqual(pulse['open'], 5)
+        self.assertEqual(pulse['breakdown'], {'todo': 2, 'doing': 1, 'review': 1, 'other': 1})
+        self.assertEqual(pulse['done'], {'1h': 0, '3h': 0, '12h': 0})
+
+    def test_compute_pulse_counts_rolling_done_windows(self):
+        def done(key, ago):
+            return card(key, 'Done', sectionIsDone=True,
+                        staleness={'sectionChangedAt': self.now - ago})
+        cards = [done('V1', 1800), done('V2', 7200), done('V3', 18000), done('V4', 46800)]
+        pulse = m.compute_pulse(1, cards, now=self.now,
+                                env={'AGENT_LOOP_STATE_DIR': str(self.home / 'none')})
+        self.assertEqual(pulse['open'], 0)
+        self.assertEqual(pulse['done'], {'1h': 1, '3h': 2, '12h': 3})
+
+    def test_done_timestamp_falls_back_to_completed_and_updated(self):
+        self.assertEqual(m.done_timestamp({'completedAt': self.now}), self.now)
+        self.assertEqual(m.done_timestamp({'updatedAt': self.now}), self.now)
+        self.assertIsNone(m.done_timestamp({}))
+        self.assertIsNone(m.done_timestamp({'updatedAt': 'not a stamp'}))
+
+    def test_compute_pulse_applies_label_and_owner_filters(self):
+        cards = [card('V1', 'Todo', labels=[{'name': 'Area:UI'}],
+                      assignees=[{'displayName': 'Vstack Maintainer'}]),
+                 card('V2', 'Todo', labels=[{'name': 'ui'}],
+                      assignees=[{'displayName': 'yeoux.net'}]),
+                 card('V3', 'Doing', labels=[{'name': 'ui'}]),
+                 card('V4', 'Todo', labels=[{'name': 'backend'}],
+                      assignees=[{'displayName': 'Vstack Maintainer'}]),
+                 card('V5', 'Done', sectionIsDone=True, labels=[{'name': 'UI'}],
+                      assignees=[{'displayName': 'Vstack Maintainer'}],
+                      staleness={'sectionChangedAt': self.now - 60})]
+        pulse = m.compute_pulse(1, cards, include=['ui'], owners=['vstack maintainer'],
+                                now=self.now,
+                                env={'AGENT_LOOP_STATE_DIR': str(self.home / 'none')})
+        self.assertEqual(pulse['open'], 2)
+        self.assertEqual(pulse['done']['1h'], 1)
+        self.assertEqual(pulse['filters'], {'labels': ['ui'], 'exclude_labels': [],
+                                            'owners': ['vstack maintainer']})
+
+    def test_check_fills_pulse_from_the_same_fetch(self):
+        cards = [card('V1', 'Todo')]
+        runner = fetcher(cards)
+        pulse = {}
+        self.found(cards, run=runner, pulse_out=pulse)
+        self.assertEqual(runner.calls, [(50, 0)])
+        self.assertEqual(pulse['open'], 1)
+
+    def test_write_pulse_is_opt_in_and_replaces_atomically(self):
+        pulse = self.home / 'pulse'
+        with mock.patch.dict(os.environ, {'BOARD_PULSE_DIR': str(pulse),
+                                          'AGENT_LOOP_STATE_DIR': str(self.home / 'none')}):
+            code, _, _ = self.run_main(['--board', '1', '--token-file', str(self.token)],
+                                       cards=[('V1', 'Todo')])
+            self.assertEqual(code, 0)
+            self.assertFalse((pulse / 'board-1.json').exists())
+            code, _, _ = self.run_main(
+                ['--board', '1', '--token-file', str(self.token), '--write-pulse'],
+                cards=[('V1', 'Todo'),
+                       ('V2', 'Done', {'sectionIsDone': True,
+                                       'staleness': {'sectionChangedAt': time.time() - 60}})])
+        self.assertEqual(code, 0)
+        payload = json.loads((pulse / 'board-1.json').read_text())
+        self.assertEqual(payload['open'], 1)
+        self.assertEqual(payload['done'], {'1h': 1, '3h': 1, '12h': 1})
+        self.assertEqual([path.name for path in pulse.iterdir()], ['board-1.json'])
+
+    def test_write_pulse_honours_pulse_dir_override(self):
+        pulse = self.home / 'override'
+        with mock.patch.dict(os.environ, {'BOARD_PULSE_DIR': str(self.home / 'ignored'),
+                                          'AGENT_LOOP_STATE_DIR': str(self.home / 'none')}):
+            code, _, _ = self.run_main(
+                ['--board', '7', '--token-file', str(self.token),
+                 '--write-pulse', '--pulse-dir', str(pulse)], cards=[('V1', 'Todo')])
+        self.assertEqual(code, 0)
+        self.assertTrue((pulse / 'board-7.json').is_file())
+        self.assertFalse((self.home / 'ignored' / 'board-7.json').exists())
 
 
 if __name__ == '__main__':

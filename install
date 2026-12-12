@@ -189,6 +189,7 @@ link_one yeo-key-refresh "$ROOT/scripts/yeo-key-refresh" "$HOME/.local/bin"
 link_one host-tidy "$ROOT/scripts/host-tidy" "$HOME/.local/bin"
 link_one agent-loop "$ROOT/scripts/agent-loop" "$HOME/.local/bin"
 link_one board-check "$ROOT/scripts/board-check" "$HOME/.local/bin"
+link_one board-pulse "$ROOT/scripts/board-pulse" "$HOME/.local/bin"
 link_one agent-events "$ROOT/scripts/agent-events" "$HOME/.local/bin"
 link_one context-audit "$ROOT/scripts/context-audit" "$HOME/.local/bin"
 

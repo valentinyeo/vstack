@@ -134,7 +134,7 @@ def board_bin():
 
 
 def check_board(board, label=None, token_file=None, owners=()):
-    command = [board_bin(), '--board', str(board)]
+    command = [board_bin(), '--board', str(board), '--write-pulse']
     if label:
         command += ['--label', label]
     if token_file:

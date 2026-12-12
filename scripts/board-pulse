@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+"""One board's cached velocity line: Open, rolling Done, and Loop state.
+
+`board-check --write-pulse` writes the telemetry on an existing agent-loop tick,
+so reading it here costs no board API call. The loop state is re-read live on
+every call, so `Loop: on/OFF` stays current even when the telemetry is cached.
+"""
+import argparse
+import contextlib
+import importlib.machinery
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parent
+MAX_AGE = 600
+TIMEOUT = 120
+BOARD_CHECK = None
+
+STUB = '''#!/usr/bin/env python3
+import json, os, sys, time
+from pathlib import Path
+args = sys.argv[1:]
+board = args[args.index("--board") + 1]
+directory = Path(os.environ["BOARD_PULSE_DIR"])
+directory.mkdir(parents=True, exist_ok=True)
+payload = {"board": board, "updated_at": time.time(), "open": 3,
+           "breakdown": {"todo": 1, "doing": 1, "review": 1, "other": 0},
+           "done": {"1h": 2, "3h": 4, "12h": 7},
+           "loop": {"armed": False, "name": None, "every": None},
+           "filters": {"labels": [], "exclude_labels": [], "owners": []}}
+(directory / f"board-{board}.json").write_text(json.dumps(payload))
+sys.exit(0)
+'''
+
+
+def board_check():
+    """The sibling board-check module, so loop detection has one implementation."""
+    global BOARD_CHECK
+    if BOARD_CHECK is None:
+        loader = importlib.machinery.SourceFileLoader(
+            'board_check_pulse', str(ROOT / 'board-check'))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        BOARD_CHECK = importlib.util.module_from_spec(spec)
+        loader.exec_module(BOARD_CHECK)
+    return BOARD_CHECK
+
+
+def pulse_dir(override=None, env=None):
+    """Where board velocity JSON lives, from the flag, the env, or the home default."""
+    env = os.environ if env is None else env
+    return Path(override or env.get('BOARD_PULSE_DIR')
+                or Path(env.get('HOME') or Path.home()) / '.local/state/board-pulse')
+
+
+def pulse_path(board, directory=None):
+    return pulse_dir(directory) / f'board-{board}.json'
+
+
+def read_pulse(board, directory=None):
+    try:
+        data = json.loads(pulse_path(board, directory).read_text())
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def is_stale(data, max_age, now=None):
+    """Cached telemetry is stale when it is missing, unreadable, or too old."""
+    if not isinstance(data, dict):
+        return True
+    now = time.time() if now is None else now
+    try:
+        return now - float(data.get('updated_at')) > max_age
+    except (TypeError, ValueError):
+        return True
+
+
+def board_check_bin():
+    return os.environ.get('BOARD_CHECK_BIN') or str(ROOT / 'board-check')
+
+
+def refresh(board, args):
+    """Run board-check once to replace the telemetry; 0 and 1 are both healthy."""
+    command = [board_check_bin(), '--board', str(board), '--write-pulse']
+    if args.pulse_dir:
+        command += ['--pulse-dir', args.pulse_dir]
+    if args.owner:
+        command += ['--owner', args.owner]
+    if args.label:
+        command += ['--label', args.label]
+    if args.token_file:
+        command += ['--token-file', args.token_file]
+    try:
+        result = subprocess.run(command, capture_output=True, text=True,
+                                timeout=TIMEOUT, check=False)
+    except (OSError, subprocess.SubprocessError) as error:
+        return str(error)
+    if result.returncode in (0, 1):
+        return None
+    return (result.stderr or result.stdout).strip() or f'board-check exited {result.returncode}'
+
+
+def summary(data):
+    """The one human line a chat or header pill shows, with loop state already live."""
+    done = data.get('done') or {}
+    loop = data.get('loop') or {}
+    state = (f"Loop: on ({loop.get('every') or '5m'})" if loop.get('armed') else 'Loop: OFF')
+    return (f"Open: {data.get('open', 0)} · Done: 1h {done.get('1h', 0)}"
+            f" · 3h {done.get('3h', 0)} · 12h {done.get('12h', 0)} · {state}")
+
+
+def self_test():
+    """Prove the cache read, the refresh path, the line and live loop refresh."""
+    with tempfile.TemporaryDirectory() as scratch:
+        home = Path(scratch)
+        stub = home / 'board-check'
+        stub.write_text(STUB.replace('#!/usr/bin/env python3', f'#!{sys.executable}', 1))
+        stub.chmod(0o755)
+        state = home / 'agent-loop'
+        state.mkdir()
+        (state / 'board.json').write_text(json.dumps({
+            'name': 'board', 'once': False, 'every': '5m',
+            'check': 'agent-loop check board --board 42'}))
+        saved = {key: os.environ.get(key) for key in
+                 ('HOME', 'BOARD_PULSE_DIR', 'BOARD_CHECK_BIN', 'AGENT_LOOP_STATE_DIR')}
+        os.environ.update(HOME=str(home), BOARD_PULSE_DIR=str(home / 'pulse'),
+                          BOARD_CHECK_BIN=str(stub), AGENT_LOOP_STATE_DIR=str(state))
+        try:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = main(['--board', '42', '--json'])
+            payload = json.loads(out.getvalue())
+            if code or payload.get('open') != 3:
+                raise AssertionError(f'cached JSON read failed: {code} {out.getvalue()!r}')
+            if payload.get('loop') != {'armed': True, 'name': 'board', 'every': '5m'}:
+                raise AssertionError(f'live loop refresh failed: {payload.get("loop")!r}')
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = main(['--board', '42', '--refresh'])
+            expected = 'Open: 3 · Done: 1h 2 · 3h 4 · 12h 7 · Loop: on (5m)'
+            if code or out.getvalue().strip() != expected:
+                raise AssertionError(f'refresh line failed: {code} {out.getvalue()!r}')
+        except AssertionError as error:
+            print(f'board-pulse: {error}', file=sys.stderr)
+            return 1
+        finally:
+            for key, value in saved.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+    print('board-pulse self-test ok')
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description='Print one board velocity line from cached board-check telemetry.')
+    parser.add_argument('--board', help='Hypertask board (project) id')
+    parser.add_argument('--owner', help='count only unassigned cards and this owner\'s cards')
+    parser.add_argument('--label', help='count only cards with this label')
+    parser.add_argument('--token-file', help='file holding a board JWT')
+    parser.add_argument('--pulse-dir', help='directory for board-pulse JSON files')
+    parser.add_argument('--refresh', action='store_true',
+                        help='always run board-check before reading')
+    parser.add_argument('--max-age', type=int, default=MAX_AGE,
+                        help=f'seconds before cached telemetry refreshes (default {MAX_AGE})')
+    parser.add_argument('--json', action='store_true', help='machine-readable output')
+    parser.add_argument('--self-test', action='store_true', help='prove the read and refresh paths')
+    args = parser.parse_args(argv)
+    if args.self_test:
+        return self_test()
+    if not args.board:
+        parser.error('--board is required')
+    data = read_pulse(args.board, args.pulse_dir)
+    if args.refresh or is_stale(data, args.max_age):
+        error = refresh(args.board, args)
+        if error:
+            print(f'board-pulse: {error}', file=sys.stderr)
+            return 2
+        data = read_pulse(args.board, args.pulse_dir)
+        if data is None:
+            print('board-pulse: board-check wrote no telemetry', file=sys.stderr)
+            return 2
+    data = dict(data, loop=board_check().loop_status(args.board))
+    if args.json:
+        print(json.dumps(data, indent=2))
+    else:
+        print(summary(data))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

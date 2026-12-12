@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -68,6 +69,14 @@ class LoopChecks(unittest.TestCase):
     def run_loop(self, *args):
         return subprocess.run([sys.executable, str(COMMAND), *args], env=self.env,
                               capture_output=True, text=True, timeout=60)
+
+    def run_pulse(self, *args):
+        return subprocess.run([sys.executable, str(ROOT / 'scripts/board-pulse'), *args],
+                              env=self.env, capture_output=True, text=True, timeout=60)
+
+    def write_pulse(self, directory, payload):
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / f'board-{payload["board"]}.json').write_text(json.dumps(payload))
 
     def route(self, endpoint, body=None, raw=None, code=0, stderr=''):
         route = {'code': code, 'stderr': stderr}
@@ -241,7 +250,7 @@ class LoopChecks(unittest.TestCase):
         result = self.run_loop('check', 'board', '--board', '13556')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), 'Todo VSTA-1: unclaimed card')
-        self.assertEqual(self.board_calls(), ['--board 13556'])
+        self.assertEqual(self.board_calls(), ['--board 13556 --write-pulse'])
 
     def test_board_clean_is_quiet(self):
         self.board_result(1)
@@ -253,14 +262,14 @@ class LoopChecks(unittest.TestCase):
         self.run_loop('check', 'board', '--board', '13556', '--label', 'Vstack Maintainer',
                       '--token-file', '/tmp/jwt')
         self.assertEqual(self.board_calls(),
-                         ['--board 13556 --label Vstack Maintainer --token-file /tmp/jwt'])
+                         ['--board 13556 --write-pulse --label Vstack Maintainer --token-file /tmp/jwt'])
 
     def test_board_forwards_owner_and_keeps_its_exit_code(self):
         self.board_result(1)
         result = self.run_loop('check', 'board', '--board', '13556',
                                '--owner', 'Vstack Maintainer')
         self.assertEqual((result.returncode, result.stdout), (1, ''))
-        self.assertEqual(self.board_calls(), ['--board 13556 --owner Vstack Maintainer'])
+        self.assertEqual(self.board_calls(), ['--board 13556 --write-pulse --owner Vstack Maintainer'])
         self.board_result(0, 'todo VSTA-1: card\n')
         result = self.run_loop('check', 'board', '--board', '13556',
                                '--owner', 'Vstack Maintainer')
@@ -279,6 +288,53 @@ class LoopChecks(unittest.TestCase):
         result = self.run_loop('check', 'board', '--board', '13556')
         self.assertEqual(result.returncode, 2)
         self.assertIn('cannot run gone', result.stderr)
+
+    # board-pulse (VSTA-455)
+
+    def test_board_pulse_prints_one_line_from_cache(self):
+        pulse = self.home / 'pulse'
+        self.write_pulse(pulse, {'board': '13556', 'updated_at': time.time(), 'open': 4,
+                                 'done': {'1h': 1, '3h': 2, '12h': 3},
+                                 'loop': {'armed': False, 'name': None, 'every': None}})
+        result = self.run_pulse('--board', '13556', '--pulse-dir', str(pulse))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(),
+                         'Open: 4 · Done: 1h 1 · 3h 2 · 12h 3 · Loop: OFF')
+
+    def test_board_pulse_reads_loop_state_live_and_prints_json(self):
+        pulse = self.home / 'pulse'
+        self.write_pulse(pulse, {'board': '13556', 'updated_at': time.time(), 'open': 4,
+                                 'done': {'1h': 1, '3h': 2, '12h': 3},
+                                 'loop': {'armed': False, 'name': None, 'every': None}})
+        state = self.home / 'state'
+        state.mkdir()
+        (state / 'board.json').write_text(json.dumps(
+            {'name': 'board', 'once': False, 'every': '5m',
+             'check': 'agent-loop check board --board 13556'}))
+        self.env['AGENT_LOOP_STATE_DIR'] = str(state)
+        result = self.run_pulse('--board', '13556', '--pulse-dir', str(pulse), '--json')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertEqual(payload['open'], 4)
+        self.assertEqual(payload['loop'], {'armed': True, 'name': 'board', 'every': '5m'})
+        human = self.run_pulse('--board', '13556', '--pulse-dir', str(pulse))
+        self.assertEqual(human.returncode, 0, human.stderr)
+        self.assertIn('Loop: on (5m)', human.stdout)
+
+    def test_board_pulse_refreshes_when_the_cache_is_missing(self):
+        pulse = self.home / 'pulse'
+        self.board_result(2, '', 'board-check: no board token\n')
+        result = self.run_pulse('--board', '13556', '--pulse-dir', str(pulse))
+        self.assertEqual((result.returncode, result.stdout), (2, ''))
+        self.assertIn('board-check: no board token', result.stderr)
+        self.assertEqual(self.board_calls(),
+                         [f'--board 13556 --write-pulse --pulse-dir {pulse}'])
+
+    def test_board_pulse_self_test_passes(self):
+        result = subprocess.run([sys.executable, str(ROOT / 'scripts/board-pulse'), '--self-test'],
+                                env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('self-test ok', result.stdout)
 
     # deploy
 
