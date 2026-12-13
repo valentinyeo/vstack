@@ -408,7 +408,7 @@ class BoardCheckTest(unittest.TestCase):
         self.assertEqual(m.loop_status(14063, env, session='mb-android'),
                          {'armed': True, 'name': 'android', 'every': '5m'})
         self.assertEqual(m.loop_status(14063, env, session='mb-ghost'),
-                         {'armed': True, 'name': 'android', 'every': '5m'})
+                         {'armed': False, 'name': None, 'every': None})
         self.assertEqual(m.loop_status(14063, env),
                          {'armed': True, 'name': 'android', 'every': '5m'})
 

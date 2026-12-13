@@ -175,8 +175,9 @@ def loop_status(board, env=None, session=None):
     """The recurring agent-loop tick that watches this board, if one is armed.
 
     Two sessions can share one board (Multi Bot Android and Desktop on 14063),
-    so a known session id wins over the `--board` match and each session keeps
-    its own armed loop, falling back to the plain board match (VSTA-456).
+    so when `session` is given only that session's loops match: a sibling's
+    armed loop is never borrowed. When `session` is omitted, any loop watching
+    `--board` matches (VSTA-456).
     """
     env = os.environ if env is None else env
     needle = re.compile(r'--board(?:=|\s+)' + re.escape(str(board)) + r'(?![A-Za-z0-9])')
@@ -189,7 +190,7 @@ def loop_status(board, env=None, session=None):
                 if str(data.get('session') or '') == session]
         named = [(path, data) for path, data in mine
                  if wanted_name and str(data.get('name') or '') == wanted_name]
-        candidates = named or mine or candidates
+        candidates = named or mine
     if not candidates:
         return {'armed': False, 'name': None, 'every': None}
     path, data = candidates[0]
