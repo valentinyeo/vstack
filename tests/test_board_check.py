@@ -393,6 +393,87 @@ class BoardCheckTest(unittest.TestCase):
         self.assertTrue((pulse / 'board-7.json').is_file())
         self.assertFalse((self.home / 'ignored' / 'board-7.json').exists())
 
+    # per-session pulse (VSTA-456)
+
+    def test_loop_status_prefers_the_named_session_on_a_shared_board(self):
+        state = self.home / 'loop'
+        state.mkdir()
+        for name, session in (('android', 'mb-android'), ('desktop', 'mb-desktop')):
+            (state / f'{name}.json').write_text(json.dumps(
+                {'name': name, 'once': False, 'every': '5m', 'session': session,
+                 'check': 'agent-loop check board --board 14063'}))
+        env = {'AGENT_LOOP_STATE_DIR': str(state), 'AGENT_LOOP_NAME': 'desktop'}
+        self.assertEqual(m.loop_status(14063, env, session='mb-desktop'),
+                         {'armed': True, 'name': 'desktop', 'every': '5m'})
+        self.assertEqual(m.loop_status(14063, env, session='mb-android'),
+                         {'armed': True, 'name': 'android', 'every': '5m'})
+        self.assertEqual(m.loop_status(14063, env, session='mb-ghost'),
+                         {'armed': True, 'name': 'android', 'every': '5m'})
+        self.assertEqual(m.loop_status(14063, env),
+                         {'armed': True, 'name': 'android', 'every': '5m'})
+
+    def test_agent_loop_session_writes_board_and_session_files(self):
+        pulse = self.home / 'pulse'
+        with mock.patch.dict(os.environ, {'BOARD_PULSE_DIR': str(pulse),
+                                          'AGENT_LOOP_STATE_DIR': str(self.home / 'none'),
+                                          'AGENT_LOOP_SESSION': 'mb-android'}):
+            code, _, err = self.run_main(['--board', '14063', '--token-file', str(self.token)],
+                                         cards=[('V1', 'Todo')])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(sorted(path.name for path in pulse.iterdir()),
+                         ['board-14063.json', 'session-mb-android.json'])
+        payload = json.loads((pulse / 'session-mb-android.json').read_text())
+        self.assertEqual((payload['board'], payload['session'], payload['open']),
+                         ('14063', 'mb-android', 1))
+
+    def test_no_pulse_suppresses_the_write_even_under_agent_loop(self):
+        pulse = self.home / 'pulse'
+        with mock.patch.dict(os.environ, {'BOARD_PULSE_DIR': str(pulse),
+                                          'AGENT_LOOP_STATE_DIR': str(self.home / 'none'),
+                                          'AGENT_LOOP_SESSION': 'mb-android'}):
+            code, _, err = self.run_main(['--board', '14063', '--no-pulse',
+                                          '--token-file', str(self.token)],
+                                         cards=[('V1', 'Todo')])
+        self.assertEqual(code, 0, err)
+        self.assertFalse(pulse.exists())
+
+    def test_sharing_one_board_keeps_two_sessions_apart(self):
+        pulse = self.home / 'pulse'
+        android = {'displayName': 'Multi Bot Android'}
+        desktop = {'displayName': 'Multi Bot Desktop'}
+        cards = [card('V1', 'Todo'),
+                 card('V2', 'Todo', assignees=[android]),
+                 card('V3', 'Todo', assignees=[android]),
+                 card('V4', 'Todo', assignees=[desktop])]
+        with mock.patch.dict(os.environ, {'BOARD_PULSE_DIR': str(pulse),
+                                          'AGENT_LOOP_STATE_DIR': str(self.home / 'none')}):
+            for session, owner in (('mb-android', 'Multi Bot Android'),
+                                   ('mb-desktop', 'Multi Bot Desktop')):
+                code, _, err = self.run_main(
+                    ['--board', '14063', '--session', session, '--owner', owner,
+                     '--token-file', str(self.token)], cards=cards)
+                self.assertEqual(code, 0, err)
+        self.assertEqual(sorted(path.name for path in pulse.iterdir()),
+                         ['board-14063.json', 'session-mb-android.json',
+                          'session-mb-desktop.json'])
+        android_pulse = json.loads((pulse / 'session-mb-android.json').read_text())
+        desktop_pulse = json.loads((pulse / 'session-mb-desktop.json').read_text())
+        self.assertEqual((android_pulse['session'], android_pulse['open']),
+                         ('mb-android', 3))
+        self.assertEqual((desktop_pulse['session'], desktop_pulse['open']),
+                         ('mb-desktop', 2))
+        self.assertEqual(desktop_pulse['filters']['owners'], ['multi bot desktop'])
+
+    def test_raw_board_check_writes_nothing_without_a_session(self):
+        pulse = self.home / 'pulse'
+        with mock.patch.dict(os.environ, {'BOARD_PULSE_DIR': str(pulse),
+                                          'AGENT_LOOP_STATE_DIR': str(self.home / 'none')}):
+            os.environ.pop('AGENT_LOOP_SESSION', None)
+            code, _, err = self.run_main(['--board', '14063', '--token-file', str(self.token)],
+                                         cards=[('V1', 'Todo')])
+        self.assertEqual(code, 0, err)
+        self.assertFalse(pulse.exists())
+
 
 if __name__ == '__main__':
     unittest.main()

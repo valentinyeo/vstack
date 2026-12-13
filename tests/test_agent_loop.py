@@ -186,6 +186,11 @@ class AgentLoop(unittest.TestCase):
         self.run_loop('tick', '--name', name)
         self.assertEqual(self.sent(), ['mb-1\nWake: PR changed.\n\nloop-' + 'a' * 27 + '\n'])
 
+    def test_tick_exports_its_session_and_loop_name_to_the_check(self):
+        self.start(check='printf "%s/%s" "$AGENT_LOOP_SESSION" "$AGENT_LOOP_NAME"')
+        self.assertEqual(self.run_loop('tick', '--name', 'pr-watch').returncode, 0)
+        self.assertEqual(self.sent(), ['mb-1\nWake: PR changed.\n\nmb-1/pr-watch\n'])
+
     def test_failing_check_never_wakes(self):
         self.start(check='echo nothing yet; exit 1')
         result = self.run_loop('tick', '--name', 'pr-watch')

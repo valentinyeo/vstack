@@ -63,12 +63,48 @@ def pulse_path(board, directory=None):
     return pulse_dir(directory) / f'board-{board}.json'
 
 
+def session_path(session, directory=None):
+    return pulse_dir(directory) / f'session-{session}.json'
+
+
 def read_pulse(board, directory=None):
     try:
         data = json.loads(pulse_path(board, directory).read_text())
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None
+
+
+def read_session(session, directory=None):
+    """One session's pulse file, or None when it is missing or unreadable."""
+    try:
+        data = json.loads(session_path(session, directory).read_text())
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def session_pulses(directory=None):
+    """Every `session-<id>.json` in the pulse dir, as (id, payload), sorted by id."""
+    try:
+        paths = sorted(pulse_dir(directory).glob('session-*.json'))
+    except OSError:
+        paths = []
+    for path in paths:
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict):
+            yield path.name[len('session-'):-len('.json')], data
+
+
+def live_loop(data, session=None):
+    """The loop state as it is right now, read from the live agent-loop state dir."""
+    board = data.get('board')
+    if not board:
+        return data.get('loop') or {'armed': False, 'name': None, 'every': None}
+    return board_check().loop_status(board, session=session)
 
 
 def is_stale(data, max_age, now=None):
@@ -86,11 +122,13 @@ def board_check_bin():
     return os.environ.get('BOARD_CHECK_BIN') or str(ROOT / 'board-check')
 
 
-def refresh(board, args):
+def refresh(board, args, session=None):
     """Run board-check once to replace the telemetry; 0 and 1 are both healthy."""
     command = [board_check_bin(), '--board', str(board), '--write-pulse']
     if args.pulse_dir:
         command += ['--pulse-dir', args.pulse_dir]
+    if session:
+        command += ['--session', str(session)]
     if args.owner:
         command += ['--owner', args.owner]
     if args.label:
@@ -117,7 +155,7 @@ def summary(data):
 
 
 def self_test():
-    """Prove the cache read, the refresh path, the line and live loop refresh."""
+    """Prove the cache read, the refresh path, the per-session lines and live loop refresh."""
     with tempfile.TemporaryDirectory() as scratch:
         home = Path(scratch)
         stub = home / 'board-check'
@@ -147,6 +185,44 @@ def self_test():
             expected = 'Open: 3 · Done: 1h 2 · 3h 4 · 12h 7 · Loop: on (5m)'
             if code or out.getvalue().strip() != expected:
                 raise AssertionError(f'refresh line failed: {code} {out.getvalue()!r}')
+            (state / 'shared.json').write_text(json.dumps({
+                'name': 'shared', 'once': False, 'every': '5m', 'session': 'abc',
+                'check': 'agent-loop check board --board 42'}))
+            for session, board, count in (('abc', '42', 3), ('def', '43', 9)):
+                (home / 'pulse').mkdir(parents=True, exist_ok=True)
+                (home / 'pulse' / f'session-{session}.json').write_text(json.dumps({
+                    'board': board, 'session': session, 'updated_at': time.time(),
+                    'open': count, 'done': {'1h': 2, '3h': 4, '12h': 7},
+                    'loop': {'armed': False, 'name': None, 'every': None}}))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = main(['--session', 'abc'])
+            if code or out.getvalue().strip() != expected:
+                raise AssertionError(f'session line failed: {code} {out.getvalue()!r}')
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = main(['--session', 'abc', '--json'])
+            payload = json.loads(out.getvalue())
+            if code or payload.get('session') != 'abc' or payload.get('open') != 3:
+                raise AssertionError(f'session JSON failed: {code} {out.getvalue()!r}')
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = main(['--all', '--json'])
+            payload = json.loads(out.getvalue())
+            if code or sorted(payload) != ['abc', 'def'] or payload['def']['open'] != 9:
+                raise AssertionError(f'--all JSON failed: {code} {out.getvalue()!r}')
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = main(['--all'])
+            off = 'Open: 9 · Done: 1h 2 · 3h 4 · 12h 7 · Loop: OFF'
+            if code or out.getvalue().strip().splitlines() != [f'abc  {expected}',
+                                                              f'def  {off}']:
+                raise AssertionError(f'--all lines failed: {code} {out.getvalue()!r}')
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                code = main(['--session', 'ghost'])
+            if code != 1 or 'no pulse yet for session ghost' not in err.getvalue():
+                raise AssertionError(f'missing session file failed: {code} {err.getvalue()!r}')
         except AssertionError as error:
             print(f'board-pulse: {error}', file=sys.stderr)
             return 1
@@ -160,10 +236,55 @@ def self_test():
     return 0
 
 
+def emit(data, as_json):
+    """Print one pulse as the verified line or as JSON."""
+    if as_json:
+        print(json.dumps(data, indent=2))
+    else:
+        print(summary(data))
+    return 0
+
+
+def show_session(session, args):
+    """One session's cached line, refreshed only when a board id is also given."""
+    data = read_session(session, args.pulse_dir)
+    if data is None and args.board:
+        error = refresh(args.board, args, session)
+        if error:
+            print(f'board-pulse: {error}', file=sys.stderr)
+            return 2
+        data = read_session(session, args.pulse_dir)
+    if data is None:
+        print(f'board-pulse: no pulse yet for session {session}', file=sys.stderr)
+        return 1
+    if args.board and (args.refresh or is_stale(data, args.max_age)):
+        error = refresh(args.board, args, session)
+        if error:
+            print(f'board-pulse: {error}', file=sys.stderr)
+            return 2
+        data = read_session(session, args.pulse_dir) or data
+    return emit(dict(data, loop=live_loop(data, session)), args.json)
+
+
+def show_all(args):
+    """Every session's pulse in one pass, loop state already live."""
+    found = [(session, dict(data, loop=live_loop(data, session)))
+             for session, data in session_pulses(args.pulse_dir)]
+    if args.json:
+        print(json.dumps(dict(found), indent=2, sort_keys=True))
+        return 0
+    for session, data in found:
+        print(f'{session}  {summary(data)}')
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description='Print one board velocity line from cached board-check telemetry.')
     parser.add_argument('--board', help='Hypertask board (project) id')
+    parser.add_argument('--session', help='Multibot session id, reads session-<id>.json')
+    parser.add_argument('--all', action='store_true',
+                        help='print every session-<id>.json line in the pulse dir')
     parser.add_argument('--owner', help='count only unassigned cards and this owner\'s cards')
     parser.add_argument('--label', help='count only cards with this label')
     parser.add_argument('--token-file', help='file holding a board JWT')
@@ -177,8 +298,13 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.self_test:
         return self_test()
+    session = (args.session or '').strip() or None
+    if args.all:
+        return show_all(args)
+    if session:
+        return show_session(session, args)
     if not args.board:
-        parser.error('--board is required')
+        parser.error('pass --board, --session or --all')
     data = read_pulse(args.board, args.pulse_dir)
     if args.refresh or is_stale(data, args.max_age):
         error = refresh(args.board, args)
@@ -190,11 +316,7 @@ def main(argv=None):
             print('board-pulse: board-check wrote no telemetry', file=sys.stderr)
             return 2
     data = dict(data, loop=board_check().loop_status(args.board))
-    if args.json:
-        print(json.dumps(data, indent=2))
-    else:
-        print(summary(data))
-    return 0
+    return emit(data, args.json)
 
 
 if __name__ == '__main__':

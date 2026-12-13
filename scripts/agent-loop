@@ -278,6 +278,8 @@ def tick(args):
             return 0
         check_env = dict(os.environ)
         check_env.setdefault('HT_SESSION_NAME', f'loop-{args.name}'[:32])
+        check_env['AGENT_LOOP_SESSION'] = str(config['session'])
+        check_env['AGENT_LOOP_NAME'] = str(args.name)
         code, output, error = run_check(config['check'], check_env)
         now = time.time()
         if code == 0:

@@ -4,8 +4,9 @@
 Every board owner runs this from its own `agent-loop` tick. Exit 0 means there
 is work to pick up, so the loop wakes the chat. Exit 1 means the board is clean.
 Exit 2 means the check could not read the board, so nothing wakes. Nothing here
-writes unless `--write-pulse` is passed: no board, no daemon of its own
-(VSTA-383, VSTA-455).
+writes unless `--write-pulse` is passed or an `agent-loop` tick names its
+session (`AGENT_LOOP_SESSION`), which also writes that session's own pulse file
+(VSTA-383, VSTA-455, VSTA-456).
 """
 import argparse
 from datetime import datetime
@@ -152,12 +153,11 @@ def pulse_dir(override=None, env=None):
                 or Path(env.get('HOME') or Path.home()) / '.local/state/board-pulse')
 
 
-def loop_status(board, env=None):
-    """The recurring agent-loop tick that watches this board, if one is armed."""
+def armed_loops(env=None):
+    """Every recurring agent-loop state file, as its own dict, in name order."""
     env = os.environ if env is None else env
     state = Path(env.get('AGENT_LOOP_STATE_DIR')
                  or Path(env.get('HOME') or Path.home()) / '.local/state/agent-loop')
-    needle = re.compile(r'--board(?:=|\s+)' + re.escape(str(board)) + r'(?![A-Za-z0-9])')
     try:
         paths = sorted(state.glob('*.json'))
     except OSError:
@@ -167,12 +167,34 @@ def loop_status(board, env=None):
             data = json.loads(path.read_text())
         except (OSError, ValueError):
             continue
-        if not isinstance(data, dict) or data.get('once') is not False:
-            continue
-        if needle.search(str(data.get('check') or '')):
-            return {'armed': True, 'name': data.get('name') or path.stem,
-                    'every': str(data.get('every') or '5m')}
-    return {'armed': False, 'name': None, 'every': None}
+        if isinstance(data, dict) and data.get('once') is False:
+            yield path, data
+
+
+def loop_status(board, env=None, session=None):
+    """The recurring agent-loop tick that watches this board, if one is armed.
+
+    Two sessions can share one board (Multi Bot Android and Desktop on 14063),
+    so a known session id wins over the `--board` match and each session keeps
+    its own armed loop, falling back to the plain board match (VSTA-456).
+    """
+    env = os.environ if env is None else env
+    needle = re.compile(r'--board(?:=|\s+)' + re.escape(str(board)) + r'(?![A-Za-z0-9])')
+    session = str(session or '').strip()
+    wanted_name = str(env.get('AGENT_LOOP_NAME') or '').strip()
+    candidates = [(path, data) for path, data in armed_loops(env)
+                  if needle.search(str(data.get('check') or ''))]
+    if session:
+        mine = [(path, data) for path, data in candidates
+                if str(data.get('session') or '') == session]
+        named = [(path, data) for path, data in mine
+                 if wanted_name and str(data.get('name') or '') == wanted_name]
+        candidates = named or mine or candidates
+    if not candidates:
+        return {'armed': False, 'name': None, 'every': None}
+    path, data = candidates[0]
+    return {'armed': True, 'name': data.get('name') or path.stem,
+            'every': str(data.get('every') or '5m')}
 
 
 def done_timestamp(task):
@@ -192,7 +214,8 @@ def is_done(task):
     return bool(task.get('sectionIsDone')) or section_name(task) in DONE
 
 
-def compute_pulse(board, cards, include=(), exclude=(), owners=(), now=None, env=None):
+def compute_pulse(board, cards, include=(), exclude=(), owners=(), now=None, env=None,
+                  session=None):
     """Open cards by column and Done cards inside rolling 1h, 3h and 12h windows."""
     now = time.time() if now is None else now
     include, exclude = label_forms(include), label_forms(exclude)
@@ -233,20 +256,30 @@ def compute_pulse(board, cards, include=(), exclude=(), owners=(), now=None, env
         'open': todo + doing + review + other_open,
         'breakdown': {'todo': todo, 'doing': doing, 'review': review, 'other': other_open},
         'done': {'1h': done_1h, '3h': done_3h, '12h': done_12h},
-        'loop': loop_status(board, env),
+        'loop': loop_status(board, env, session),
         'filters': {'labels': sorted(include), 'exclude_labels': sorted(exclude),
                     'owners': sorted(owners)},
+        **({'session': session} if session else {}),
     }
 
 
-def write_pulse(board, pulse, directory=None, env=None):
-    """Replace one board's telemetry file atomically; a write failure never fails the check."""
-    target = pulse_dir(directory, env)
-    path = target / f'board-{board}.json'
-    temporary = target / f'.board-{board}.json.{os.getpid()}.tmp'
+SAFE_SESSION = re.compile(r'[A-Za-z0-9._:-]{1,120}')
+
+
+def safe_session(session):
+    """A session id safe to use as a file name, or None when it is missing or odd."""
+    text = str(session or '').strip()
+    return text if SAFE_SESSION.fullmatch(text) else None
+
+
+def replace_atomically(target, stem, payload):
+    """Write `<stem>.json` without ever leaving a half-written file behind."""
+    target = Path(target)
+    path = target / f'{stem}.json'
+    temporary = target / f'.{stem}.json.{os.getpid()}.tmp'
     try:
         target.mkdir(parents=True, exist_ok=True, mode=0o700)
-        temporary.write_text(json.dumps(pulse, indent=2) + '\n')
+        temporary.write_text(json.dumps(payload, indent=2) + '\n')
         os.replace(temporary, path)
     except OSError as error:
         try:
@@ -255,6 +288,16 @@ def write_pulse(board, pulse, directory=None, env=None):
             pass
         print(f'board-check: cannot write pulse: {error}', file=sys.stderr)
         return None
+    return path
+
+
+def write_pulse(board, pulse, directory=None, env=None, session=None):
+    """Replace one board's telemetry atomically, plus its session file when known."""
+    target = pulse_dir(directory, env)
+    path = replace_atomically(target, f'board-{board}', pulse)
+    safe = safe_session(session)
+    if safe:
+        replace_atomically(target, f'session-{safe}', pulse)
     return path
 
 
@@ -370,7 +413,7 @@ def fetch(board, token, run=None):
 
 
 def check(board, token, include=(), exclude=(), run=None, now=None, leases=None, procs=None,
-          units=None, owners=(), pulse_out=None):
+          units=None, owners=(), pulse_out=None, session=None):
     """Group the actionable cards: stale doing, waiting review, and untouched backlog."""
     cards = fetch(board, token, run)
     now = time.time() if now is None else now
@@ -393,7 +436,8 @@ def check(board, token, include=(), exclude=(), run=None, now=None, leases=None,
     for rows in found.values():
         rows.sort(key=lambda row: row['key'])
     if isinstance(pulse_out, dict):
-        pulse_out.update(compute_pulse(board, cards, include, exclude, owners, now))
+        pulse_out.update(compute_pulse(board, cards, include, exclude, owners, now,
+                                       session=session))
     return found
 
 
@@ -436,16 +480,23 @@ def main(argv=None):
     parser.add_argument('--pulse-dir',
                         help='directory for board-pulse JSON files; '
                              'defaults to BOARD_PULSE_DIR or ~/.local/state/board-pulse')
+    parser.add_argument('--no-pulse', action='store_true',
+                        help='never write board-pulse telemetry JSON even under agent-loop')
+    parser.add_argument('--session',
+                        help='Multibot session id for per-session pulse file; '
+                             'defaults to AGENT_LOOP_SESSION')
     args = parser.parse_args(argv)
+    session = (args.session or os.environ.get('AGENT_LOOP_SESSION') or '').strip() or None
+    should_write = (not args.no_pulse) and (args.write_pulse or bool(session))
     pulse = {}
     try:
         found = check(args.board, load_token(args), args.label, args.exclude_label,
-                      owners=args.owner, pulse_out=pulse)
+                      owners=args.owner, pulse_out=pulse, session=session)
     except CheckError as error:
         print(f'board-check: {error}', file=sys.stderr)
         return 2
-    if args.write_pulse:
-        write_pulse(args.board, pulse, args.pulse_dir)
+    if should_write:
+        write_pulse(args.board, pulse, args.pulse_dir, session=session)
     report(args.board, found, args.json)
     return 0 if any(found.values()) else 1
 

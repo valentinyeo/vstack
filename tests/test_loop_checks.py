@@ -330,6 +330,36 @@ class LoopChecks(unittest.TestCase):
         self.assertEqual(self.board_calls(),
                          [f'--board 13556 --write-pulse --pulse-dir {pulse}'])
 
+    def test_board_pulse_reads_one_session_and_all_of_them(self):
+        pulse = self.home / 'pulse'
+        pulse.mkdir(parents=True)
+        for session, count in (('mb-android', 3), ('mb-desktop', 2)):
+            (pulse / f'session-{session}.json').write_text(json.dumps(
+                {'board': '14063', 'session': session, 'updated_at': time.time(),
+                 'open': count, 'done': {'1h': 0, '3h': 0, '12h': 0},
+                 'loop': {'armed': False, 'name': None, 'every': None}}))
+        state = self.home / 'state'
+        state.mkdir()
+        (state / 'android.json').write_text(json.dumps(
+            {'name': 'android', 'once': False, 'every': '5m', 'session': 'mb-android',
+             'check': 'agent-loop check board --board 14063'}))
+        self.env['AGENT_LOOP_STATE_DIR'] = str(state)
+        result = self.run_pulse('--session', 'mb-android', '--pulse-dir', str(pulse))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(),
+                         'Open: 3 · Done: 1h 0 · 3h 0 · 12h 0 · Loop: on (5m)')
+        missing = self.run_pulse('--session', 'mb-ghost', '--pulse-dir', str(pulse))
+        self.assertEqual((missing.returncode, missing.stdout), (1, ''))
+        self.assertIn('no pulse yet for session mb-ghost', missing.stderr)
+        result = self.run_pulse('--all', '--json', '--pulse-dir', str(pulse))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertEqual(sorted(payload), ['mb-android', 'mb-desktop'])
+        self.assertEqual(payload['mb-android']['open'], 3)
+        self.assertEqual(payload['mb-desktop']['open'], 2)
+        self.assertEqual(payload['mb-desktop']['loop'],
+                         {'armed': False, 'name': None, 'every': None})
+
     def test_board_pulse_self_test_passes(self):
         result = subprocess.run([sys.executable, str(ROOT / 'scripts/board-pulse'), '--self-test'],
                                 env=self.env, capture_output=True, text=True, timeout=60)
