@@ -426,6 +426,15 @@ class LoopChecks(unittest.TestCase):
                                   result.stderr)
         self.assertFalse((self.home / '.local/state/agent-loop').exists())
 
+    def test_board_pulse_footer_anchored_in_rules(self):
+        skill = (ROOT / 'skills/valentin-mode/SKILL.md').read_text()
+        for needle in ('board-pulse --session',
+                       'Open: N · Done: 1h X · 3h Y · 12h Z · Loop: on (5m)',
+                       'agent-loop check board'):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, skill)
+        self.assertIn('scripts/board-pulse', (ROOT / 'CLAUDE.md').read_text())
+
     def test_start_accepts_five_minutes_and_board_at_one_minute(self):
         for every, check in (('5m', 'agent-loop check pr --repo o/r --pr 1'),
                              ('5m', f'agent-loop check deploy --repo o/r --sha {SHA}'),

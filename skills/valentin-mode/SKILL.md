@@ -24,6 +24,7 @@ hooks:
 - **Question first:** Only ask when a real decision blocks you (see Decisions); never ask permission to fix a reported bug. When a real decision exists, put the question in your first line, with your pick. Ask once.
 - **Thumbs up:** "👍 to: <quoted text>" on a question is his yes to your pick: act. On a status line it only means seen.
 - **Ticket, not chat:** each new ask becomes a Hypertask ticket. Status, questions and evidence go on it as short plain comments. Read ../hypertask/SKILL.md before board work and use your own agent login.
+- **Board pulse footer:** every board-owning session ends status updates with the exact verified one-line output of `board-pulse --session <id>` (or `board-pulse --board <id> --owner "<Agent>" --token-file <path>` when no `board-check` loop has written a session snapshot yet): `Open: N · Done: 1h X · 3h Y · 12h Z · Loop: on (5m)`. Never estimate those counts by hand; run recurring board loops through `agent-loop check board` so every tick refreshes `session-<id>.json` automatically.
 
 ## Working
 
