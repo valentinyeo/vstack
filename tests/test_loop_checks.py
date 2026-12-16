@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -308,8 +309,25 @@ class LoopChecks(unittest.TestCase):
                                  'loop': {'armed': False, 'name': None, 'every': None}})
         result = self.run_pulse('--board', '13556', '--pulse-dir', str(pulse))
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.strip(),
-                         'Open: 4 · Done: 1h 1 · 3h 2 · 6h 3 · 12h 3 · Loop: OFF')
+        self.assertRegex(
+            result.stdout.strip(),
+            r'^Open: 4 · Done: 1h 1 · 3h 2 · 6h 3 · 12h 3 · STOPPED \(Loop: OFF\)'
+            r' · \d{2}:\d{2} \S+$')
+
+    def test_board_pulse_shows_live_worker_count(self):
+        pulse = self.home / 'pulse'
+        for board, workers, label in (('1', 1, '1 worker'), ('2', 4, '4 workers')):
+            with self.subTest(workers=workers):
+                self.write_pulse(pulse, {'board': board, 'updated_at': time.time(),
+                                         'open': 3, 'active_workers': workers,
+                                         'done': {'1h': 2, '3h': 4, '6h': 5, '12h': 7},
+                                         'loop': {'armed': False, 'name': None, 'every': None}})
+                result = self.run_pulse('--board', board, '--pulse-dir', str(pulse))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertRegex(
+                    result.stdout.strip(),
+                    r'^Open: 3 · Done: 1h 2 · 3h 4 · 6h 5 · 12h 7 · ' + re.escape(label)
+                    + r' · STOPPED \(Loop: OFF\) · \d{2}:\d{2} \S+$')
 
     def test_board_pulse_reads_loop_state_live_and_prints_json(self):
         pulse = self.home / 'pulse'
@@ -330,6 +348,7 @@ class LoopChecks(unittest.TestCase):
         human = self.run_pulse('--board', '13556', '--pulse-dir', str(pulse))
         self.assertEqual(human.returncode, 0, human.stderr)
         self.assertIn('Loop: on (5m)', human.stdout)
+        self.assertRegex(human.stdout.strip(), r' · \d{2}:\d{2} \S+$')
 
     def test_board_pulse_refreshes_when_the_cache_is_missing(self):
         pulse = self.home / 'pulse'
@@ -356,8 +375,9 @@ class LoopChecks(unittest.TestCase):
         self.env['AGENT_LOOP_STATE_DIR'] = str(state)
         result = self.run_pulse('--session', 'mb-android', '--pulse-dir', str(pulse))
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.strip(),
-                         'Open: 3 · Done: 1h 0 · 3h 0 · 6h 0 · 12h 0 · Loop: on (5m)')
+        self.assertRegex(result.stdout.strip(),
+                         r'^Open: 3 · Done: 1h 0 · 3h 0 · 6h 0 · 12h 0'
+                         r' · Loop: on \(5m\) · \d{2}:\d{2} \S+$')
         missing = self.run_pulse('--session', 'mb-ghost', '--pulse-dir', str(pulse))
         self.assertEqual((missing.returncode, missing.stdout), (1, ''))
         self.assertIn('no pulse yet for session mb-ghost', missing.stderr)
@@ -465,7 +485,10 @@ class LoopChecks(unittest.TestCase):
     def test_board_pulse_footer_anchored_in_rules(self):
         skill = (ROOT / 'skills/valentin-mode/SKILL.md').read_text()
         for needle in ('board-pulse --session',
-                       'Open: N · Done: 1h A · 3h B · 6h C · 12h D · Loop: on (5m)',
+                       'Open: N · Done: 1h A · 3h B · 6h C · 12h D · N workers'
+                       ' · Loop: on (5m) · HH:MM TZ',
+                       'STOPPED (Loop: OFF)',
+                       'Stopped at HH:MM TZ: <why>', 'Blocked on you (HH:MM TZ): <why>',
                        'View: [<Title>](https://app.hypertask.ai/project?id=<board>&view=<slug>)',
                        'Board: [<Title>](https://app.hypertask.ai/project?id=<board>)',
                        'agent-loop check board', '--view <slug|title|id>', '--whole-board'):

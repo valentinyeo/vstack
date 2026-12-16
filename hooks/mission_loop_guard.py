@@ -46,6 +46,13 @@ DRAIN_IDLE_MESSAGE = (
     'mark the reply explicitly `Blocked:` on Valentin if a real decision blocks progress, before '
     'ending the turn.'
 )
+STOP_TIMESTAMP_MESSAGE = (
+    'BLOCKED by no-bare-ids: your reply says the session is stopping, paused or blocked, but it '
+    'gives no local HH:MM time, so Valentin cannot tell when work stopped.\n'
+    'Put the exact local time on line 1 (`Stopped at HH:MM TZ: <why>` or '
+    '`Blocked on you (HH:MM TZ): <why>`) or end with a timestamped `board-pulse` footer '
+    '(`... · HH:MM TZ`), then send the reply again.'
+)
 # A sub-100% scorecard: a goal noun near the number, or a number that labels itself as progress.
 # `(?<!\d)` keeps 100%, 165% and the `00%` of `100%` out of the first branch.
 SUB_HUNDRED = re.compile(
@@ -106,6 +113,8 @@ BLOCKED_ESCALATION = re.compile(
     r"|\bwaiting on (?:valentin|you)\b"
     r"|\bneeds your (?:decision|approval|go-ahead|pick|input)\b"
     r"|\breply (?:with your pick|to approve|to proceed)\b", re.I | re.M)
+STOP_LINE = re.compile(r'^\s*\*{0,2}(?:stopped|paused)\b', re.I)
+CLOCK_TIME = re.compile(r'(?<!\d)(?:[01]?\d|2[0-3]):[0-5]\d(?!\d)')
 
 
 def state_dir(env=None):
@@ -263,6 +272,18 @@ def explicitly_blocked(visible_text):
     return bool(BLOCKED_ESCALATION.search(visible_text or ''))
 
 
+def stop_timestamp_missing(visible_text):
+    """True when a stop/blocked reply carries no local HH:MM on line 1 or its pulse footer."""
+    text = visible_text or ''
+    lines = [line for line in text.splitlines() if line.strip()]
+    first = lines[0] if lines else ''
+    if not (explicitly_blocked(text) or STOP_LINE.match(first)):
+        return False
+    if CLOCK_TIME.search(first):
+        return False
+    return not any(CLOCK_TIME.search(footer) for footer in PULSE_FOOTER.findall(text))
+
+
 def incomplete_goal_signals(visible_text):
     """Every sentence that reports unfinished goal progress, in appearance order, without repeats."""
     found = []
@@ -344,6 +365,8 @@ def mission_loop_violation(visible_text, env=None, payload=None):
     session = (env.get('MULTIBOT_SESSION_ID') or '').strip()
     if not session or env.get('PLAN_PICK_WORKER') == '1':
         return []
+    if stop_timestamp_missing(visible_text):
+        return [STOP_TIMESTAMP_MESSAGE]
     drain = drain_violation(visible_text, env, payload)
     if drain:
         return [drain]
@@ -503,12 +526,39 @@ def self_test():
         if mission_loop_violation(clean, env, {'transcript_path': str(wake)}):
             bad.append('a gated queue with zero actionable tickets is held')
         pulse(open=5, actionable=5, active_workers=0)
-        if mission_loop_violation('Blocked: waiting on Valentin for the design pick.',
-                                  env, {'transcript_path': str(wake)}):
+        if mission_loop_violation(
+                'Blocked on you (20:05 CET): waiting on Valentin for the design pick.',
+                env, {'transcript_path': str(wake)}):
             bad.append('an explicit Blocked: escalation is held')
         pulse(updated_at=time.time() - 3600, open=5, actionable=5, active_workers=0)
         if mission_loop_violation(clean, env, {'transcript_path': str(wake)}):
             bad.append('a stale pulse does not fail open')
+    # VSTA-462: every stop or blocked announcement carries the real local time.
+    with tempfile.TemporaryDirectory() as raw:
+        env = {'MULTIBOT_SESSION_ID': 'stop-sess', 'AGENT_LOOP_STATE_DIR': raw,
+               'HOME': raw}
+        untimed = 'Blocked: waiting on Valentin for the design pick.'
+        if mission_loop_violation(untimed, env) != [STOP_TIMESTAMP_MESSAGE]:
+            bad.append('an untimed blocked reply is not blocked')
+        for text in (
+                'Blocked on you (20:05 CET): waiting on Valentin for the design pick.',
+                'Stopped at 20:05 CET: board is clear.',
+                'Paused at 19:58: waiting on CI.',
+                'Blocked: waiting on Valentin.\n\nBoard: [Vstack]'
+                '(https://app.hypertask.ai/project?id=13556) Open: 1 · Done: 1h 0'
+                ' · 3h 0 · 6h 0 · 12h 0 · Loop: on (5m) · 20:05 CET'):
+            if mission_loop_violation(text, env):
+                bad.append(f'a timestamped stop is held: {text!r}')
+        for text in (
+                'Stopped: board is clear.',
+                'Paused: waiting on CI.',
+                'Blocked: waiting on Valentin.\n\nBoard: [Vstack]'
+                '(https://app.hypertask.ai/project?id=13556) Open: 1 · Done: 1h 0'
+                ' · 3h 0 · 6h 0 · 12h 0 · Loop: on (5m)'):
+            if mission_loop_violation(text, env) != [STOP_TIMESTAMP_MESSAGE]:
+                bad.append(f'an untimed stop is not blocked: {text!r}')
+        if mission_loop_violation('Checked the board and shipped the fix.', env):
+            bad.append('a normal active reply is held by the stop timestamp check')
     print('mission_loop_guard self-test ok' if not bad else f'mission_loop_guard self-test FAILED {bad}')
     return 1 if bad else 0
 

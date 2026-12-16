@@ -397,7 +397,12 @@ def reason(payload):
         why.append(STACK_REPLY_MESSAGE.format(phrases="; ".join(f'"{line}"' for line in stacks)))
     mission = mission_loop_violation(visible(text), payload=payload)
     if mission:
-        why.append(MISSION_LOOP_MESSAGE.format(phrases="; ".join(f'"{line}"' for line in mission)))
+        complete = [line for line in mission if line.startswith('BLOCKED by no-bare-ids:')]
+        prose = [line for line in mission if line not in complete]
+        why.extend(complete)
+        if prose:
+            why.append(MISSION_LOOP_MESSAGE.format(
+                phrases="; ".join(f'"{line}"' for line in prose)))
     cache_miss = stale_key_cache_block(visible(text), payload)
     if cache_miss:
         why.append(cache_miss)

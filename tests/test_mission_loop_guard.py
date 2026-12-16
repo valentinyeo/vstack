@@ -18,8 +18,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'hooks'))
 from mission_loop_guard import (DRAIN_IDLE_MESSAGE, DRAIN_LOOP_OFF_MESSAGE,  # noqa: E402
-                                MISSION_LOOP_MESSAGE, has_recurring_loop,
-                                incomplete_goal_signals, mission_loop_violation, pulse_dir,
+                                MISSION_LOOP_MESSAGE, STOP_TIMESTAMP_MESSAGE,
+                                has_recurring_loop, incomplete_goal_signals,
+                                mission_loop_violation, pulse_dir,
                                 read_session_pulse, state_dir)
 
 HOOK = ROOT / 'hooks/no-bare-ids.py'
@@ -35,8 +36,8 @@ UNFINISHED = (
 ALLOWED = (
     'Scorecard is at 100% complete with 0 open gaps remaining.',
     '10 of 10 gaps done.',
-    'Blocked: waiting on Valentin to approve rotating the key.',
-    'Waiting on Valentin for the pricing decision.',
+    'Blocked: waiting on Valentin to approve rotating the key (20:05 CET).',
+    'Waiting on Valentin for the pricing decision (20:05 CET).',
     'Fixed the login bug and closed the ticket Done.',
 )
 
@@ -164,7 +165,7 @@ class MissionLoopGuard(unittest.TestCase):
             'No, UK residential rent does not need a monthly invoice.',
             env, {'cwd': str(home / 'scratch')}), [])
         for reply in ('Closed Done; board is clear with 0 open tickets.',
-                      'Blocked: waiting on Valentin'):
+                      'Blocked on you (20:05 CET): waiting on Valentin'):
             with self.subTest(reply=reply):
                 self.assertEqual(mission_loop_violation(reply, env, payload), [])
         self.arm('pecunia-board', once=False)
@@ -212,10 +213,11 @@ class MissionLoopGuard(unittest.TestCase):
         Path(self.state, 'mission.json').unlink()
         pulse(open=5, actionable=0, active_workers=0)
         self.assertEqual(mission_loop_violation(clean, env, payload), [])
-        # f) An explicit Blocked: escalation is allowed.
+        # f) An explicit Blocked: escalation with a local time is allowed.
         pulse(open=5, actionable=5, active_workers=0)
         self.assertEqual(mission_loop_violation(
-            'Blocked: waiting on Valentin for the design pick.', env, payload), [])
+            'Blocked on you (20:05 CET): waiting on Valentin for the design pick.',
+            env, payload), [])
         # g) A stale pulse fails open.
         pulse(updated_at=time.time() - 3600, open=5, actionable=5, active_workers=0)
         self.assertEqual(mission_loop_violation(clean, env, payload), [])
@@ -224,11 +226,36 @@ class MissionLoopGuard(unittest.TestCase):
         self.assertEqual(pulse_dir({'HOME': '/home/tester'}),
                          Path('/home/tester/.local/state/board-pulse'))
 
+    def test_stopped_and_blocked_replies_need_a_local_timestamp(self):
+        untimed = 'Blocked: waiting on Valentin for the design pick.'
+        self.assertEqual(mission_loop_violation(untimed, self.env()), [STOP_TIMESTAMP_MESSAGE])
+        self.assertIn(STOP_TIMESTAMP_MESSAGE, self.blocked_by_hook(untimed))
+        for text in (
+                'Blocked on you (20:05 CET): waiting on Valentin for the design pick.',
+                'Stopped at 20:05 CET: board is clear.',
+                'Paused at 19:58: waiting on CI.',
+                'Blocked: waiting on Valentin.\n\nBoard: [Vstack]'
+                '(https://app.hypertask.ai/project?id=13556) Open: 1 · Done: 1h 0'
+                ' · 3h 0 · 6h 0 · 12h 0 · Loop: on (5m) · 20:05 CET'):
+            with self.subTest(text=text):
+                self.assertEqual(self.blocked_by_hook(text), '')
+                self.assertEqual(mission_loop_violation(text, self.env()), [])
+        for text in (
+                'Stopped: board is clear.',
+                'Paused: waiting on CI.',
+                'Blocked: waiting on Valentin.\n\nBoard: [Vstack]'
+                '(https://app.hypertask.ai/project?id=13556) Open: 1 · Done: 1h 0'
+                ' · 3h 0 · 6h 0 · 12h 0 · Loop: on (5m)'):
+            with self.subTest(text=text):
+                self.assertEqual(mission_loop_violation(text, self.env()),
+                                 [STOP_TIMESTAMP_MESSAGE])
+
     def test_skill_and_rule_table_name_the_guard(self):
         body = SKILL.read_text()
         for phrase in ('poteto-mode/playbooks/autonomous-run.md', '~/.local/bin/agent-loop',
                        'never a centralized host daemon', 'once=false', 'persistent recurring',
-                       'MULTIBOT_SESSION_ID', 'Blocked:'):
+                       'MULTIBOT_SESSION_ID', 'Blocked:', 'STOPPED (Loop: OFF)',
+                       'HH:MM TZ', 'Stopped at', 'Blocked on you'):
             self.assertIn(phrase, body)
         self.assertIn('hooks/mission_loop_guard.py', (ROOT / 'CLAUDE.md').read_text())
 

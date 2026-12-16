@@ -9,6 +9,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -822,11 +823,12 @@ class BoardCheckTest(unittest.TestCase):
             [sys.executable, str(ROOT / 'scripts/board-pulse'), '--session', 'mb-view'],
             env={**os.environ, **env}, capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(
+        self.assertRegex(
             result.stdout.strip(),
-            'View: [Poteto CI Advisor]'
-            '(https://app.hypertask.ai/project?id=15&view=poteto-ci-advisor) '
-            'Open: 1 · Done: 1h 1 · 3h 1 · 6h 1 · 12h 1 · Loop: on (5m)')
+            re.escape('View: [Poteto CI Advisor]'
+                      '(https://app.hypertask.ai/project?id=15&view=poteto-ci-advisor) '
+                      'Open: 1 · Done: 1h 1 · 3h 1 · 6h 1 · 12h 1')
+            + r'(?: · \d+ workers?)? · Loop: on \(5m\) · \d{2}:\d{2} \S+$')
 
     def test_whole_board_pulse_footer_links_board_and_counts_6h(self):
         pulse, state = self.home / 'pulse', self.home / 'loop'
@@ -857,10 +859,11 @@ class BoardCheckTest(unittest.TestCase):
             [sys.executable, str(ROOT / 'scripts/board-pulse'), '--session', 'mb-owner'],
             env={**os.environ, **env}, capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(
+        self.assertRegex(
             result.stdout.strip(),
-            'Board: [Vstack](https://app.hypertask.ai/project?id=13556) '
-            'Open: 2 · Done: 1h 1 · 3h 1 · 6h 1 · 12h 1 · Loop: on (5m)')
+            re.escape('Board: [Vstack](https://app.hypertask.ai/project?id=13556) '
+                      'Open: 2 · Done: 1h 1 · 3h 1 · 6h 1 · 12h 1')
+            + r'(?: · \d+ workers?)? · Loop: on \(5m\) · \d{2}:\d{2} \S+$')
 
     def test_raw_board_check_writes_nothing_without_a_session(self):
         pulse = self.home / 'pulse'

@@ -13,6 +13,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -151,12 +152,20 @@ def refresh(board, args, session=None):
     return (result.stderr or result.stdout).strip() or f'board-check exited {result.returncode}'
 
 
-def summary(data):
+def summary(data, now=None):
     """The one human line a chat or header pill shows, with loop state already live."""
     done = data.get('done') or {}
     loop = data.get('loop') or {}
     filters = data.get('filters') or {}
-    state = (f"Loop: on ({loop.get('every') or '5m'})" if loop.get('armed') else 'Loop: OFF')
+    state = (f"Loop: on ({loop.get('every') or '5m'})" if loop.get('armed')
+             else 'STOPPED (Loop: OFF)')
+    try:
+        workers = int(data.get('active_workers') or 0)
+    except (TypeError, ValueError):
+        workers = 0
+    worker = (f" · {workers} worker" if workers == 1
+              else f" · {workers} workers" if workers > 0 else '')
+    stamp = time.strftime('%H:%M %Z', time.localtime(time.time() if now is None else now))
     view = filters.get('view') if isinstance(filters.get('view'), dict) else None
     if view and view.get('title') and view.get('url'):
         prefix = f"View: [{view['title']}]({view['url']}) "
@@ -167,7 +176,7 @@ def summary(data):
         prefix = ''
     return (f"{prefix}Open: {data.get('open', 0)} · Done: 1h {done.get('1h', 0)}"
             f" · 3h {done.get('3h', 0)} · 6h {done.get('6h', 0)}"
-            f" · 12h {done.get('12h', 0)} · {state}")
+            f" · 12h {done.get('12h', 0)}{worker} · {state} · {stamp}")
 
 
 def self_test():
@@ -195,20 +204,49 @@ def self_test():
                 raise AssertionError(f'cached JSON read failed: {code} {out.getvalue()!r}')
             if payload.get('loop') != {'armed': True, 'name': 'board', 'every': '5m'}:
                 raise AssertionError(f'live loop refresh failed: {payload.get("loop")!r}')
+            fixed = 1704067500
+            fixed_stamp = time.strftime('%H:%M %Z', time.localtime(fixed))
+            fixed_line = summary({
+                'board': '13556', 'board_title': 'Vstack',
+                'board_url': 'https://app.hypertask.ai/project?id=13556',
+                'open': 2, 'done': {'1h': 1, '3h': 1, '6h': 1, '12h': 1},
+                'active_workers': 1, 'loop': {'armed': True, 'every': '5m'},
+                'filters': {'scope': 'whole-board'}}, now=fixed)
+            fixed_want = (
+                'Board: [Vstack](https://app.hypertask.ai/project?id=13556) Open: 2'
+                ' · Done: 1h 1 · 3h 1 · 6h 1 · 12h 1 · 1 worker · Loop: on (5m)'
+                f' · {fixed_stamp}')
+            if fixed_line != fixed_want:
+                raise AssertionError(f'fixed clock line failed: {fixed_line!r}')
+            stopped_line = summary({
+                'open': 44, 'done': {'1h': 0, '3h': 3, '6h': 3, '12h': 3},
+                'active_workers': 4, 'loop': {'armed': False},
+                'filters': {'scope': 'view', 'view': {
+                    'title': 'Layout Shift',
+                    'url': 'https://app.hypertask.ai/project?id=15&view=layout-shift'}}},
+                now=fixed)
+            stopped_want = (
+                'View: [Layout Shift](https://app.hypertask.ai/project?id=15&view=layout-shift)'
+                ' Open: 44 · Done: 1h 0 · 3h 3 · 6h 3 · 12h 3 · 4 workers'
+                f' · STOPPED (Loop: OFF) · {fixed_stamp}')
+            if stopped_line != stopped_want:
+                raise AssertionError(f'stopped line failed: {stopped_line!r}')
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 code = main(['--board', '42', '--refresh'])
             expected = 'Open: 3 · Done: 1h 2 · 3h 4 · 6h 5 · 12h 7 · Loop: on (5m)'
-            if code or out.getvalue().strip() != expected:
+            stamp_pattern = r' · \d{2}:\d{2} \S+$'
+            if code or not re.fullmatch(re.escape(expected) + stamp_pattern, out.getvalue().strip()):
                 raise AssertionError(f'refresh line failed: {code} {out.getvalue()!r}')
             (state / 'shared.json').write_text(json.dumps({
                 'name': 'shared', 'once': False, 'every': '5m', 'session': 'abc',
                 'check': 'agent-loop check board --board 42'}))
-            for session, board, count in (('abc', '42', 3), ('def', '43', 9)):
+            for session, board, count, workers in (('abc', '42', 3, 1), ('def', '43', 9, 4)):
                 (home / 'pulse').mkdir(parents=True, exist_ok=True)
                 payload = {
                     'board': board, 'session': session, 'updated_at': time.time(),
                     'open': count, 'done': {'1h': 2, '3h': 4, '6h': 5, '12h': 7},
+                    'active_workers': workers,
                     'loop': {'armed': False, 'name': None, 'every': None}}
                 if session == 'abc':
                     payload['filters'] = {
@@ -224,10 +262,11 @@ def self_test():
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 code = main(['--session', 'abc'])
-            view_line = ('View: [Poteto CI Advisor]'
+            view_base = ('View: [Poteto CI Advisor]'
                          '(https://app.hypertask.ai/project?id=42&view=poteto-ci-advisor) '
-                         + expected)
-            if code or out.getvalue().strip() != view_line:
+                         + expected.replace(' · Loop: on (5m)', ' · 1 worker · Loop: on (5m)'))
+            if code or not re.fullmatch(re.escape(view_base) + stamp_pattern,
+                                        out.getvalue().strip()):
                 raise AssertionError(f'session line failed: {code} {out.getvalue()!r}')
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
@@ -238,10 +277,13 @@ def self_test():
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 code = main(['--all'])
-            off = 'Open: 9 · Done: 1h 2 · 3h 4 · 6h 5 · 12h 7 · Loop: OFF'
-            board_line = 'Board: [Vstack](https://app.hypertask.ai/project?id=43) ' + off
-            if code or out.getvalue().strip().splitlines() != [f'abc  {view_line}',
-                                                              f'def  {board_line}']:
+            off = ('Open: 9 · Done: 1h 2 · 3h 4 · 6h 5 · 12h 7 · 4 workers'
+                   ' · STOPPED (Loop: OFF)')
+            board_base = 'Board: [Vstack](https://app.hypertask.ai/project?id=43) ' + off
+            lines = out.getvalue().strip().splitlines()
+            if (code or len(lines) != 2
+                    or not re.fullmatch(r'abc  ' + re.escape(view_base) + stamp_pattern, lines[0])
+                    or not re.fullmatch(r'def  ' + re.escape(board_base) + stamp_pattern, lines[1])):
                 raise AssertionError(f'--all lines failed: {code} {out.getvalue()!r}')
             err = io.StringIO()
             with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
