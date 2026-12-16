@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 VERIFY = '.claude/skills/verify-app/SKILL.md'
@@ -63,6 +64,22 @@ class VerificationUsage(unittest.TestCase):
         guard = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(guard)
         return guard
+
+    def call_guard(self, guard, command='', data=None, tool_name='Bash', cwd=None,
+                   session='owner', transcript=None):
+        target = str(cwd or self.repo)
+        payload = {'tool_name': tool_name, 'cwd': target, 'session_id': session}
+        if transcript is not None:
+            payload['transcript_path'] = str(transcript)
+        tool_data = dict(data or {})
+        with mock.patch.dict(os.environ, {'HOME': str(self.home), 'MULTIBOT_SESSION_ID': ''}):
+            guard.record_verification_activity(payload, tool_data, command, target)
+            return guard.verification_usage_block(payload, tool_data, command, target) if command else None
+
+    def read_both_in_process(self, guard, session='owner'):
+        for rel in (VERIFY, FORMAL):
+            self.call_guard(guard, data={'file_path': str(self.repo / rel)},
+                            tool_name='Read', session=session)
 
     def hook(self, harness, command='', read=None, worker=False, session='owner', extra=None, reply=None, extra_payload=None):
         if harness == 'claude':
@@ -392,6 +409,17 @@ class VerificationUsage(unittest.TestCase):
         wt = self.home / 'wt-evidence'
         self.git('worktree', 'add', '-q', '-b', 'feat/evidence', str(wt))
         transcript = self.home / 'ci-evidence.jsonl'
+        # One end-to-end subprocess check through pacer-guard.py, then exhaustive matrix in-process.
+        transcript.write_text('')
+        extra = {'cwd': str(wt), 'session_id': 'rtk-e2e', 'transcript_path': str(transcript)}
+        self.read_both(session='rtk-e2e')
+        self.assertFalse(self.hook('claude', 'git push', extra=extra)[0])
+        transcript.write_text('{"conclusion": "failure"}\n')
+        self.assertIn('Blind retry blocked', self.hook('claude', 'git push', extra=extra)[1])
+        self.assertFalse(self.hook('claude', 'rtk proxy gh run download 42', extra=extra)[0])
+        blocked, why = self.hook('claude', 'git push', extra=extra)
+        self.assertFalse(blocked, why)
+        guard = self.guard_module()
         commands = (
             'rtk gh run download 42',
             'rtk gh run view 42 --log-failed',
@@ -403,97 +431,82 @@ class VerificationUsage(unittest.TestCase):
             with self.subTest(command=command):
                 session = f'rtk-{index}'
                 transcript.write_text('')
-                extra = {'cwd': str(wt), 'session_id': session,
-                         'transcript_path': str(transcript)}
-                self.read_both(session=session)
-                self.assertFalse(self.hook('claude', 'git push', extra=extra)[0])
+                self.read_both_in_process(guard, session=session)
+                self.assertIsNone(self.call_guard(guard, 'git push', cwd=wt, session=session, transcript=transcript))
                 transcript.write_text('{"conclusion": "failure"}\n')
-                blocked, why = self.hook('claude', 'git push', extra=extra)
-                self.assertTrue(blocked)
-                self.assertIn('Blind retry blocked', why)
-                self.assertFalse(self.hook('claude', command, extra=extra)[0])
-                blocked, why = self.hook('claude', 'git push', extra=extra)
-                self.assertFalse(blocked, (command, why))
+                why = self.call_guard(guard, 'git push', cwd=wt, session=session, transcript=transcript)
+                self.assertIn('Blind retry blocked', why or '')
+                self.assertIsNone(self.call_guard(guard, command, cwd=wt, session=session, transcript=transcript))
+                self.assertIsNone(self.call_guard(guard, 'git push', cwd=wt, session=session, transcript=transcript))
 
     def test_cross_worktree_inspection_from_production_and_detached_head(self):
         self.git('checkout', '-q', '-b', 'production')
         wt = self.home / 'wt-cross'
         self.git('worktree', 'add', '-q', '-b', 'feat/pr-1', str(wt))
         transcript = self.home / 'ci-cross.jsonl'
+        guard = self.guard_module()
         for index, head in enumerate(('production', 'detached')):
             with self.subTest(head=head):
                 if head == 'detached':
                     self.git('checkout', '-q', '--detach')
                 session = f'cross-{index}'
                 transcript.write_text('')
-                worktree = {'cwd': str(wt), 'session_id': session,
-                            'transcript_path': str(transcript)}
-                main = {'cwd': str(self.repo), 'session_id': session,
-                        'transcript_path': str(transcript)}
-                self.read_both(session=session)
-                self.assertFalse(self.hook('claude', 'git push', extra=worktree)[0])
+                self.read_both_in_process(guard, session=session)
+                self.assertIsNone(self.call_guard(guard, 'git push', cwd=wt, session=session, transcript=transcript))
                 transcript.write_text('{"conclusion": "failure"}\n')
                 self.assertIn('Blind retry blocked',
-                              self.hook('claude', 'git push', extra=worktree)[1])
+                              self.call_guard(guard, 'git push', cwd=wt, session=session, transcript=transcript) or '')
                 command = ('rtk gh run view 42 --log-failed' if head == 'production'
                            else 'gh run view 42 --log-failed')
-                self.assertFalse(self.hook('claude', command, extra=main)[0])
-                self.assertFalse(self.hook('claude', 'git push', extra=worktree)[0])
+                self.assertIsNone(self.call_guard(guard, command, cwd=self.repo, session=session, transcript=transcript))
+                self.assertIsNone(self.call_guard(guard, 'git push', cwd=wt, session=session, transcript=transcript))
                 transcript.write_text(transcript.read_text() + '{"conclusion": "failure"}\n')
-                blocked, why = self.hook('claude', 'git push', extra=worktree)
-                self.assertTrue(blocked)
-                self.assertIn('Attack the Premise', why)
+                why = self.call_guard(guard, 'git push', cwd=wt, session=session, transcript=transcript)
+                self.assertIn('Attack the Premise', why or '')
 
     def test_cross_worktree_circuit_breaker_and_production_evidence(self):
         self.git('checkout', '-q', '-b', 'production')
         wt = self.home / 'wt-breaker'
         self.git('worktree', 'add', '-q', '-b', 'feat/pr-1', str(wt))
         transcript = self.home / 'ci-breaker.jsonl'
+        guard = self.guard_module()
         for index, head in enumerate(('production', 'detached')):
             with self.subTest(head=head):
                 if head == 'detached':
                     self.git('checkout', '-q', '--detach')
                 session = f'breaker-{index}'
                 transcript.write_text('')
-                worktree = {'cwd': str(wt), 'session_id': session,
-                            'transcript_path': str(transcript)}
-                main = {'cwd': str(self.repo), 'session_id': session,
-                        'transcript_path': str(transcript)}
-                self.read_both(session=session)
-                self.assertFalse(self.hook('claude', 'git push', extra=worktree)[0])
+                self.read_both_in_process(guard, session=session)
+                self.assertIsNone(self.call_guard(guard, 'git push', cwd=wt, session=session, transcript=transcript))
                 transcript.write_text('{"conclusion": "failure"}\n')
                 self.assertIn('Blind retry blocked',
-                              self.hook('claude', 'git push', extra=worktree)[1])
-                self.assertFalse(self.hook('claude', 'gh run download 43 --dir /tmp/verifier',
-                                           extra=worktree)[0])
-                self.assertFalse(self.hook('claude', 'git push', extra=worktree)[0])
+                              self.call_guard(guard, 'git push', cwd=wt, session=session, transcript=transcript) or '')
+                self.assertIsNone(self.call_guard(guard, 'gh run download 43 --dir /tmp/verifier',
+                                                  cwd=wt, session=session, transcript=transcript))
+                self.assertIsNone(self.call_guard(guard, 'git push', cwd=wt, session=session, transcript=transcript))
                 transcript.write_text(transcript.read_text() + '{"conclusion": "failure"}\n')
-                self.assertFalse(self.hook('claude', 'gh run view 44 --log-failed',
-                                           extra=worktree)[0])
-                blocked, why = self.hook('claude', 'git push', extra=worktree)
-                self.assertIn('Two-failure circuit breaker', why)
-                payload = {'tool_name': 'write_file', 'tool_input': {
-                    'file_path': str(self.repo / '.audit/premise-pr-1.md'),
-                    'content': 'The verifier setup is broken.'}}
-                self.assertFalse(self.hook('claude', extra_payload=payload, extra=main)[0])
-                blocked, why = self.hook('claude', 'git push', extra=worktree)
-                self.assertFalse(blocked, why)
-        guard = self.guard_module()
-        path = guard.ledger_path(wt)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        ledger = guard.load_ledger(path)
-        now = time.time()
-        ledger.setdefault(guard.RETRY_KEY, {}).update({
-            'legacy|feat/pr-1': {'push_count': 1, 'last_push_at': now - 20,
-                                 'failure_at_push': ''},
-            'legacy|production': {'evidence_read_at': now - 5},
-        })
-        guard.write_ledger(path, ledger)
+                self.assertIsNone(self.call_guard(guard, 'gh run view 44 --log-failed',
+                                                  cwd=wt, session=session, transcript=transcript))
+                why = self.call_guard(guard, 'git push', cwd=wt, session=session, transcript=transcript)
+                self.assertIn('Two-failure circuit breaker', why or '')
+                self.call_guard(guard, data={'file_path': str(self.repo / '.audit/premise-pr-1.md'),
+                                             'content': 'The verifier setup is broken.'},
+                                tool_name='write_file', cwd=self.repo, session=session, transcript=transcript)
+                self.assertIsNone(self.call_guard(guard, 'git push', cwd=wt, session=session, transcript=transcript))
+        with mock.patch.dict(os.environ, {'HOME': str(self.home), 'MULTIBOT_SESSION_ID': ''}):
+            path = guard.ledger_path(wt)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            ledger = guard.load_ledger(path)
+            now = time.time()
+            ledger.setdefault(guard.RETRY_KEY, {}).update({
+                'legacy|feat/pr-1': {'push_count': 1, 'last_push_at': now - 20,
+                                     'failure_at_push': ''},
+                'legacy|production': {'evidence_read_at': now - 5},
+            })
+            guard.write_ledger(path, ledger)
         transcript.write_text('{"conclusion": "failure"}\n')
-        self.read_both(session='legacy')
-        extra = {'cwd': str(wt), 'session_id': 'legacy', 'transcript_path': str(transcript)}
-        blocked, why = self.hook('claude', 'git push', extra=extra)
-        self.assertFalse(blocked, why)
+        self.read_both_in_process(guard, session='legacy')
+        self.assertIsNone(self.call_guard(guard, 'git push', cwd=wt, session='legacy', transcript=transcript))
 
     def test_git_dash_c_push_records_failed_cycle_on_worktree_branch(self):
         self.git('checkout', '-q', '-b', 'production')
@@ -501,16 +514,15 @@ class VerificationUsage(unittest.TestCase):
         self.git('worktree', 'add', '-q', '-b', 'feat/dash-c', str(wt))
         transcript = self.home / 'ci-dash-c.jsonl'
         transcript.write_text('')
-        extra = {'session_id': 'dash-c', 'transcript_path': str(transcript)}
-        self.read_both(session='dash-c')
-        command = f'git -C {wt} push'
-        self.assertFalse(self.hook('claude', command, extra=extra)[0])
-        transcript.write_text('{"conclusion": "failure"}\n')
-        blocked, why = self.hook('claude', command, extra=extra)
-        self.assertTrue(blocked)
-        self.assertIn('Blind retry blocked', why)
         guard = self.guard_module()
-        retry = guard.load_ledger(guard.ledger_path(self.repo))[guard.RETRY_KEY]
+        self.read_both_in_process(guard, session='dash-c')
+        command = f'git -C {wt} push'
+        self.assertIsNone(self.call_guard(guard, command, cwd=self.repo, session='dash-c', transcript=transcript))
+        transcript.write_text('{"conclusion": "failure"}\n')
+        why = self.call_guard(guard, command, cwd=self.repo, session='dash-c', transcript=transcript)
+        self.assertIn('Blind retry blocked', why or '')
+        with mock.patch.dict(os.environ, {'HOME': str(self.home), 'MULTIBOT_SESSION_ID': ''}):
+            retry = guard.load_ledger(guard.ledger_path(self.repo))[guard.RETRY_KEY]
         state = retry['dash-c|feat/dash-c']
         self.assertEqual(state['push_count'], 1)
         self.assertEqual(state['failed_cycles'], 1)
