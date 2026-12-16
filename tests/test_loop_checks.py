@@ -1,4 +1,6 @@
 """agent-loop check primitives: strict exit contract, driven by fake gh and board-check binaries."""
+import importlib.machinery
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -389,6 +391,65 @@ class LoopChecks(unittest.TestCase):
         self.assertEqual(payload['mb-desktop']['open'], 2)
         self.assertEqual(payload['mb-desktop']['loop'],
                          {'armed': False, 'name': None, 'every': None})
+
+    def test_board_pulse_reads_live_workers_overriding_stale_cache(self):
+        pulse = self.home / 'pulse'
+        pulse.mkdir(parents=True)
+        for session, open_count, stale_workers in (('live-zero', 3, 2),
+                                                   ('live-two', 4, 0)):
+            (pulse / f'session-{session}.json').write_text(json.dumps({
+                'board': '14063', 'session': session, 'updated_at': time.time(),
+                'open': open_count, 'active_workers': stale_workers,
+                'done': {'1h': 0, '3h': 0, '6h': 0, '12h': 0},
+                'loop': {'armed': False, 'name': None, 'every': None}}))
+        self.env['BOARD_PULSE_WORKERS_JSON'] = '{}'
+        result = self.run_pulse('--session', 'live-zero', '--pulse-dir', str(pulse),
+                                '--json')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)['active_workers'], 0)
+        human = self.run_pulse('--session', 'live-zero', '--pulse-dir', str(pulse))
+        self.assertEqual(human.returncode, 0, human.stderr)
+        self.assertNotIn('worker', human.stdout)
+        self.env['BOARD_PULSE_WORKERS_JSON'] = json.dumps({'live-two': 2})
+        result = self.run_pulse('--session', 'live-two', '--pulse-dir', str(pulse),
+                                '--json')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)['active_workers'], 2)
+        human = self.run_pulse('--session', 'live-two', '--pulse-dir', str(pulse))
+        self.assertEqual(human.returncode, 0, human.stderr)
+        self.assertIn('· 2 workers ·', human.stdout)
+        self.env['BOARD_PULSE_WORKERS_JSON'] = 'null'
+        result = self.run_pulse('--session', 'live-zero', '--pulse-dir', str(pulse),
+                                '--json')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)['active_workers'], 2)
+        self.env['BOARD_PULSE_WORKERS_JSON'] = json.dumps({
+            'live-zero': 1, 'live-two': 3})
+        result = self.run_pulse('--all', '--json', '--pulse-dir', str(pulse))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertEqual(payload['live-zero']['active_workers'], 1)
+        self.assertEqual(payload['live-two']['active_workers'], 3)
+
+    def test_board_check_parses_live_session_workers(self):
+        loader = importlib.machinery.SourceFileLoader(
+            'board_check_test', str(ROOT / 'scripts/board-check'))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        module = importlib.util.module_from_spec(spec)
+        loader.exec_module(module)
+        sample = '\n'.join((
+            'Environment=PLAN_PICK_WORKER=1 MULTIBOT_SESSION_ID=abc PATH=/usr/bin',
+            'Environment=PLAN_PICK_WORKER=1 MULTIBOT_SESSION_ID=abc NOTE="hello world"',
+            'Environment=PLAN_PICK_WORKER=1 MULTIBOT_SESSION_ID=def',
+            'Environment=MULTIBOT_SESSION_ID=abc',
+            'Environment=PLAN_PICK_WORKER=0 MULTIBOT_SESSION_ID=abc',
+            'Environment=PLAN_PICK_WORKER=1 MULTIBOT_SESSION_ID=',
+        ))
+        self.assertEqual(module._parse_worker_environments(sample),
+                         {'abc': 2, 'def': 1})
+        self.assertEqual(module.session_workers(
+            {'BOARD_PULSE_WORKERS_JSON': json.dumps({'abc': 3})}), {'abc': 3})
+        self.assertIsNone(module.session_workers({'BOARD_PULSE_WORKERS_JSON': 'null'}))
 
     def test_board_pulse_forwards_view_and_include_unassigned(self):
         pulse = self.home / 'pulse'

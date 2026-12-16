@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -129,6 +130,76 @@ def running_units():
         if fields:
             names.add(fields[0])
     return names
+
+
+def _parse_worker_environments(stdout):
+    """Count running plan-pick workers per Multibot session from systemctl output."""
+    counts = {}
+    for line in str(stdout or '').splitlines():
+        line = line.strip()
+        if not line.startswith('Environment='):
+            continue
+        raw = line[len('Environment='):]
+        try:
+            tokens = shlex.split(raw)
+        except ValueError:
+            tokens = raw.split()
+        if not any(token == 'PLAN_PICK_WORKER=1' for token in tokens):
+            continue
+        session = ''
+        for token in tokens:
+            if token.startswith('MULTIBOT_SESSION_ID='):
+                value = token.split('=', 1)[1]
+                if value:
+                    session = value
+                    break
+        if session:
+            counts[session] = counts.get(session, 0) + 1
+    return counts
+
+
+def session_workers(env=None):
+    """Live running plan-pick worker counts per Multibot session, or None when unavailable."""
+    env = os.environ if env is None else env
+    raw = env.get('BOARD_PULSE_WORKERS_JSON')
+    if raw is not None and str(raw).strip() != '':
+        text = str(raw).strip()
+        if text.lower() == 'null':
+            return None
+        try:
+            parsed = json.loads(text)
+        except (TypeError, ValueError):
+            return None
+        if not isinstance(parsed, dict):
+            return None
+        try:
+            return {str(key): int(value) for key, value in parsed.items()}
+        except (TypeError, ValueError):
+            return None
+    try:
+        listed = subprocess.run(['systemctl', '--user', 'list-units', '--type=service',
+                                 '--state=running', '--no-legend', '--plain'],
+                                capture_output=True, text=True, timeout=2, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if listed.returncode:
+        return None
+    units = []
+    for line in listed.stdout.splitlines():
+        fields = line.split()
+        if fields:
+            units.append(fields[0])
+    if not units:
+        return {}
+    try:
+        shown = subprocess.run(['systemctl', '--user', 'show', *units,
+                                '-p', 'Environment', '--no-pager'],
+                               capture_output=True, text=True, timeout=3, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if shown.returncode:
+        return None
+    return _parse_worker_environments(shown.stdout)
 
 
 def unit_live(key, units=None):
@@ -667,6 +738,11 @@ def check(board, token, include=(), exclude=(), run=None, now=None, leases=None,
         resolved_view = resolve_view(board, view, run)
     cards = fetch(board, token, run)
     now = time.time() if now is None else now
+    live_session_workers = None
+    if session and units is None:
+        live = session_workers()
+        if isinstance(live, dict):
+            live_session_workers = int(live.get(session, 0))
     units = running_units() if units is None else units
     include, exclude = label_forms(include), label_forms(exclude)
     owners = {str(item).strip().casefold() for item in (owners or ()) if str(item).strip()}
@@ -693,6 +769,8 @@ def check(board, token, include=(), exclude=(), run=None, now=None, leases=None,
                                 'section': column})
     for rows in found.values():
         rows.sort(key=lambda row: row['key'])
+    if live_session_workers is not None:
+        active_workers = live_session_workers
     actionable = sum(len(rows) for rows in found.values())
     if isinstance(pulse_out, dict):
         pulse_out.update(compute_pulse(board, cards, include, exclude, owners, now,
@@ -730,9 +808,43 @@ def report(board, found, as_json):
             print(f"{kind} {row['key']}: {row['title'] or row['section']}")
 
 
+def self_test():
+    """Prove live worker environment parsing and env override handling."""
+    saved = os.environ.get('BOARD_PULSE_WORKERS_JSON')
+    try:
+        sample = '\n'.join((
+            'Environment=PLAN_PICK_WORKER=1 MULTIBOT_SESSION_ID=abc PATH=/usr/bin',
+            'Environment=PLAN_PICK_WORKER=1 MULTIBOT_SESSION_ID=abc NOTE="hello world"',
+            'Environment=PLAN_PICK_WORKER=1 MULTIBOT_SESSION_ID=def',
+            'Environment=MULTIBOT_SESSION_ID=abc',
+            'Environment=PLAN_PICK_WORKER=0 MULTIBOT_SESSION_ID=abc',
+            'Environment=PLAN_PICK_WORKER=1 MULTIBOT_SESSION_ID=',
+        ))
+        parsed = _parse_worker_environments(sample)
+        if parsed != {'abc': 2, 'def': 1}:
+            raise AssertionError(f'worker environment parse failed: {parsed!r}')
+        os.environ['BOARD_PULSE_WORKERS_JSON'] = json.dumps({'abc': 7, 'def': 2})
+        live = session_workers()
+        if live != {'abc': 7, 'def': 2}:
+            raise AssertionError(f'worker env override failed: {live!r}')
+        os.environ['BOARD_PULSE_WORKERS_JSON'] = 'null'
+        if session_workers() is not None:
+            raise AssertionError('null worker env override did not disable live counts')
+    except AssertionError as error:
+        print(f'board-check: {error}', file=sys.stderr)
+        return 1
+    finally:
+        if saved is None:
+            os.environ.pop('BOARD_PULSE_WORKERS_JSON', None)
+        else:
+            os.environ['BOARD_PULSE_WORKERS_JSON'] = saved
+    print('board-check self-test ok')
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description='Read one Hypertask board and report work nobody started.')
-    parser.add_argument('--board', required=True, help='Hypertask board (project) id')
+    parser.add_argument('--board', help='Hypertask board (project) id')
     parser.add_argument('--label', action='append', default=[], help='keep only cards with this label')
     parser.add_argument('--exclude-label', action='append', default=[], help='drop cards with this label')
     parser.add_argument('--owner', action='append', default=[],
@@ -757,7 +869,13 @@ def main(argv=None):
     parser.add_argument('--session',
                         help='Multibot session id for per-session pulse file; '
                              'defaults to AGENT_LOOP_SESSION')
+    parser.add_argument('--self-test', action='store_true',
+                        help='prove live session worker parsing and overrides')
     args = parser.parse_args(argv)
+    if args.self_test:
+        return self_test()
+    if not args.board:
+        parser.error('the following arguments are required: --board')
     session = (args.session or os.environ.get('AGENT_LOOP_SESSION') or '').strip() or None
     if args.view and args.whole_board:
         print('board-check: pass either --view or --whole-board, not both', file=sys.stderr)

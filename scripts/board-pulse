@@ -108,6 +108,16 @@ def live_loop(data, session=None):
     return board_check().loop_status(board, session=session)
 
 
+def live_workers(data, session=None, counts=None):
+    """The running worker count for this session right now, from live systemd units."""
+    if not session:
+        return data.get('active_workers', 0)
+    table = board_check().session_workers() if counts is None else counts
+    if isinstance(table, dict):
+        return int(table.get(session, 0))
+    return data.get('active_workers', 0)
+
+
 def is_stale(data, max_age, now=None):
     """Cached telemetry is stale when it is missing, unreadable, or too old."""
     if not isinstance(data, dict):
@@ -192,9 +202,11 @@ def self_test():
             'name': 'board', 'once': False, 'every': '5m',
             'check': 'agent-loop check board --board 42'}))
         saved = {key: os.environ.get(key) for key in
-                 ('HOME', 'BOARD_PULSE_DIR', 'BOARD_CHECK_BIN', 'AGENT_LOOP_STATE_DIR')}
+                 ('HOME', 'BOARD_PULSE_DIR', 'BOARD_CHECK_BIN', 'AGENT_LOOP_STATE_DIR',
+                  'BOARD_PULSE_WORKERS_JSON')}
         os.environ.update(HOME=str(home), BOARD_PULSE_DIR=str(home / 'pulse'),
-                          BOARD_CHECK_BIN=str(stub), AGENT_LOOP_STATE_DIR=str(state))
+                          BOARD_CHECK_BIN=str(stub), AGENT_LOOP_STATE_DIR=str(state),
+                          BOARD_PULSE_WORKERS_JSON=json.dumps({'abc': 1, 'def': 4}))
         try:
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
@@ -241,7 +253,7 @@ def self_test():
             (state / 'shared.json').write_text(json.dumps({
                 'name': 'shared', 'once': False, 'every': '5m', 'session': 'abc',
                 'check': 'agent-loop check board --board 42'}))
-            for session, board, count, workers in (('abc', '42', 3, 1), ('def', '43', 9, 4)):
+            for session, board, count, workers in (('abc', '42', 3, 0), ('def', '43', 9, 9)):
                 (home / 'pulse').mkdir(parents=True, exist_ok=True)
                 payload = {
                     'board': board, 'session': session, 'updated_at': time.time(),
@@ -285,6 +297,42 @@ def self_test():
                     or not re.fullmatch(r'abc  ' + re.escape(view_base) + stamp_pattern, lines[0])
                     or not re.fullmatch(r'def  ' + re.escape(board_base) + stamp_pattern, lines[1])):
                 raise AssertionError(f'--all lines failed: {code} {out.getvalue()!r}')
+            stale_path = home / 'pulse' / 'session-stale.json'
+            stale_path.write_text(json.dumps({
+                'board': '42', 'session': 'stale', 'updated_at': time.time(),
+                'open': 3, 'active_workers': 2,
+                'done': {'1h': 2, '3h': 4, '6h': 5, '12h': 7},
+                'loop': {'armed': False, 'name': None, 'every': None}}))
+            os.environ['BOARD_PULSE_WORKERS_JSON'] = '{}'
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = main(['--session', 'stale'])
+            if code or 'worker' in out.getvalue():
+                raise AssertionError(f'live zero workers failed: {code} {out.getvalue()!r}')
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = main(['--session', 'stale', '--json'])
+            payload = json.loads(out.getvalue())
+            if code or payload.get('active_workers') != 0:
+                raise AssertionError(f'live zero workers JSON failed: {code} {out.getvalue()!r}')
+            os.environ['BOARD_PULSE_WORKERS_JSON'] = json.dumps({'abc': 2})
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = main(['--session', 'abc'])
+            if code or '· 2 workers ·' not in out.getvalue():
+                raise AssertionError(f'live worker override line failed: {code} {out.getvalue()!r}')
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = main(['--session', 'abc', '--json'])
+            payload = json.loads(out.getvalue())
+            if code or payload.get('active_workers') != 2:
+                raise AssertionError(f'live worker override JSON failed: {code} {out.getvalue()!r}')
+            os.environ['BOARD_PULSE_WORKERS_JSON'] = 'null'
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = main(['--session', 'stale'])
+            if code or '· 2 workers ·' not in out.getvalue():
+                raise AssertionError(f'null worker fallback failed: {code} {out.getvalue()!r}')
             err = io.StringIO()
             with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
                 code = main(['--session', 'ghost'])
@@ -330,12 +378,15 @@ def show_session(session, args):
             print(f'board-pulse: {error}', file=sys.stderr)
             return 2
         data = read_session(session, args.pulse_dir) or data
-    return emit(dict(data, loop=live_loop(data, session)), args.json)
+    return emit(dict(data, loop=live_loop(data, session),
+                     active_workers=live_workers(data, session)), args.json)
 
 
 def show_all(args):
-    """Every session's pulse in one pass, loop state already live."""
-    found = [(session, dict(data, loop=live_loop(data, session)))
+    """Every session's pulse in one pass, loop state and worker counts already live."""
+    counts = board_check().session_workers()
+    found = [(session, dict(data, loop=live_loop(data, session),
+                            active_workers=live_workers(data, session, counts)))
              for session, data in session_pulses(args.pulse_dir)]
     if args.json:
         print(json.dumps(dict(found), indent=2, sort_keys=True))
