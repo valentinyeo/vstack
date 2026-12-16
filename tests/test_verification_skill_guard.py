@@ -370,7 +370,7 @@ class VerificationUsage(unittest.TestCase):
                     self.assertFalse(call(extra_payload=payload)[0])
                 else:
                     command = {'ticket': 'hypertask task create --name "Verifier setup defect"',
-                               'comment': 'hypertask comment add VSTA-434 --body "Setup defect"',
+                               'comment': 'hypertask comment add VSTA-434 --markdown --body "Setup defect"',
                                'route': 'multibotd sessions send ci-owner "Verifier defect"',
                                'shell': 'printf diagnosis > .audit/premise-branch.md'}[action]
                     self.assertFalse(call(command)[0])
