@@ -435,6 +435,25 @@ class BoardCheckTest(unittest.TestCase):
         self.assertEqual(runner.calls, [(50, 0)])
         self.assertEqual(pulse['open'], 1)
 
+    def test_check_fills_actionable_and_active_workers_in_pulse(self):
+        cards = [card('V1', 'Todo'),
+                 card('V2', 'Doing'),
+                 card('V3', 'Todo', blockingTasks=[{'ticketNumber': 'V9',
+                                                    'sectionIsDone': False,
+                                                    'status': 'Normal'}])]
+        self.lease('V2', self.now - 60)
+        pulse = {}
+        found = self.found(cards, pulse_out=pulse)
+        self.assertEqual(pulse['open'], 3)
+        self.assertEqual(pulse['actionable'], 1)
+        self.assertEqual(pulse['active_workers'], 1)
+        self.assertEqual([row['key'] for row in found['todo']], ['V1'])
+        self.assertEqual(found['stale_doing'], [])
+        direct = m.compute_pulse(1, cards, now=self.now,
+                                 env={'AGENT_LOOP_STATE_DIR': str(self.home / 'none')})
+        self.assertNotIn('actionable', direct)
+        self.assertNotIn('active_workers', direct)
+
     def test_write_pulse_is_opt_in_and_replaces_atomically(self):
         pulse = self.home / 'pulse'
         with mock.patch.dict(os.environ, {'BOARD_PULSE_DIR': str(pulse),

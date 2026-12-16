@@ -18,6 +18,7 @@ mission_loop_guard.py --self-test
 import json
 import os
 import re
+import time
 from pathlib import Path
 
 MISSION_LOOP_MESSAGE = (
@@ -27,6 +28,23 @@ MISSION_LOOP_MESSAGE = (
     'Arm a persistent mission loop (`~/.local/bin/agent-loop start --name <mission> --session '
     '"$MULTIBOT_SESSION_ID" --every 5m --check <script> --prompt "..."` without `--once`), or mark the '
     'reply explicitly `Blocked:` on Valentin if a real decision blocks progress.'
+)
+DRAIN_LOOP_OFF_MESSAGE = (
+    'BLOCKED by no-bare-ids: this session has actionable tickets on its fresh view pulse, but its '
+    'Loop is OFF (no persistent recurring once=false agent-loop armed for this session), so nobody '
+    'will wake it to drain the view.\n'
+    'Arm continuous view draining (`~/.local/bin/agent-loop start --name <mission> --session '
+    '"$MULTIBOT_SESSION_ID" --every 5m --view <slug>`; use `--whole-board` only on a dedicated '
+    'single-session board), or mark the reply explicitly `Blocked:` on Valentin if a real decision '
+    'blocks progress.'
+)
+DRAIN_IDLE_MESSAGE = (
+    'BLOCKED by no-bare-ids: this view pulse still reports actionable tickets with zero active '
+    'workers, and this turn neither launched a detached worker nor closed a ticket, so the view is '
+    'being left idle instead of drained.\n'
+    'Dispatch the next unblocked ticket now with `~/.local/bin/plan-pick --detached --run ...`, or '
+    'mark the reply explicitly `Blocked:` on Valentin if a real decision blocks progress, before '
+    'ending the turn.'
 )
 # A sub-100% scorecard: a goal noun near the number, or a number that labels itself as progress.
 # `(?<!\d)` keeps 100%, 165% and the `00%` of `100%` out of the first branch.
@@ -61,6 +79,15 @@ BOARD_CLEARED = re.compile(
     r'|all\s+(?:non-blocked\s+)?(?:cards?|tickets?|tasks?)\s+(?:are\s+)?(?:done|closed))\b', re.I)
 # A `--once` timer is not a mission loop, and a transcript that armed one is the trap.
 ONCE_START = re.compile(r'\bagent-loop\s+start\b[^\n]{0,200}\s--once\b')
+# VSTA-461: continuous view draining telemetry from scripts/board-check.
+CLI_LOOP_WAKE = re.compile(r'\[Message from CLI\]|\bagent-loop\b', re.I)
+DETACHED_LAUNCH = re.compile(r'\bplan-pick\b[^\n]{0,200}--detached\b|\bsystemd-run\b', re.I)
+TICKET_CLOSED = re.compile(
+    r'\bhypertask\s+task\s+move\b[^\n]{0,200}\bDone\b|\bgh\s+pr\s+merge\b', re.I)
+PULSE_FOOTER = re.compile(
+    r'^\s*(?:(?:View|Board)\s*:\s*\[[^\]\n]+\]\([^)\n]+\)\s*)?Open\s*:\s*\d+\s*·\s*Done\s*:.*$',
+    re.I | re.M)
+OPEN_REPORT = re.compile(r'\bOpen\s*:\s*[1-9]\d*', re.I)
 # Work that ships or updates a board, so a loopless owner can go idle with tickets open.
 ACTIVE_WORK = re.compile(
     r'\b(?:hypertask\s+(?:task\s+(?:create|move|update)|comment\s+add)'
@@ -88,6 +115,37 @@ def state_dir(env=None):
     if override:
         return Path(override)
     return Path(env.get('HOME') or Path.home()) / '.local/state/agent-loop'
+
+
+def pulse_dir(env=None):
+    """Where board-pulse session telemetry lives."""
+    env = os.environ if env is None else env
+    override = str(env.get('BOARD_PULSE_DIR') or '').strip()
+    if override:
+        return Path(override)
+    return Path(env.get('HOME') or Path.home()) / '.local/state/board-pulse'
+
+
+def read_session_pulse(session_id, env=None, max_age=1800, now=None):
+    """This session's fresh pulse dict, or None when missing, unreadable, or stale."""
+    session_id = str(session_id or '').strip()
+    if not session_id:
+        return None
+    path = pulse_dir(env) / f'session-{session_id}.json'
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    try:
+        updated = float(data.get('updated_at'))
+    except (TypeError, ValueError):
+        return None
+    now = time.time() if now is None else now
+    if now - updated > max_age:
+        return None
+    return data
 
 
 def has_recurring_loop(session_id, env=None):
@@ -223,12 +281,72 @@ def incomplete_goal_signals(visible_text):
     return found
 
 
+def latest_user_message(payload):
+    """Text of the latest real user prompt in the transcript tail, empty when unknown."""
+    turn_tail, _full_tail = recent_transcript_tail(payload)
+    if not turn_tail:
+        return ''
+    first = turn_tail.splitlines()[0] if turn_tail.splitlines() else ''
+    try:
+        entry = json.loads(first)
+    except ValueError:
+        return first
+    if not isinstance(entry, dict):
+        return ''
+    message = entry.get('message') if isinstance(entry.get('message'), dict) else {}
+    content = message.get('content', entry.get('content'))
+    if isinstance(content, list):
+        content = ' '.join(str(block.get('text') or '') for block in content
+                           if isinstance(block, dict))
+    return str(content or '')
+
+
+def drain_violation(visible_text, env=None, payload=None):
+    """Loop-off or idle-turn block from fresh session pulse telemetry, or None."""
+    env = os.environ if env is None else env
+    session = (env.get('MULTIBOT_SESSION_ID') or '').strip()
+    if not session or env.get('PLAN_PICK_WORKER') == '1':
+        return None
+    text = visible_text or ''
+    if (BLOCKED_ESCALATION.search(text) or BOARD_CLEARED.search(text)
+            or CLEARED.search(text)):
+        return None
+    pulse = read_session_pulse(session, env)
+    if pulse is None:
+        return None
+    try:
+        actionable = int(pulse.get('actionable') or 0)
+        active_workers = int(pulse.get('active_workers') or 0)
+    except (TypeError, ValueError):
+        return None
+    if actionable <= 0:
+        return None
+    if not has_recurring_loop(session, env):
+        return DRAIN_LOOP_OFF_MESSAGE
+    if active_workers > 0:
+        return None
+    turn_tail, _full_tail = recent_transcript_tail(payload)
+    if (DETACHED_LAUNCH.search(turn_tail) or TICKET_CLOSED.search(turn_tail)
+            or ONCE_START.search(turn_tail)):
+        return None
+    wake = bool(CLI_LOOP_WAKE.search(latest_user_message(payload)))
+    active = bool(ACTIVE_WORK.search(turn_tail))
+    prose = PULSE_FOOTER.sub('', text)
+    reported = bool(OPEN_REPORT.search(prose) or incomplete_goal_signals(prose))
+    if not (wake or active or reported):
+        return None
+    return DRAIN_IDLE_MESSAGE
+
+
 def mission_loop_violation(visible_text, env=None, payload=None):
     """The unfinished sentences a goal-owning session cannot stop on, or [] when it may stop."""
     env = os.environ if env is None else env
     session = (env.get('MULTIBOT_SESSION_ID') or '').strip()
     if not session or env.get('PLAN_PICK_WORKER') == '1':
         return []
+    drain = drain_violation(visible_text, env, payload)
+    if drain:
+        return [drain]
     if has_recurring_loop(session, env):
         return []
     if explicitly_blocked(visible_text or ''):
@@ -345,6 +463,52 @@ def self_test():
             {'name': 'pecunia-board', 'session': 'board-sess', 'once': False}))
         if mission_loop_violation(clean, env, payload):
             bad.append('an armed recurring loop still blocks shipped board work')
+    # VSTA-461: fresh session pulse telemetry enforces continuous view draining.
+    with tempfile.TemporaryDirectory() as raw:
+        home = Path(raw, 'home')
+        pulses = Path(raw, 'pulse')
+        state = Path(raw, 'state')
+        pulses.mkdir()
+        state.mkdir()
+        env = {'MULTIBOT_SESSION_ID': 'drain-sess', 'AGENT_LOOP_STATE_DIR': str(state),
+               'BOARD_PULSE_DIR': str(pulses), 'HOME': str(home)}
+        wake = Path(raw, 'wake.jsonl')
+        wake.write_text(json.dumps({
+            'type': 'USER_INPUT', 'content': '[Message from CLI] drain the view'}) + '\n')
+        detached = Path(raw, 'detached.jsonl')
+        detached.write_text(
+            json.dumps({'type': 'USER_INPUT', 'content': '[Message from CLI] drain the view'})
+            + '\n' + json.dumps({'type': 'tool_use', 'content':
+                                  'plan-pick --detached --run VSTA-1'}) + '\n')
+        clean = 'Checked the board.'
+
+        def pulse(**fields):
+            (pulses / 'session-drain-sess.json').write_text(json.dumps(
+                {'updated_at': time.time(), **fields}))
+
+        pulse(open=5, actionable=5, active_workers=0)
+        if mission_loop_violation(clean, env) != [DRAIN_LOOP_OFF_MESSAGE]:
+            bad.append('actionable pulse with Loop: OFF is not blocked')
+        (state / 'view.json').write_text(json.dumps(
+            {'name': 'view', 'session': 'drain-sess', 'once': False}))
+        if mission_loop_violation(clean, env, {'transcript_path': str(wake)}) != [
+                DRAIN_IDLE_MESSAGE]:
+            bad.append('idle loop-wake turn with actionable tickets is not blocked')
+        if mission_loop_violation(clean, env, {'transcript_path': str(detached)}):
+            bad.append('a turn that launched plan-pick --detached is held')
+        pulse(open=20, actionable=20, active_workers=4)
+        if mission_loop_violation(clean, env, {'transcript_path': str(wake)}):
+            bad.append('a view with active workers is held')
+        pulse(open=5, actionable=0, active_workers=0)
+        if mission_loop_violation(clean, env, {'transcript_path': str(wake)}):
+            bad.append('a gated queue with zero actionable tickets is held')
+        pulse(open=5, actionable=5, active_workers=0)
+        if mission_loop_violation('Blocked: waiting on Valentin for the design pick.',
+                                  env, {'transcript_path': str(wake)}):
+            bad.append('an explicit Blocked: escalation is held')
+        pulse(updated_at=time.time() - 3600, open=5, actionable=5, active_workers=0)
+        if mission_loop_violation(clean, env, {'transcript_path': str(wake)}):
+            bad.append('a stale pulse does not fail open')
     print('mission_loop_guard self-test ok' if not bad else f'mission_loop_guard self-test FAILED {bad}')
     return 1 if bad else 0
 

@@ -219,7 +219,8 @@ def is_done(task):
 
 
 def compute_pulse(board, cards, include=(), exclude=(), owners=(), now=None, env=None,
-                  session=None, include_unassigned=False, view=None, whole_board=False):
+                  session=None, include_unassigned=False, view=None, whole_board=False,
+                  actionable=None, active_workers=None):
     """Open cards by column and Done cards inside rolling 1h, 3h, 6h and 12h windows."""
     now = time.time() if now is None else now
     include, exclude = label_forms(include), label_forms(exclude)
@@ -289,6 +290,8 @@ def compute_pulse(board, cards, include=(), exclude=(), owners=(), now=None, env
         'loop': loop_status(board, env, session),
         'filters': filters,
         **({'session': session} if session else {}),
+        **({'actionable': actionable} if actionable is not None else {}),
+        **({'active_workers': active_workers} if active_workers is not None else {}),
     }
 
 
@@ -647,15 +650,21 @@ def check(board, token, include=(), exclude=(), run=None, now=None, leases=None,
     include, exclude = label_forms(include), label_forms(exclude)
     owners = {str(item).strip().casefold() for item in (owners or ()) if str(item).strip()}
     found = {'stale_doing': [], 'needs_review': [], 'todo': []}
+    active_workers = 0
     for task in cards:
         key = str(task.get('ticketNumber') or '').strip()
-        if not key or skip(task) or not selected(task, include, exclude):
+        if not key or not selected(task, include, exclude):
             continue
         if not owned_by(task, owners, include_unassigned):
             continue
         if isinstance(resolved_view, dict) and not matches_view(task, resolved_view):
             continue
         column = section_name(task)
+        if (not is_done(task) and task.get('status') in (None, '', 'Normal')
+                and column in STALE | REVIEW and worker_live(key, now, leases, procs, units)):
+            active_workers += 1
+        if skip(task):
+            continue
         kind = ('stale_doing' if column in STALE else 'needs_review' if column in REVIEW
                 else 'todo' if column in BACKLOG else None)
         if kind and (kind == 'todo' or not worker_live(key, now, leases, procs, units)):
@@ -663,13 +672,16 @@ def check(board, token, include=(), exclude=(), run=None, now=None, leases=None,
                                 'section': column})
     for rows in found.values():
         rows.sort(key=lambda row: row['key'])
+    actionable = sum(len(rows) for rows in found.values())
     if isinstance(pulse_out, dict):
         pulse_out.update(compute_pulse(board, cards, include, exclude, owners, now,
                                        session=session,
                                        include_unassigned=include_unassigned,
                                        view=resolved_view if isinstance(resolved_view, dict)
                                        else None,
-                                       whole_board=whole_board))
+                                       whole_board=whole_board,
+                                       actionable=actionable,
+                                       active_workers=active_workers))
     return found
 
 

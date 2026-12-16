@@ -17,8 +17,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'hooks'))
-from mission_loop_guard import (MISSION_LOOP_MESSAGE, has_recurring_loop,  # noqa: E402
-                                incomplete_goal_signals, mission_loop_violation, state_dir)
+from mission_loop_guard import (DRAIN_IDLE_MESSAGE, DRAIN_LOOP_OFF_MESSAGE,  # noqa: E402
+                                MISSION_LOOP_MESSAGE, has_recurring_loop,
+                                incomplete_goal_signals, mission_loop_violation, pulse_dir,
+                                read_session_pulse, state_dir)
 
 HOOK = ROOT / 'hooks/no-bare-ids.py'
 SKILL = ROOT / 'skills/valentin-mode/SKILL.md'
@@ -47,10 +49,12 @@ class MissionLoopGuard(unittest.TestCase):
 
     def env(self, session=SESSION, extra=None):
         clean = {key: value for key, value in os.environ.items()
-                 if key not in ('MULTIBOT_SESSION_ID', 'PLAN_PICK_WORKER', 'AGENT_LOOP_STATE_DIR')}
+                 if key not in ('MULTIBOT_SESSION_ID', 'PLAN_PICK_WORKER',
+                                'AGENT_LOOP_STATE_DIR', 'BOARD_PULSE_DIR')}
         if session:
             clean['MULTIBOT_SESSION_ID'] = session
-        return {**clean, 'AGENT_LOOP_STATE_DIR': str(self.state), **(extra or {})}
+        return {**clean, 'AGENT_LOOP_STATE_DIR': str(self.state),
+                'BOARD_PULSE_DIR': str(self.state / 'pulses'), **(extra or {})}
 
     def arm(self, name, session=SESSION, once=False):
         Path(self.state, f'{name}.json').write_text(
@@ -165,6 +169,60 @@ class MissionLoopGuard(unittest.TestCase):
                 self.assertEqual(mission_loop_violation(reply, env, payload), [])
         self.arm('pecunia-board', once=False)
         self.assertEqual(mission_loop_violation(clean, env, payload), [])
+
+    def test_view_pulse_drains_continuous_work(self):
+        import time
+        pulses = self.state / 'pulses'
+        pulses.mkdir()
+        env = self.env(extra={'BOARD_PULSE_DIR': str(pulses)})
+        clean = 'Checked the board.'
+        wake = self.state / 'wake.jsonl'
+        wake.write_text(json.dumps({
+            'type': 'USER_INPUT', 'content': '[Message from CLI] drain the view'}) + '\n')
+        detached = self.state / 'detached.jsonl'
+        detached.write_text(
+            json.dumps({'type': 'USER_INPUT', 'content': '[Message from CLI] drain the view'})
+            + '\n' + json.dumps({'type': 'tool_use', 'content':
+                                  'plan-pick --detached --run VSTA-1'}) + '\n')
+        payload = {'transcript_path': str(wake)}
+
+        def pulse(**fields):
+            (pulses / f'session-{SESSION}.json').write_text(json.dumps(
+                {'updated_at': time.time(), **fields}))
+
+        # a) Loop OFF with actionable tickets blocks with the loop-off message.
+        pulse(open=5, actionable=5, active_workers=0)
+        self.assertEqual(mission_loop_violation(clean, env), [DRAIN_LOOP_OFF_MESSAGE])
+        self.assertIn('agent-loop start', self.blocked_by_hook(clean, env))
+        self.assertIn('--view <slug>', self.blocked_by_hook(clean, env))
+        # b) Recurring loop armed, idle loop-wake turn still blocks.
+        self.arm('mission', once=False)
+        self.assertEqual(mission_loop_violation(clean, env, payload), [DRAIN_IDLE_MESSAGE])
+        self.assertIn('plan-pick --detached', self.blocked_by_hook(
+            'Open: 5 actionable tickets remain.', env))
+        # A pure human read-only Q&A turn with no wake or board report passes.
+        self.assertEqual(mission_loop_violation(clean, env), [])
+        # c) A turn that launched a detached worker is allowed.
+        self.assertEqual(
+            mission_loop_violation(clean, env, {'transcript_path': str(detached)}), [])
+        # d) Active workers on the view are allowed.
+        pulse(open=20, actionable=20, active_workers=4)
+        self.assertEqual(mission_loop_violation(clean, env, payload), [])
+        # e) A gated queue with no actionable tickets is allowed even with Loop OFF.
+        Path(self.state, 'mission.json').unlink()
+        pulse(open=5, actionable=0, active_workers=0)
+        self.assertEqual(mission_loop_violation(clean, env, payload), [])
+        # f) An explicit Blocked: escalation is allowed.
+        pulse(open=5, actionable=5, active_workers=0)
+        self.assertEqual(mission_loop_violation(
+            'Blocked: waiting on Valentin for the design pick.', env, payload), [])
+        # g) A stale pulse fails open.
+        pulse(updated_at=time.time() - 3600, open=5, actionable=5, active_workers=0)
+        self.assertEqual(mission_loop_violation(clean, env, payload), [])
+        self.assertIsNone(read_session_pulse(SESSION, env))
+        self.assertEqual(pulse_dir({'BOARD_PULSE_DIR': '/tmp/pulses'}), Path('/tmp/pulses'))
+        self.assertEqual(pulse_dir({'HOME': '/home/tester'}),
+                         Path('/home/tester/.local/state/board-pulse'))
 
     def test_skill_and_rule_table_name_the_guard(self):
         body = SKILL.read_text()
