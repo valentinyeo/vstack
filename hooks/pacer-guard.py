@@ -132,6 +132,8 @@ def groups(command):
                 args.pop(0)
             if wrapper == 'timeout' and args:
                 args.pop(0)  # duration
+            if wrapper == 'rtk' and args and args[0] in ('proxy', 'bypass'):
+                args.pop(0)
         if args:
             found.append(args)
     return found
@@ -841,6 +843,9 @@ def main():
         assert yeoshare_markdown_block('yeoshare --report page.html') is None
         assert yeoshare_markdown_block('yeoshare --delete https://yeoux.net/reports/old.md') is None
         paid_api_self_test()
+        for command in ('rtk gh run download 42', 'rtk proxy gh run download 42',
+                        'rtk bypass gh run view 42 --log-failed'):
+            assert groups(command)[0][0] == 'gh', command
         # VSTA-453: the free public catalog GET reads; a POST or a body stays blocked.
         assert paid_api_block('curl -fsS https://openrouter.ai/api/v1/models') is None
         assert paid_api_block('curl -X POST https://openrouter.ai/api/v1/models') == PAID_API_MESSAGE

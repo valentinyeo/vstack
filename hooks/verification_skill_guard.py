@@ -13,9 +13,14 @@ import sys
 import tempfile
 import time
 
+_HOOKS_DIR = str(Path(__file__).resolve().parent)
+if _HOOKS_DIR not in sys.path:
+    sys.path.insert(0, _HOOKS_DIR)
+import retry_guard
+
 
 # A passive SKILL.md read is not a run, so merge and Done need proof of execution.
-READ_ONLY = ('cat', 'head', 'tail', 'less', 'more')
+READ_ONLY = retry_guard.READ_ONLY
 # Documented verify commands: explicit paths, filenames and CLI invocations in backticks.
 DOC_SPAN = re.compile(r'`([^`\n]{1,200})`')
 DOC_PATH = re.compile(r'(?:\./|(?:scripts|hooks|skills|tools|bin)/)[\w./@+-]+')
@@ -24,23 +29,16 @@ DOC_CLI = re.compile(r'^\s*([a-z][a-z0-9]*(?:-[a-z0-9]+)+)\s+\S')
 # Tool calls worth a repo walk: verify work, hosted CI reads and pushes.
 CI_BUILD_VERIFY = re.compile(r'\b(?:pnpm\s+(?:install|build|test|--filter\b[^\n]*\bbuild)|npm\s+(?:ci|install|run\s+build)|cargo\s+(?:build|test))\b', re.I)
 QUICK = re.compile(r'verif(?:y|ier)|evidence|ci-log|premise|formal|check-invariants|tlc2\.tlc|\b(?:tlc|tla|quint|kani|alloy|z3)\b'
-                   r'|hypertask|multibotd|\.audit|ship-ready-check|skill-validate|--self-test|\bgh\s+run\b|\bgh\s+api\b'
-                   r'|\bgit\s+push\b|(?:scripts|hooks|skills|tools)/[\w./@+-]+', re.I)
-# A red CI or verifier line, escaped or not, means the last push is not proven yet.
-FAILURE_SIGNAL = re.compile(
-    r'\\?"conclusion\\?"\s*:\s*\\?"failure\\?"'
-    r'|\\?"state\\?"\s*:\s*\\?"(?:failure|error)\\?"'
-    r'|pstack-verifier[^\n]{0,200}?fail|VERDICT[^\n]{0,80}?FAIL', re.I)
-EVIDENCE_CMD = re.compile(r'/actions/(?:artifacts|jobs/\d+/logs)', re.I)
-EVIDENCE_DIR = re.compile(r'/(?:tmp|\.audit)/', re.I)
-EVIDENCE_WORD = re.compile(r'verifier|evidence|plan|ci-log', re.I)
-RETRY_KEY = '_push_retry'
-BLIND_RETRY = ('Blind retry blocked (Attack the Premise): CI or verifier failed since your last '
-               'push. Inspect failed run logs or download verifier artifacts '
-               '(gh run view --log-failed or gh run download) before pushing another retry.')
-CIRCUIT_BREAKER = ('Two-failure circuit breaker (Attack the Premise): two CI or verifier runs failed on this branch. '
-                   'Stop retrying blindly — write a premise diagnosis under .audit/premise-<branch>.md '
-                   'or file/route the setup defect ticket before pushing a third attempt.')
+                   r'|hypertask|multibotd|\.audit|ship-ready-check|skill-validate|--self-test'
+                   r'|\bgh\b[^\n]{0,120}\b(?:run|api)\b|\bgit\b[^\n]{0,160}\bpush\b'
+                   r'|(?:scripts|hooks|skills|tools)/[\w./@+-]+', re.I)
+FAILURE_SIGNAL = retry_guard.FAILURE_SIGNAL
+EVIDENCE_CMD = retry_guard.EVIDENCE_CMD
+EVIDENCE_DIR = retry_guard.EVIDENCE_DIR
+EVIDENCE_WORD = retry_guard.EVIDENCE_WORD
+RETRY_KEY = retry_guard.RETRY_KEY
+BLIND_RETRY = retry_guard.BLIND_RETRY
+CIRCUIT_BREAKER = retry_guard.CIRCUIT_BREAKER
 TEST_FILE = re.compile(r'(^|/)(?:tests?|__tests__|spec)/|\.(?:test|spec)\.|_test\.py$|/test_[^/]+\.py$|^test_[^/]+\.py$')
 BUGFIX_TEST = ('Bugfix PR missing regression test: add a regression test for the fixed behavior before '
                'opening a [BUGFIX] PR (or update an existing test covering the bug).')
@@ -199,143 +197,45 @@ def pr_branch_push(repo, name, args):
                    for a in tail if not a.startswith('-'))
 
 
+_RETRY_DEPS = {
+    'ledger_path': ledger_path,
+    'load_ledger': load_ledger,
+    'write_ledger': write_ledger,
+    'current_branch': current_branch,
+    'session': session,
+}
+
+
 def evidence_command(command):
-    """True when the command inspects failed CI logs or downloads verifier artifacts."""
-    if not command:
-        return False
-    try:
-        found = import_module('pacer-guard').groups(command)
-    except (ImportError, ValueError):
-        return False
-    for args in found:
-        name, rest = Path(args[0]).name, args[1:]
-        if name in READ_ONLY and any(EVIDENCE_DIR.search('/' + arg.lstrip('/')) and
-                                     EVIDENCE_WORD.search(arg) for arg in rest):
-            return True
-        if name != 'gh' or len(rest) < 2:
-            continue
-        if rest[0] == 'run' and (rest[1] == 'download' or
-                                 (rest[1] == 'view' and any(a.startswith('--log') for a in rest[2:]))):
-            return True
-        if rest[0] == 'api' and any(EVIDENCE_CMD.search(a) for a in rest[1:]):
-            return True
-    return False
+    return retry_guard.evidence_command(command)
 
 
 def evidence_read(data):
-    """True when a read targets a verifier, evidence or CI-log file under /tmp or .audit."""
-    low = {str(key).lower(): value for key, value in (data or {}).items()}
-    raw = next((low[key] for key in ('file_path', 'path', 'filepath', 'targetfile', 'target_file',
-                                     'file', 'absolute_path') if isinstance(low.get(key), str)), '')
-    path = str(raw).replace('\\', '/').lower()
-    return bool(path) and bool(EVIDENCE_DIR.search(path)) and bool(EVIDENCE_WORD.search(path))
+    return retry_guard.evidence_read(data)
 
 
 def track_retry_state(payload, repo, command, data):
-    """Record pushes and CI evidence per (session, branch) so a blind retry cannot pass."""
-    branch = current_branch(repo)
-    if not branch:
-        return
-    pushed = bool(re.search(r'\bgit\s+push\b', command or ''))
-    inspected = evidence_command(command) or evidence_read(data)
-    name = str(payload.get('tool_name') or payload.get('toolName') or
-               (payload.get('toolCall') or {}).get('name') or '').lower()
-    premise = premise_action(name, data, command)
-    if not pushed and not inspected and not premise:
-        return
-    path = ledger_path(repo)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    key = session(payload) + '|' + branch
-    with path.with_suffix('.lock').open('a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        ledger = load_ledger(path)
-        state = ledger.setdefault(RETRY_KEY, {}).setdefault(key, {})
-        now = time.time()
-        if inspected:
-            state['evidence_read_at'] = now
-        if premise:
-            state['premise_cleared_at'] = now
-        if (pushed and branch not in ('main', 'master') and state.get('push_count', 0) >= 1
-                and transcript_failure(payload)
-                and failure_marker(payload) != state.get('failure_at_push')
-                and state.get('last_push_at') not in state.get('failed_pushes', [])):
-            state['failed_cycles'] = int(state.get('failed_cycles', 0)) + 1
-            state.setdefault('failed_pushes', []).append(state.get('last_push_at'))
-        write_ledger(path, ledger)
+    return retry_guard.track_retry_state(payload, repo, command, data, _RETRY_DEPS)
 
 
 def failure_marker(payload):
-    """Identify the last failure, unchanged when non-failure transcript lines are appended."""
-    path = payload.get('transcript_path') or payload.get('transcriptPath') or ''
-    if not path:
-        return False
-    try:
-        with Path(str(path)).open('rb') as stream:
-            stream.seek(0, os.SEEK_END)
-            stream.seek(max(0, stream.tell() - 2_000_000))
-            offset = stream.tell()
-            tail = stream.read()
-    except (OSError, ValueError):
-        return ''
-    matches = list(re.finditer(FAILURE_SIGNAL.pattern.encode(), tail, re.I))
-    return str(offset + matches[-1].end()) if matches else ''
+    return retry_guard.failure_marker(payload)
 
 
 def transcript_failure(payload):
-    return bool(failure_marker(payload))
+    return retry_guard.transcript_failure(payload)
 
 
 def blind_retry_block(payload, repo):
-    """Block a repeat push when CI failed and no failure logs were read since the last push."""
-    branch = current_branch(repo)
-    if not branch or branch in ('main', 'master'):
-        return None
-    state = load_ledger(ledger_path(repo)).get(RETRY_KEY, {}).get(
-        session(payload) + '|' + branch, {})
-    if int(state.get('push_count', 0)) < 1:
-        return None
-    previous = float(state.get('last_push_at') or 0)
-    if (int(state.get('failed_cycles', 0)) >= 2 and
-            float(state.get('premise_cleared_at') or 0) < previous):
-        return CIRCUIT_BREAKER
-    if float(state.get('evidence_read_at') or 0) >= previous:
-        return None
-    return BLIND_RETRY if (transcript_failure(payload) and
-                          failure_marker(payload) != state.get('failure_at_push')) else None
+    return retry_guard.blind_retry_block(payload, repo, _RETRY_DEPS)
 
 
 def premise_action(name, data, command):
-    raw = next((str(data[k]) for k in ('file_path', 'path', 'filepath', 'targetfile', 'target_file')
-                if data.get(k)), '')
-    if (name in ('write', 'edit', 'write_file', 'edit_file', 'functions.write', 'functions.edit')
-            and re.search(r'(^|/)\.audit/(?:[^/]+/)*[^/]*premise[^/]*$', raw, re.I)):
-        return True
-    for args in import_module('pacer-guard').groups(command or ''):
-        tool = Path(args[0]).name
-        if ((tool == 'hypertask' and args[1:3] in (['task', 'create'], ['comment', 'add'])) or
-                (tool == 'multibotd' and args[1:3] == ['sessions', 'send'])):
-            return True
-        if (tool not in READ_ONLY + ('grep', 'rg', 'ls', 'echo', 'printf') and
-                re.search(r'(^|/)\.audit/(?:[^/]+/)*[^/\s]*premise[^/\s]*', shlex.join(args), re.I)):
-            return True
-        if tool in ('echo', 'printf', 'cat') and re.search(
-                r">+\s*['\"]?[^\s]*\.audit/[^\s]*premise", ' '.join(args), re.I):
-            return True
-    return False
+    return retry_guard.premise_action(name, data, command)
 
 
 def record_push(payload, repo):
-    path = ledger_path(repo)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.with_suffix('.lock').open('a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        ledger = load_ledger(path)
-        state = ledger.setdefault(RETRY_KEY, {}).setdefault(session(payload) + '|' + current_branch(repo), {})
-        state['previous_push_at'] = state.get('last_push_at', 0)
-        state['last_push_at'] = time.time()
-        state['push_count'] = int(state.get('push_count', 0)) + 1
-        state['failure_at_push'] = failure_marker(payload)
-        write_ledger(path, ledger)
+    return retry_guard.record_push(payload, repo, _RETRY_DEPS)
 
 
 def activity(payload, data, command, repo, cwd, skills=None, documented=None):
@@ -425,6 +325,10 @@ def record_activity_at(payload, data, command, cwd):
                 if isinstance(data.get(k), str)), '')
     start = Path(cwd or os.getcwd()) / raw if raw else cwd
     repo = repo_root(start) or repo_root(cwd or os.getcwd())
+    if retry_guard.is_git_push(command):
+        target = import_module('pacer-guard').ship_target(command, cwd)
+        if target:
+            repo = repo_root(target) or repo
     if repo is None:
         return
     track_retry_state(payload, repo, command, data)

@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -55,6 +56,13 @@ class VerificationUsage(unittest.TestCase):
     def commit(self):
         self.git('add', '-A')
         self.git('commit', '-qm', '[REFACTOR] fixture')
+
+    def guard_module(self):
+        spec = importlib.util.spec_from_file_location(
+            'verification_skill_guard', ROOT / 'hooks/verification_skill_guard.py')
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+        return guard
 
     def hook(self, harness, command='', read=None, worker=False, session='owner', extra=None, reply=None, extra_payload=None):
         if harness == 'claude':
@@ -379,6 +387,135 @@ class VerificationUsage(unittest.TestCase):
                               self.hook('claude', 'git push', session=session, extra=extra)[1])
                 self.assertFalse(self.hook('claude', read=artifact, session=session, extra=extra)[0])
                 self.assertFalse(self.hook('claude', 'git push', session=session, extra=extra)[0])
+
+    def test_rtk_wrapped_and_global_flag_ci_evidence_unblocks_retry(self):
+        wt = self.home / 'wt-evidence'
+        self.git('worktree', 'add', '-q', '-b', 'feat/evidence', str(wt))
+        transcript = self.home / 'ci-evidence.jsonl'
+        commands = (
+            'rtk gh run download 42',
+            'rtk gh run view 42 --log-failed',
+            'rtk proxy gh run download 42',
+            'rtk bypass gh run view 42 --log-failed',
+            'gh -R org/repo run view 42 --log-failed',
+        )
+        for index, command in enumerate(commands):
+            with self.subTest(command=command):
+                session = f'rtk-{index}'
+                transcript.write_text('')
+                extra = {'cwd': str(wt), 'session_id': session,
+                         'transcript_path': str(transcript)}
+                self.read_both(session=session)
+                self.assertFalse(self.hook('claude', 'git push', extra=extra)[0])
+                transcript.write_text('{"conclusion": "failure"}\n')
+                blocked, why = self.hook('claude', 'git push', extra=extra)
+                self.assertTrue(blocked)
+                self.assertIn('Blind retry blocked', why)
+                self.assertFalse(self.hook('claude', command, extra=extra)[0])
+                blocked, why = self.hook('claude', 'git push', extra=extra)
+                self.assertFalse(blocked, (command, why))
+
+    def test_cross_worktree_inspection_from_production_and_detached_head(self):
+        self.git('checkout', '-q', '-b', 'production')
+        wt = self.home / 'wt-cross'
+        self.git('worktree', 'add', '-q', '-b', 'feat/pr-1', str(wt))
+        transcript = self.home / 'ci-cross.jsonl'
+        for index, head in enumerate(('production', 'detached')):
+            with self.subTest(head=head):
+                if head == 'detached':
+                    self.git('checkout', '-q', '--detach')
+                session = f'cross-{index}'
+                transcript.write_text('')
+                worktree = {'cwd': str(wt), 'session_id': session,
+                            'transcript_path': str(transcript)}
+                main = {'cwd': str(self.repo), 'session_id': session,
+                        'transcript_path': str(transcript)}
+                self.read_both(session=session)
+                self.assertFalse(self.hook('claude', 'git push', extra=worktree)[0])
+                transcript.write_text('{"conclusion": "failure"}\n')
+                self.assertIn('Blind retry blocked',
+                              self.hook('claude', 'git push', extra=worktree)[1])
+                command = ('rtk gh run view 42 --log-failed' if head == 'production'
+                           else 'gh run view 42 --log-failed')
+                self.assertFalse(self.hook('claude', command, extra=main)[0])
+                self.assertFalse(self.hook('claude', 'git push', extra=worktree)[0])
+                transcript.write_text(transcript.read_text() + '{"conclusion": "failure"}\n')
+                blocked, why = self.hook('claude', 'git push', extra=worktree)
+                self.assertTrue(blocked)
+                self.assertIn('Attack the Premise', why)
+
+    def test_cross_worktree_circuit_breaker_and_production_evidence(self):
+        self.git('checkout', '-q', '-b', 'production')
+        wt = self.home / 'wt-breaker'
+        self.git('worktree', 'add', '-q', '-b', 'feat/pr-1', str(wt))
+        transcript = self.home / 'ci-breaker.jsonl'
+        for index, head in enumerate(('production', 'detached')):
+            with self.subTest(head=head):
+                if head == 'detached':
+                    self.git('checkout', '-q', '--detach')
+                session = f'breaker-{index}'
+                transcript.write_text('')
+                worktree = {'cwd': str(wt), 'session_id': session,
+                            'transcript_path': str(transcript)}
+                main = {'cwd': str(self.repo), 'session_id': session,
+                        'transcript_path': str(transcript)}
+                self.read_both(session=session)
+                self.assertFalse(self.hook('claude', 'git push', extra=worktree)[0])
+                transcript.write_text('{"conclusion": "failure"}\n')
+                self.assertIn('Blind retry blocked',
+                              self.hook('claude', 'git push', extra=worktree)[1])
+                self.assertFalse(self.hook('claude', 'gh run download 43 --dir /tmp/verifier',
+                                           extra=worktree)[0])
+                self.assertFalse(self.hook('claude', 'git push', extra=worktree)[0])
+                transcript.write_text(transcript.read_text() + '{"conclusion": "failure"}\n')
+                self.assertFalse(self.hook('claude', 'gh run view 44 --log-failed',
+                                           extra=worktree)[0])
+                blocked, why = self.hook('claude', 'git push', extra=worktree)
+                self.assertIn('Two-failure circuit breaker', why)
+                payload = {'tool_name': 'write_file', 'tool_input': {
+                    'file_path': str(self.repo / '.audit/premise-pr-1.md'),
+                    'content': 'The verifier setup is broken.'}}
+                self.assertFalse(self.hook('claude', extra_payload=payload, extra=main)[0])
+                blocked, why = self.hook('claude', 'git push', extra=worktree)
+                self.assertFalse(blocked, why)
+        guard = self.guard_module()
+        path = guard.ledger_path(wt)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        ledger = guard.load_ledger(path)
+        now = time.time()
+        ledger.setdefault(guard.RETRY_KEY, {}).update({
+            'legacy|feat/pr-1': {'push_count': 1, 'last_push_at': now - 20,
+                                 'failure_at_push': ''},
+            'legacy|production': {'evidence_read_at': now - 5},
+        })
+        guard.write_ledger(path, ledger)
+        transcript.write_text('{"conclusion": "failure"}\n')
+        self.read_both(session='legacy')
+        extra = {'cwd': str(wt), 'session_id': 'legacy', 'transcript_path': str(transcript)}
+        blocked, why = self.hook('claude', 'git push', extra=extra)
+        self.assertFalse(blocked, why)
+
+    def test_git_dash_c_push_records_failed_cycle_on_worktree_branch(self):
+        self.git('checkout', '-q', '-b', 'production')
+        wt = self.home / 'wt-dash-c'
+        self.git('worktree', 'add', '-q', '-b', 'feat/dash-c', str(wt))
+        transcript = self.home / 'ci-dash-c.jsonl'
+        transcript.write_text('')
+        extra = {'session_id': 'dash-c', 'transcript_path': str(transcript)}
+        self.read_both(session='dash-c')
+        command = f'git -C {wt} push'
+        self.assertFalse(self.hook('claude', command, extra=extra)[0])
+        transcript.write_text('{"conclusion": "failure"}\n')
+        blocked, why = self.hook('claude', command, extra=extra)
+        self.assertTrue(blocked)
+        self.assertIn('Blind retry blocked', why)
+        guard = self.guard_module()
+        retry = guard.load_ledger(guard.ledger_path(self.repo))[guard.RETRY_KEY]
+        state = retry['dash-c|feat/dash-c']
+        self.assertEqual(state['push_count'], 1)
+        self.assertEqual(state['failed_cycles'], 1)
+        self.assertNotIn('dash-c|production', retry)
+        self.assertNotIn('dash-c|main', retry)
 
     def test_sibling_feature_map_update_satisfies_shared_code_drift(self):
         hub = '.claude/skills/verify-app/features/hub.md'
