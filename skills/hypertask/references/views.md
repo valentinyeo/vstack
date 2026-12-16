@@ -9,6 +9,8 @@ hypertask view create --project <board> --title "<your name>" --label "<your nam
 
 Create only if missing. Work from your view, not the whole board.
 
+View owners scope their loop to the saved view with `agent-loop check board --board <board> --view "<slug-or-title>"`; only dedicated whole-board owners use `--owner "<name>" --include-unassigned`.
+
 ## Board line
 
 Project notes carry `Hypertask board: <board id>`. The board is per repo; without a label override, the owner resolves its label from its own Multibot name. Never borrow another chat's name or loop target.

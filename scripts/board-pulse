@@ -135,6 +135,10 @@ def refresh(board, args, session=None):
         command += ['--label', args.label]
     if args.token_file:
         command += ['--token-file', args.token_file]
+    if getattr(args, 'view', None):
+        command += ['--view', str(args.view)]
+    if getattr(args, 'include_unassigned', False):
+        command += ['--include-unassigned']
     try:
         result = subprocess.run(command, capture_output=True, text=True,
                                 timeout=TIMEOUT, check=False)
@@ -285,7 +289,13 @@ def main(argv=None):
     parser.add_argument('--session', help='Multibot session id, reads session-<id>.json')
     parser.add_argument('--all', action='store_true',
                         help='print every session-<id>.json line in the pulse dir')
-    parser.add_argument('--owner', help='count only unassigned cards and this owner\'s cards')
+    parser.add_argument('--owner', help='count only cards assigned to this owner '
+                                        '(add --include-unassigned for whole-board owners)')
+    parser.add_argument('--include-unassigned', action='store_true',
+                        help='with --owner, also include unassigned cards '
+                             '(for whole-board owners)')
+    parser.add_argument('--view',
+                        help='Hypertask saved view slug, title, or id on this board')
     parser.add_argument('--label', help='count only cards with this label')
     parser.add_argument('--token-file', help='file holding a board JWT')
     parser.add_argument('--pulse-dir', help='directory for board-pulse JSON files')

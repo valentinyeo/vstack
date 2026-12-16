@@ -216,7 +216,7 @@ def is_done(task):
 
 
 def compute_pulse(board, cards, include=(), exclude=(), owners=(), now=None, env=None,
-                  session=None):
+                  session=None, include_unassigned=False, view=None):
     """Open cards by column and Done cards inside rolling 1h, 3h and 12h windows."""
     now = time.time() if now is None else now
     include, exclude = label_forms(include), label_forms(exclude)
@@ -224,7 +224,10 @@ def compute_pulse(board, cards, include=(), exclude=(), owners=(), now=None, env
     todo = doing = review = other_open = 0
     done_1h = done_3h = done_12h = 0
     for task in cards:
-        if not selected(task, include, exclude) or not owned_by(task, owners):
+        if (not selected(task, include, exclude)
+                or not owned_by(task, owners, include_unassigned)):
+            continue
+        if isinstance(view, dict) and not matches_view(task, view):
             continue
         if is_done(task):
             moment = done_timestamp(task)
@@ -251,6 +254,12 @@ def compute_pulse(board, cards, include=(), exclude=(), owners=(), now=None, env
             review += 1
         else:
             other_open += 1
+    filters = {'labels': sorted(include), 'exclude_labels': sorted(exclude),
+               'owners': sorted(owners),
+               'include_unassigned': bool(include_unassigned)}
+    if isinstance(view, dict):
+        filters['view'] = {'id': view.get('id'), 'slug': view.get('slug') or '',
+                           'title': view.get('title') or ''}
     return {
         'board': str(board),
         'updated_at': round(now, 3),
@@ -258,8 +267,7 @@ def compute_pulse(board, cards, include=(), exclude=(), owners=(), now=None, env
         'breakdown': {'todo': todo, 'doing': doing, 'review': review, 'other': other_open},
         'done': {'1h': done_1h, '3h': done_3h, '12h': done_12h},
         'loop': loop_status(board, env, session),
-        'filters': {'labels': sorted(include), 'exclude_labels': sorted(exclude),
-                    'owners': sorted(owners)},
+        'filters': filters,
         **({'session': session} if session else {}),
     }
 
@@ -342,14 +350,206 @@ def assignee_names(assignees):
     return names
 
 
-def owned_by(task, owners):
-    """Keep unassigned cards and cards with a matching owner; skip other owners' cards."""
+def owned_by(task, owners, include_unassigned=False):
+    """Keep matching owners' cards; unassigned cards only when opted in."""
     if not owners:
         return True
     names = assignee_names(task.get('assignees'))
     if not names:
-        return True
+        return bool(include_unassigned)
     return bool(names & owners)
+
+
+def _fold(value):
+    """One scalar as whitespace-collapsed lowercase text, empty when not a scalar."""
+    if value is None or isinstance(value, (dict, list, tuple, set, bool)):
+        return ''
+    return re.sub(r'\s+', ' ', str(value).strip()).casefold()
+
+
+def _identifiers(item, keys):
+    """Casefolded values from the named keys of a payload entry, or the string itself."""
+    if isinstance(item, str):
+        text = _fold(item)
+        return {text} if text else set()
+    if not isinstance(item, dict):
+        return set()
+    values = {_fold(item.get(key)) for key in keys}
+    values.discard('')
+    return values
+
+
+def _label_keys(task):
+    keys = set()
+    for label in task.get('labels') or ():
+        keys |= _identifiers(label, ('id', 'name', 'label', 'title'))
+    return keys
+
+
+def _assignee_sets(task):
+    """Task assignees, agent UUIDs, human user ids and display names.
+
+    An agent row carries its owner's numeric user id in `id`, so that id is
+    never treated as a human user id (VSTA-459).
+    """
+    assignees = [item for item in (task.get('assignees') or ()) if item]
+    agent_ids, human_ids = set(), set()
+    for item in assignees:
+        if not isinstance(item, dict):
+            continue
+        agent = item.get('agent') if isinstance(item.get('agent'), dict) else None
+        for value in (item.get('agentId'), agent.get('id') if agent else None):
+            text = _fold(value)
+            if text:
+                agent_ids.add(text)
+        if (_fold(item.get('type')) != 'agent' and not item.get('agentId')):
+            text = _fold(item.get('id'))
+            if text:
+                human_ids.add(text)
+    return assignees, agent_ids, human_ids, assignee_names(assignees)
+
+
+def _matches_assignees(task, payload):
+    assignees, agent_ids, human_ids, names = _assignee_sets(task)
+    all_ids = agent_ids | human_ids
+    for entry in payload:
+        if isinstance(entry, str):
+            key = _fold(entry)
+            if key == 'unassigned' and not assignees:
+                return True
+            if key and (key in all_ids or key in names):
+                return True
+            continue
+        if not isinstance(entry, dict):
+            continue
+        markers = {_fold(entry.get(key)) for key in ('id', 'name', 'type')}
+        if 'unassigned' in markers and not assignees:
+            return True
+        agent_entry = _fold(entry.get('type')) == 'agent' or bool(entry.get('agentId'))
+        entry_ids = {_fold(entry.get('agentId')), _fold(entry.get('id'))} - {''}
+        entry_names = {_fold(entry.get('displayName')), _fold(entry.get('name'))} - {''}
+        if agent_entry:
+            if entry_ids & agent_ids or entry_names & names:
+                return True
+        elif entry_ids & all_ids or entry_names & names:
+            return True
+    return False
+
+
+def _matches_sections(task, payload):
+    task_keys = {_fold(task.get('sectionId')), section_name(task)} - {''}
+    if not task_keys:
+        return False
+    for entry in payload:
+        if _identifiers(entry, ('id', 'sectionId', 'title', 'name')) & task_keys:
+            return True
+    return False
+
+
+def _matches_scalar(value, payload):
+    wanted = _fold(value)
+    if not wanted:
+        return False
+    for entry in payload:
+        if wanted in _identifiers(entry, ('id', 'name', 'value')):
+            return True
+    return False
+
+
+def matches_view(task, view, include_hidden_done=True):
+    """Whether a card belongs to a saved Hypertask view's columns and filters."""
+    if not isinstance(view, dict):
+        return True
+    hidden_ids, hidden_names = set(), set()
+    for column in view.get('board_columns_view') or ():
+        if not isinstance(column, dict) or column.get('visibility') is not False:
+            continue
+        for key in ('id', 'sectionId', 'columnId'):
+            text = _fold(column.get(key))
+            if text:
+                hidden_ids.add(text)
+        for key in ('title', 'name', 'section'):
+            text = _fold(column.get(key))
+            if text:
+                hidden_names.add(text)
+    if hidden_ids or hidden_names:
+        if not (include_hidden_done and is_done(task)):
+            if (_fold(task.get('sectionId')) in hidden_ids
+                    or section_name(task) in hidden_names):
+                return False
+    board_filters = view.get('board_filters') or {}
+    if not isinstance(board_filters, dict):
+        return True
+    added = board_filters.get('addedFilters') or []
+    if not added:
+        return True
+    match_mode = str(board_filters.get('matchFilters') or 'ALL').upper()
+    results = []
+    for group in added:
+        if not isinstance(group, dict):
+            continue
+        payload = group.get('searchPayload') or []
+        if not payload:
+            continue
+        ftype = str(group.get('type') or '').casefold()
+        if ftype in ('labels', 'label'):
+            wanted = set()
+            for entry in payload:
+                wanted |= _identifiers(entry, ('id', 'name', 'label', 'title'))
+            results.append(bool(_label_keys(task) & wanted))
+        elif ftype in ('assignees', 'assignee'):
+            results.append(_matches_assignees(task, payload))
+        elif ftype in ('sections', 'section'):
+            results.append(_matches_sections(task, payload))
+        elif ftype in ('priority', 'priorities'):
+            results.append(_matches_scalar(task.get('priority'), payload))
+        elif ftype in ('status', 'statuses'):
+            results.append(_matches_scalar(task.get('status'), payload))
+        else:
+            raise CheckError(f'unsupported view filter type: {ftype}')
+    if not results:
+        return True
+    return any(results) if match_mode == 'ANY' else all(results)
+
+
+def resolve_view(board, ref, run):
+    """One saved view by exact id, then casefolded slug or title, with full details."""
+    missing = CheckError(f'view {ref!r} not found on board {board}')
+    wanted = str(ref or '').strip()
+    if not wanted:
+        raise missing
+    raw = run(['--json', 'view', 'list', '--project', str(board)])
+    try:
+        payload = json.loads(raw)
+    except (TypeError, ValueError):
+        raise missing
+    if not isinstance(payload, dict) or payload.get('success') is False:
+        raise missing
+    rows = [row for row in (payload.get('views') or ()) if isinstance(row, dict)]
+    match = next((row for row in rows
+                  if row.get('id') is not None and str(row.get('id')) == wanted), None)
+    if match is None:
+        folded = wanted.casefold()
+        match = next((row for row in rows if _fold(row.get('slug')) == folded), None)
+    if match is None:
+        folded = wanted.casefold()
+        match = next((row for row in rows if _fold(row.get('title')) == folded), None)
+    if match is None:
+        raise missing
+    raw = run(['--json', 'view', 'get', str(match.get('id'))])
+    try:
+        detail = json.loads(raw)
+    except (TypeError, ValueError):
+        raise missing
+    if not isinstance(detail, dict) or detail.get('success') is False:
+        raise missing
+    body = detail.get('view') if isinstance(detail.get('view'), dict) else (
+        detail.get('data') if isinstance(detail.get('data'), dict) else detail)
+    if not isinstance(body, dict):
+        raise missing
+    resolved = dict(match)
+    resolved.update(body)
+    return resolved
 
 
 def open_blocker(row):
@@ -414,8 +614,13 @@ def fetch(board, token, run=None):
 
 
 def check(board, token, include=(), exclude=(), run=None, now=None, leases=None, procs=None,
-          units=None, owners=(), pulse_out=None, session=None):
+          units=None, owners=(), pulse_out=None, session=None, include_unassigned=False,
+          view=None):
     """Group the actionable cards: stale doing, waiting review, and untouched backlog."""
+    run = run or (lambda argv: run_cli(argv, token))
+    resolved_view = view
+    if isinstance(view, str) and view:
+        resolved_view = resolve_view(board, view, run)
     cards = fetch(board, token, run)
     now = time.time() if now is None else now
     units = running_units() if units is None else units
@@ -426,7 +631,9 @@ def check(board, token, include=(), exclude=(), run=None, now=None, leases=None,
         key = str(task.get('ticketNumber') or '').strip()
         if not key or skip(task) or not selected(task, include, exclude):
             continue
-        if not owned_by(task, owners):
+        if not owned_by(task, owners, include_unassigned):
+            continue
+        if isinstance(resolved_view, dict) and not matches_view(task, resolved_view):
             continue
         column = section_name(task)
         kind = ('stale_doing' if column in STALE else 'needs_review' if column in REVIEW
@@ -438,7 +645,10 @@ def check(board, token, include=(), exclude=(), run=None, now=None, leases=None,
         rows.sort(key=lambda row: row['key'])
     if isinstance(pulse_out, dict):
         pulse_out.update(compute_pulse(board, cards, include, exclude, owners, now,
-                                       session=session))
+                                       session=session,
+                                       include_unassigned=include_unassigned,
+                                       view=resolved_view if isinstance(resolved_view, dict)
+                                       else None))
     return found
 
 
@@ -472,8 +682,13 @@ def main(argv=None):
     parser.add_argument('--label', action='append', default=[], help='keep only cards with this label')
     parser.add_argument('--exclude-label', action='append', default=[], help='drop cards with this label')
     parser.add_argument('--owner', action='append', default=[],
-                        help='keep unassigned cards and cards assigned to this owner; '
-                             'skip cards assigned only to other owners')
+                        help='keep only cards assigned to this owner '
+                             '(add --include-unassigned for whole-board owners)')
+    parser.add_argument('--include-unassigned', action='store_true',
+                        help='with --owner, also include unassigned cards '
+                             '(for whole-board owners)')
+    parser.add_argument('--view',
+                        help='Hypertask saved view slug, title, or id on this board')
     parser.add_argument('--token-file', help='file holding a board JWT')
     parser.add_argument('--json', action='store_true', help='machine-readable output')
     parser.add_argument('--write-pulse', action='store_true',
@@ -492,7 +707,8 @@ def main(argv=None):
     pulse = {}
     try:
         found = check(args.board, load_token(args), args.label, args.exclude_label,
-                      owners=args.owner, pulse_out=pulse, session=session)
+                      owners=args.owner, pulse_out=pulse, session=session,
+                      include_unassigned=args.include_unassigned, view=args.view)
     except CheckError as error:
         print(f'board-check: {error}', file=sys.stderr)
         return 2

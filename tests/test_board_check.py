@@ -52,6 +52,30 @@ def fetcher(cards):
     return run
 
 
+def cli_runner(cards, views=(), details=None):
+    """A stand-in CLI that answers task list plus view list and view get."""
+    details = details or {}
+    calls = []
+
+    def run(argv):
+        calls.append(list(argv))
+        if 'view' in argv:
+            action = argv[argv.index('view') + 1]
+            if action == 'list':
+                return json.dumps({'success': True, 'views': list(views)})
+            view_id = argv[argv.index('view') + 2]
+            found = details.get(str(view_id))
+            if found is None:
+                return json.dumps({'success': False})
+            return json.dumps({'success': True, 'view': found})
+        limit = int(argv[argv.index('--limit') + 1])
+        offset = int(argv[argv.index('--offset') + 1])
+        return json.dumps({'success': True, 'tasks': list(cards)[offset:offset + limit]})
+
+    run.calls = calls
+    return run
+
+
 class BoardCheckTest(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
@@ -198,7 +222,7 @@ class BoardCheckTest(unittest.TestCase):
         found = self.found(cards)
         self.assertEqual([row['key'] for row in found['todo']], ['VSTA-1', 'VSTA-2', 'VSTA-3'])
 
-    def test_owner_keeps_unassigned_cards_and_skips_other_owners(self):
+    def test_owner_is_strict_by_default_and_include_unassigned_is_opt_in(self):
         cards = [card('VSTA-1', 'Todo'),
                  card('VSTA-2', 'Todo', assignees=[{'displayName': 'Vstack Maintainer'}]),
                  card('VSTA-3', 'Todo', assignees=[{'displayName': 'vstack maintainer'}]),
@@ -207,8 +231,11 @@ class BoardCheckTest(unittest.TestCase):
                                                    {'displayName': 'Vstack Maintainer'}]),
                  card('VSTA-6', 'Todo', assignees=[{'displayName': 'yeoux.net'}]),
                  card('VSTA-7', 'Todo', assignees=[{'displayName': 'VSTACK MAINTAINER'}])]
-        found = self.found(cards, owners=['Vstack Maintainer'])
-        self.assertEqual([row['key'] for row in found['todo']],
+        strict = self.found(cards, owners=['Vstack Maintainer'])
+        self.assertEqual([row['key'] for row in strict['todo']],
+                         ['VSTA-2', 'VSTA-3', 'VSTA-4', 'VSTA-5', 'VSTA-7'])
+        whole = self.found(cards, owners=['Vstack Maintainer'], include_unassigned=True)
+        self.assertEqual([row['key'] for row in whole['todo']],
                          ['VSTA-1', 'VSTA-2', 'VSTA-3', 'VSTA-4', 'VSTA-5', 'VSTA-7'])
 
     def test_owner_filter_also_applies_to_doing_and_review(self):
@@ -219,16 +246,50 @@ class BoardCheckTest(unittest.TestCase):
         self.assertEqual([row['key'] for row in found['stale_doing']], ['VSTA-1'])
         self.assertEqual(found['needs_review'], [])
 
-    def test_owner_flag_keeps_and_skips_cards(self):
+    def test_owner_flag_skips_unassigned_unless_opted_in(self):
+        cards = [('VSTA-1', 'Todo', {'assignees': [{'displayName': 'yeoux.net'}]}),
+                 ('VSTA-2', 'Todo', {'assignees': [{'displayName': 'Vstack Maintainer'}]}),
+                 ('VSTA-3', 'Todo')]
         code, out, _ = self.run_main(
             ['--board', '1', '--token-file', str(self.token), '--owner', 'Vstack Maintainer'],
-            cards=[('VSTA-1', 'Todo', {'assignees': [{'displayName': 'yeoux.net'}]}),
-                   ('VSTA-2', 'Todo', {'assignees': [{'displayName': 'Vstack Maintainer'}]}),
-                   ('VSTA-3', 'Todo')])
+            cards=cards)
+        self.assertEqual(code, 0)
+        self.assertIn('todo VSTA-2', out)
+        self.assertNotIn('VSTA-1', out)
+        self.assertNotIn('VSTA-3', out)
+        code, out, _ = self.run_main(
+            ['--board', '1', '--token-file', str(self.token),
+             '--owner', 'Vstack Maintainer', '--include-unassigned'], cards=cards)
         self.assertEqual(code, 0)
         self.assertIn('todo VSTA-2', out)
         self.assertIn('todo VSTA-3', out)
         self.assertNotIn('VSTA-1', out)
+
+    def test_shared_board_owner_never_counts_unassigned_cards(self):
+        # VSTA-459: Board 15 had 29 unassigned cards and one owner with none.
+        pulse = self.home / 'pulse'
+        cards = [('VSTA-%d' % number, 'Todo') for number in range(1, 30)]
+        with mock.patch.dict(os.environ, {'BOARD_PULSE_DIR': str(pulse),
+                                          'AGENT_LOOP_STATE_DIR': str(self.home / 'none')}):
+            code, out, err = self.run_main(
+                ['--board', '15', '--token-file', str(self.token),
+                 '--owner', 'Poteto CI Advisor', '--write-pulse'], cards=cards)
+        self.assertEqual((code, out), (1, ''), err)
+        payload = json.loads((pulse / 'board-15.json').read_text())
+        self.assertEqual(payload['open'], 0)
+        self.assertEqual(payload['filters']['include_unassigned'], False)
+
+    def test_whole_board_owner_opts_into_unassigned_cards_only(self):
+        code, out, _ = self.run_main(
+            ['--board', '15', '--token-file', str(self.token),
+             '--owner', 'Vstack Maintainer', '--include-unassigned'],
+            cards=[('VSTA-1', 'Todo'),
+                   ('VSTA-2', 'Todo', {'assignees': [{'displayName': 'Vstack Maintainer'}]}),
+                   ('VSTA-3', 'Todo', {'assignees': [{'displayName': 'Other Agent'}]})])
+        self.assertEqual(code, 0)
+        self.assertIn('todo VSTA-1', out)
+        self.assertIn('todo VSTA-2', out)
+        self.assertNotIn('VSTA-3', out)
 
     def test_owner_flag_is_repeatable(self):
         code, out, _ = self.run_main(
@@ -350,10 +411,15 @@ class BoardCheckTest(unittest.TestCase):
         pulse = m.compute_pulse(1, cards, include=['ui'], owners=['vstack maintainer'],
                                 now=self.now,
                                 env={'AGENT_LOOP_STATE_DIR': str(self.home / 'none')})
-        self.assertEqual(pulse['open'], 2)
+        self.assertEqual(pulse['open'], 1)
         self.assertEqual(pulse['done']['1h'], 1)
         self.assertEqual(pulse['filters'], {'labels': ['ui'], 'exclude_labels': [],
-                                            'owners': ['vstack maintainer']})
+                                            'owners': ['vstack maintainer'],
+                                            'include_unassigned': False})
+        whole = m.compute_pulse(1, cards, include=['ui'], owners=['vstack maintainer'],
+                                include_unassigned=True, now=self.now,
+                                env={'AGENT_LOOP_STATE_DIR': str(self.home / 'none')})
+        self.assertEqual(whole['open'], 2)
 
     def test_check_fills_pulse_from_the_same_fetch(self):
         cards = [card('V1', 'Todo')]
@@ -459,10 +525,171 @@ class BoardCheckTest(unittest.TestCase):
         android_pulse = json.loads((pulse / 'session-mb-android.json').read_text())
         desktop_pulse = json.loads((pulse / 'session-mb-desktop.json').read_text())
         self.assertEqual((android_pulse['session'], android_pulse['open']),
-                         ('mb-android', 3))
+                         ('mb-android', 2))
         self.assertEqual((desktop_pulse['session'], desktop_pulse['open']),
-                         ('mb-desktop', 2))
+                         ('mb-desktop', 1))
         self.assertEqual(desktop_pulse['filters']['owners'], ['multi bot desktop'])
+
+    # saved-view scoping (VSTA-459)
+
+    def view_fixture(self, added=(), mode='ALL', columns=()):
+        return {'id': 77, 'slug': 'poteto-board', 'title': 'Poteto CI Advisor',
+                'board_filters': {'matchFilters': mode, 'addedFilters': list(added)},
+                'board_columns_view': list(columns)}
+
+    def test_resolve_view_by_slug_title_or_id_fetches_details(self):
+        views = [{'id': 77, 'slug': 'poteto-board', 'title': 'Poteto CI Advisor'}]
+        detail = {'id': 77, 'slug': 'poteto-board', 'title': 'Poteto CI Advisor',
+                  'board_filters': {'matchFilters': 'ALL',
+                                    'addedFilters': [{'type': 'Labels',
+                                                      'searchPayload': [{'id': 'lbl-1'}]}]},
+                  'board_columns_view': [{'id': 5, 'title': 'Archive', 'visibility': False}]}
+        for ref in ('poteto-board', 'Poteto CI Advisor', 'POTETO-BOARD', '77', 77):
+            with self.subTest(ref=ref):
+                runner = cli_runner([], views=views, details={'77': detail})
+                resolved = m.resolve_view(15, ref, runner)
+                self.assertEqual(resolved['id'], 77)
+                self.assertEqual(resolved['board_filters'], detail['board_filters'])
+                self.assertEqual(resolved['board_columns_view'], detail['board_columns_view'])
+                self.assertEqual(runner.calls, [
+                    ['--json', 'view', 'list', '--project', '15'],
+                    ['--json', 'view', 'get', '77']])
+
+    def test_resolve_view_rejects_missing_invalid_and_failed_list(self):
+        views = [{'id': 77, 'slug': 'poteto-board', 'title': 'Poteto CI Advisor'}]
+        runners = (cli_runner([], views=views),
+                   lambda argv: 'not json',
+                   lambda argv: json.dumps({'success': False, 'views': views}))
+        for runner in runners:
+            with self.subTest(runner=runner):
+                with self.assertRaises(m.CheckError) as caught:
+                    m.resolve_view(15, 'ghost', runner)
+                self.assertIn("view 'ghost' not found on board 15", str(caught.exception))
+        with self.assertRaises(m.CheckError) as caught:
+            m.resolve_view(15, 'poteto-board', cli_runner([], views=views, details={}))
+        self.assertIn("view 'poteto-board' not found on board 15", str(caught.exception))
+
+    def test_missing_view_exits_two_with_clear_error(self):
+        with mock.patch.object(m, 'run_cli',
+                               lambda argv, token: json.dumps({'success': True, 'views': []})), \
+                mock.patch.object(m, 'running_units', set):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = m.main(['--board', '15', '--token-file', str(self.token),
+                               '--view', 'ghost'])
+        self.assertEqual((code, out.getvalue()), (2, ''))
+        self.assertIn("board-check: view 'ghost' not found on board 15", err.getvalue())
+
+    def test_view_filters_by_label_uuid(self):
+        cards = [card('VSTA-1', 'Todo', labels=[{'id': 'AB-12', 'name': 'Poteto CI Advisor'}]),
+                 card('VSTA-2', 'Todo', labels=[{'id': 'CD-34', 'name': 'Other'}])]
+        view = self.view_fixture([{'type': 'Labels', 'searchPayload': [{'id': 'ab-12'}]}])
+        found = self.found(cards, view=view)
+        self.assertEqual([row['key'] for row in found['todo']], ['VSTA-1'])
+
+    def test_view_assignees_keep_agent_uuid_and_human_user_id_apart(self):
+        agent = {'id': 6, 'type': 'agent', 'agentId': 'agent-uuid-1',
+                 'displayName': 'Poteto CI Advisor'}
+        human = {'id': 6, 'type': 'user', 'displayName': 'Valentin'}
+        cards = [card('VSTA-1', 'Todo', assignees=[agent]),
+                 card('VSTA-2', 'Todo', assignees=[human]),
+                 card('VSTA-3', 'Todo')]
+        by_agent = self.found(cards, view=self.view_fixture(
+            [{'type': 'Assignees',
+              'searchPayload': [{'id': 'agent-uuid-1', 'type': 'agent'}]}]))
+        self.assertEqual([row['key'] for row in by_agent['todo']], ['VSTA-1'])
+        by_human = self.found(cards, view=self.view_fixture(
+            [{'type': 'Assignees', 'searchPayload': [{'id': 6, 'type': 'user'}]}]))
+        self.assertEqual([row['key'] for row in by_human['todo']], ['VSTA-2'])
+        unassigned = self.found(cards, view=self.view_fixture(
+            [{'type': 'Assignees', 'searchPayload': [{'id': 'unassigned'}]}]))
+        self.assertEqual([row['key'] for row in unassigned['todo']], ['VSTA-3'])
+
+    def test_view_match_filters_all_vs_any(self):
+        cards = [card('VSTA-1', 'Todo', labels=[{'name': 'mine'}], priority='Low'),
+                 card('VSTA-2', 'Todo', labels=[{'name': 'other'}], priority='High'),
+                 card('VSTA-3', 'Todo', labels=[{'name': 'mine'}], priority='High'),
+                 card('VSTA-4', 'Todo', labels=[{'name': 'other'}], priority='Low')]
+        added = [{'type': 'Labels', 'searchPayload': [{'name': 'Mine'}]},
+                 {'type': 'Priority', 'searchPayload': [{'name': 'high'}]}]
+        all_found = self.found(cards, view=self.view_fixture(added, 'ALL'))
+        self.assertEqual([row['key'] for row in all_found['todo']], ['VSTA-3'])
+        any_found = self.found(cards, view=self.view_fixture(added, 'ANY'))
+        self.assertEqual([row['key'] for row in any_found['todo']],
+                         ['VSTA-1', 'VSTA-2', 'VSTA-3'])
+
+    def test_view_section_and_status_filters(self):
+        cards = [card('VSTA-1', 'Todo', sectionId=98),
+                 card('VSTA-2', 'Doing', sectionId=99),
+                 card('VSTA-3', 'Todo', sectionId=99, status='Blocked')]
+        sectioned = self.found(cards, view=self.view_fixture(
+            [{'type': 'Sections', 'searchPayload': [{'id': 99}]}]))
+        self.assertEqual([row['key'] for row in sectioned['stale_doing']], ['VSTA-2'])
+        self.assertEqual(sectioned['todo'], [])
+        status_view = self.view_fixture(
+            [{'type': 'Status', 'searchPayload': [{'name': 'Blocked'}]}])
+        self.assertTrue(m.matches_view(card('VSTA-4', 'Todo', status='Blocked'), status_view))
+        self.assertFalse(m.matches_view(card('VSTA-5', 'Todo', status='Normal'), status_view))
+
+    def test_view_hidden_column_hides_open_but_keeps_rolling_done(self):
+        cards = [card('VSTA-1', 'Archive', sectionId=99),
+                 card('VSTA-2', 'Todo', sectionId=98),
+                 card('VSTA-3', 'Archive', sectionId=99, sectionIsDone=True,
+                      staleness={'sectionChangedAt': self.now - 60})]
+        view = self.view_fixture(
+            columns=[{'id': 99, 'title': 'Archive', 'visibility': False}])
+        pulse = {}
+        found = self.found(cards, view=view, pulse_out=pulse)
+        self.assertEqual([row['key'] for row in found['todo']], ['VSTA-2'])
+        self.assertEqual(pulse['open'], 1)
+        self.assertEqual(pulse['done'], {'1h': 1, '3h': 1, '12h': 1})
+
+    def test_view_resolves_once_and_records_filters_view_in_pulse(self):
+        cards = [card('VSTA-1', 'Todo', labels=[{'id': 'lbl-1'}]),
+                 card('VSTA-2', 'Todo')]
+        views = [{'id': 77, 'slug': 'poteto-board', 'title': 'Poteto CI Advisor'}]
+        detail = self.view_fixture(
+            [{'type': 'Labels', 'searchPayload': [{'id': 'lbl-1'}]}])
+        runner = cli_runner(cards, views=views, details={'77': detail})
+        pulse = {}
+        found = self.found(cards, run=runner, view='Poteto CI Advisor', pulse_out=pulse)
+        self.assertEqual([row['key'] for row in found['todo']], ['VSTA-1'])
+        self.assertEqual(pulse['open'], 1)
+        self.assertEqual(pulse['filters']['view'],
+                         {'id': 77, 'slug': 'poteto-board', 'title': 'Poteto CI Advisor'})
+        self.assertEqual(pulse['filters']['include_unassigned'], False)
+        self.assertEqual(len([argv for argv in runner.calls if 'view' in argv]), 2)
+
+    def test_view_cli_writes_pulse_with_view_filter(self):
+        pulse = self.home / 'pulse'
+        views = [{'id': 77, 'slug': 'poteto-board', 'title': 'Poteto CI Advisor'}]
+        detail = {'id': 77, 'slug': 'poteto-board', 'title': 'Poteto CI Advisor',
+                  'board_filters': {'matchFilters': 'ALL',
+                                    'addedFilters': [{'type': 'Labels',
+                                                      'searchPayload': [{'id': 'lbl-1'}]}]},
+                  'board_columns_view': []}
+        runner = cli_runner([card('VSTA-1', 'Todo', labels=[{'id': 'lbl-1'}]),
+                             card('VSTA-2', 'Todo')], views=views, details={'77': detail})
+        with mock.patch.object(m, 'run_cli', lambda argv, token: runner(argv)), \
+                mock.patch.object(m, 'running_units', set), \
+                mock.patch.dict(os.environ, {'BOARD_PULSE_DIR': str(pulse),
+                                             'AGENT_LOOP_STATE_DIR': str(self.home / 'none')}):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = m.main(['--board', '15', '--token-file', str(self.token),
+                               '--view', 'poteto-board', '--write-pulse'])
+        self.assertEqual(code, 0, err.getvalue())
+        self.assertIn('todo VSTA-1', out.getvalue())
+        payload = json.loads((pulse / 'board-15.json').read_text())
+        self.assertEqual(payload['filters']['view'],
+                         {'id': 77, 'slug': 'poteto-board', 'title': 'Poteto CI Advisor'})
+
+    def test_view_unknown_filter_type_raises_clear_error(self):
+        cards = [card('VSTA-1', 'Todo')]
+        view = self.view_fixture([{'type': 'Due Date', 'searchPayload': [{'id': 1}]}])
+        with self.assertRaises(m.CheckError) as caught:
+            self.found(cards, view=view)
+        self.assertIn('unsupported view filter type: due date', str(caught.exception))
 
     def test_raw_board_check_writes_nothing_without_a_session(self):
         pulse = self.home / 'pulse'

@@ -276,6 +276,16 @@ class LoopChecks(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), 'todo VSTA-1: card')
 
+    def test_board_forwards_view_and_include_unassigned(self):
+        self.board_result(1)
+        result = self.run_loop('check', 'board', '--board', '13556',
+                               '--owner', 'Vstack Maintainer', '--view', 'poteto-board',
+                               '--include-unassigned')
+        self.assertEqual((result.returncode, result.stdout), (1, ''), result.stderr)
+        self.assertEqual(self.board_calls(),
+                         ['--board 13556 --write-pulse --owner Vstack Maintainer '
+                          '--view poteto-board --include-unassigned'])
+
     def test_board_error_is_broken(self):
         self.board_result(2, '', 'board-check: no board token\n')
         result = self.run_loop('check', 'board', '--board', '13556')
@@ -359,6 +369,20 @@ class LoopChecks(unittest.TestCase):
         self.assertEqual(payload['mb-desktop']['open'], 2)
         self.assertEqual(payload['mb-desktop']['loop'],
                          {'armed': False, 'name': None, 'every': None})
+
+    def test_board_pulse_forwards_view_and_include_unassigned(self):
+        pulse = self.home / 'pulse'
+        self.write_pulse(pulse, {'board': '13556', 'updated_at': time.time(), 'open': 1,
+                                 'done': {'1h': 0, '3h': 0, '12h': 0},
+                                 'loop': {'armed': False, 'name': None, 'every': None}})
+        self.board_result(1)
+        result = self.run_pulse('--board', '13556', '--pulse-dir', str(pulse), '--refresh',
+                                '--owner', 'Vstack Maintainer', '--view', 'poteto-board',
+                                '--include-unassigned')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.board_calls(),
+                         [f'--board 13556 --write-pulse --pulse-dir {pulse} '
+                          '--owner Vstack Maintainer --view poteto-board --include-unassigned'])
 
     def test_board_pulse_self_test_passes(self):
         result = subprocess.run([sys.executable, str(ROOT / 'scripts/board-pulse'), '--self-test'],

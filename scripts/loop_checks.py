@@ -133,7 +133,8 @@ def board_bin():
     return os.environ.get('BOARD_CHECK_BIN') or str(Path(__file__).resolve().parent / 'board-check')
 
 
-def check_board(board, label=None, token_file=None, owners=()):
+def check_board(board, label=None, token_file=None, owners=(), view=None,
+                include_unassigned=False):
     command = [board_bin(), '--board', str(board), '--write-pulse']
     if label:
         command += ['--label', label]
@@ -141,6 +142,10 @@ def check_board(board, label=None, token_file=None, owners=()):
         command += ['--token-file', token_file]
     for owner in owners or ():
         command += ['--owner', owner]
+    if view:
+        command += ['--view', str(view)]
+    if include_unassigned:
+        command += ['--include-unassigned']
     code, out, err = execute(command, BOARD_TIMEOUT)
     if code is None:
         return broken(err)
@@ -203,7 +208,13 @@ def add_commands(commands):
     board.add_argument('--board', required=True, help='Hypertask board (project) id')
     board.add_argument('--label', help='keep only cards with this label')
     board.add_argument('--owner', action='append', default=[],
-                       help='keep unassigned cards and cards assigned to this owner')
+                       help='keep only cards assigned to this owner '
+                            '(add --include-unassigned for whole-board owners)')
+    board.add_argument('--view',
+                       help='Hypertask saved view slug, title, or id on this board')
+    board.add_argument('--include-unassigned', action='store_true',
+                       help='with --owner, also include unassigned cards '
+                            '(for whole-board owners)')
     board.add_argument('--token-file', help='file holding a board JWT')
     deploy = kinds.add_parser('deploy', help='wake when a commit\'s workflows finish or fail')
     deploy.add_argument('--repo', required=True, type=repo_name)
@@ -218,5 +229,7 @@ def run(args):
     if args.kind == 'pr':
         return check_pr(args.repo, args.pr, args.mode, args.sha)
     if args.kind == 'board':
-        return check_board(args.board, args.label, args.token_file, args.owner)
+        return check_board(args.board, args.label, args.token_file, args.owner,
+                           getattr(args, 'view', None),
+                           getattr(args, 'include_unassigned', False))
     return check_deploy(args.repo, args.sha, args.workflow, args.min_runs)
