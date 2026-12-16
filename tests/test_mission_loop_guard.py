@@ -18,9 +18,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'hooks'))
 from mission_loop_guard import (DRAIN_IDLE_MESSAGE, DRAIN_LOOP_OFF_MESSAGE,  # noqa: E402
-                                MISSION_LOOP_MESSAGE, STOP_TIMESTAMP_MESSAGE,
-                                has_recurring_loop, incomplete_goal_signals,
-                                mission_loop_violation, pulse_dir,
+                                MISSION_LOOP_MESSAGE, PULSE_FOOTER_MISSING_MESSAGE,
+                                STOP_TIMESTAMP_MESSAGE, has_recurring_loop,
+                                incomplete_goal_signals, mission_loop_violation, pulse_dir,
                                 read_session_pulse, state_dir)
 
 HOOK = ROOT / 'hooks/no-bare-ids.py'
@@ -176,7 +176,8 @@ class MissionLoopGuard(unittest.TestCase):
         pulses = self.state / 'pulses'
         pulses.mkdir()
         env = self.env(extra={'BOARD_PULSE_DIR': str(pulses)})
-        clean = 'Checked the board.'
+        footer = 'Open: 5 · Done: 1h 0 · 3h 0 · 6h 0 · 12h 0 · Loop: on (5m) · 20:05 CET'
+        clean = f'Checked the board.\n\n{footer}'
         wake = self.state / 'wake.jsonl'
         wake.write_text(json.dumps({
             'type': 'USER_INPUT', 'content': '[Message from CLI] drain the view'}) + '\n')
@@ -200,7 +201,7 @@ class MissionLoopGuard(unittest.TestCase):
         self.arm('mission', once=False)
         self.assertEqual(mission_loop_violation(clean, env, payload), [DRAIN_IDLE_MESSAGE])
         self.assertIn('plan-pick --detached', self.blocked_by_hook(
-            'Open: 5 actionable tickets remain.', env))
+            f'Open: 5 actionable tickets remain.\n\n{footer}', env))
         # A pure human read-only Q&A turn with no wake or board report passes.
         self.assertEqual(mission_loop_violation(clean, env), [])
         # c) A turn that launched a detached worker is allowed.
@@ -213,11 +214,11 @@ class MissionLoopGuard(unittest.TestCase):
         Path(self.state, 'mission.json').unlink()
         pulse(open=5, actionable=0, active_workers=0)
         self.assertEqual(mission_loop_violation(clean, env, payload), [])
-        # f) An explicit Blocked: escalation with a local time is allowed.
+        # f) An explicit Blocked: escalation with a local time and footer is allowed.
         pulse(open=5, actionable=5, active_workers=0)
         self.assertEqual(mission_loop_violation(
-            'Blocked on you (20:05 CET): waiting on Valentin for the design pick.',
-            env, payload), [])
+            'Blocked on you (20:05 CET): waiting on Valentin for the design pick.\n\n'
+            + footer, env, payload), [])
         # g) A stale pulse fails open.
         pulse(updated_at=time.time() - 3600, open=5, actionable=5, active_workers=0)
         self.assertEqual(mission_loop_violation(clean, env, payload), [])
@@ -225,6 +226,50 @@ class MissionLoopGuard(unittest.TestCase):
         self.assertEqual(pulse_dir({'BOARD_PULSE_DIR': '/tmp/pulses'}), Path('/tmp/pulses'))
         self.assertEqual(pulse_dir({'HOME': '/home/tester'}),
                          Path('/home/tester/.local/state/board-pulse'))
+
+    def test_board_session_with_fresh_pulse_must_include_view_or_board_footer(self):
+        import time
+        pulses = self.state / 'pulses'
+        pulses.mkdir()
+        env = self.env(extra={'BOARD_PULSE_DIR': str(pulses)})
+        plain = 'Checked the board.'
+        # No pulse file: a plain reply is allowed.
+        self.assertEqual(mission_loop_violation(plain, env), [])
+        self.assertEqual(self.blocked_by_hook(plain, env), '')
+        # Stale pulse file: a plain reply is allowed.
+        (pulses / f'session-{SESSION}.json').write_text(json.dumps({
+            'updated_at': time.time() - 3600, 'filters': {'scope': 'view'}}))
+        self.assertEqual(mission_loop_violation(plain, env), [])
+        # Fresh view pulse without the footer blocks.
+        (pulses / f'session-{SESSION}.json').write_text(json.dumps({
+            'updated_at': time.time(), 'filters': {'scope': 'view'}}))
+        self.assertEqual(mission_loop_violation(plain, env),
+                         [PULSE_FOOTER_MISSING_MESSAGE])
+        self.assertIn('board-pulse --session "$MULTIBOT_SESSION_ID"',
+                      self.blocked_by_hook(plain, env))
+        # Fresh view pulse with a bare Open footer still blocks.
+        bare = 'Checked the board.\n\n' + (
+            'Open: 5 · Done: 1h 0 · 3h 0 · 6h 0 · 12h 0 · Loop: on (15m) · 20:05 CET')
+        self.assertEqual(mission_loop_violation(bare, env),
+                         [PULSE_FOOTER_MISSING_MESSAGE])
+        # Fresh view pulse with the full View footer is allowed.
+        view = (
+            'Checked the view.\n\nView: [HT Product Lead]'
+            '(https://app.hypertask.ai/project?id=15&view=ht-product-lead) '
+            'Open: 5 · Done: 1h 0 · 3h 0 · 6h 0 · 12h 0 · 3 workers · '
+            'Loop: on (15m) · 20:05 CET')
+        self.assertEqual(mission_loop_violation(view, env), [])
+        self.assertEqual(self.blocked_by_hook(view, env), '')
+        # Fresh whole-board pulse with the full Board footer is allowed.
+        (pulses / f'session-{SESSION}.json').write_text(json.dumps({
+            'updated_at': time.time(), 'filters': {'scope': 'whole-board'}}))
+        board = (
+            'Checked the board.\n\nBoard: [Vstack]'
+            '(https://app.hypertask.ai/project?id=13556) '
+            'Open: 2 · Done: 1h 1 · 3h 1 · 6h 1 · 12h 1 · '
+            'Loop: on (5m) · 20:05 CET')
+        self.assertEqual(mission_loop_violation(board, env), [])
+        self.assertEqual(self.blocked_by_hook(board, env), '')
 
     def test_stopped_and_blocked_replies_need_a_local_timestamp(self):
         untimed = 'Blocked: waiting on Valentin for the design pick.'

@@ -53,6 +53,12 @@ STOP_TIMESTAMP_MESSAGE = (
     '`Blocked on you (HH:MM TZ): <why>`) or end with a timestamped `board-pulse` footer '
     '(`... · HH:MM TZ`), then send the reply again.'
 )
+PULSE_FOOTER_MISSING_MESSAGE = (
+    'BLOCKED by no-bare-ids: this board/view session has a fresh pulse file, so every turn must end '
+    'with the verified View: or Board: footer line.\n'
+    'Run `~/.local/bin/board-pulse --session "$MULTIBOT_SESSION_ID"` and paste its exact one-line '
+    'output at the bottom of your reply.'
+)
 # A sub-100% scorecard: a goal noun near the number, or a number that labels itself as progress.
 # `(?<!\d)` keeps 100%, 165% and the `00%` of `100%` out of the first branch.
 SUB_HUNDRED = re.compile(
@@ -94,6 +100,9 @@ TICKET_CLOSED = re.compile(
 PULSE_FOOTER = re.compile(
     r'^\s*(?:(?:View|Board)\s*:\s*\[[^\]\n]+\]\([^)\n]+\)\s*)?Open\s*:\s*\d+\s*·\s*Done\s*:.*$',
     re.I | re.M)
+SCOPED_PULSE_FOOTER = re.compile(
+    r'(?:View|Board)\s*:\s*\[[^\]\n]+\]\([^)\n]+\)\s+Open\s*:\s*\d+\s*·\s*Done\s*:',
+    re.I)
 OPEN_REPORT = re.compile(r'\bOpen\s*:\s*[1-9]\d*', re.I)
 # Work that ships or updates a board, so a loopless owner can go idle with tickets open.
 ACTIVE_WORK = re.compile(
@@ -359,6 +368,22 @@ def drain_violation(visible_text, env=None, payload=None):
     return DRAIN_IDLE_MESSAGE
 
 
+def pulse_footer_missing(visible_text, env=None):
+    """True when a fresh board/view pulse file exists but the reply lacks its verified footer."""
+    env = os.environ if env is None else env
+    session = (env.get('MULTIBOT_SESSION_ID') or '').strip()
+    if not session or env.get('PLAN_PICK_WORKER') == '1':
+        return False
+    pulse = read_session_pulse(session, env)
+    if pulse is None:
+        return False
+    text = visible_text or ''
+    scope = (pulse.get('filters') or {}).get('scope')
+    if scope in ('view', 'whole-board'):
+        return not SCOPED_PULSE_FOOTER.search(text)
+    return not PULSE_FOOTER.search(text)
+
+
 def mission_loop_violation(visible_text, env=None, payload=None):
     """The unfinished sentences a goal-owning session cannot stop on, or [] when it may stop."""
     env = os.environ if env is None else env
@@ -370,6 +395,8 @@ def mission_loop_violation(visible_text, env=None, payload=None):
     drain = drain_violation(visible_text, env, payload)
     if drain:
         return [drain]
+    if pulse_footer_missing(visible_text, env):
+        return [PULSE_FOOTER_MISSING_MESSAGE]
     if has_recurring_loop(session, env):
         return []
     if explicitly_blocked(visible_text or ''):
@@ -503,7 +530,7 @@ def self_test():
             json.dumps({'type': 'USER_INPUT', 'content': '[Message from CLI] drain the view'})
             + '\n' + json.dumps({'type': 'tool_use', 'content':
                                   'plan-pick --detached --run VSTA-1'}) + '\n')
-        clean = 'Checked the board.'
+        clean = ('Checked the board.\n\nOpen: 5 · Done: 1h 0 · 3h 0 · 6h 0 · 12h 0 · Loop: on (5m) · 20:05 CET')
 
         def pulse(**fields):
             (pulses / 'session-drain-sess.json').write_text(json.dumps(
@@ -526,9 +553,11 @@ def self_test():
         if mission_loop_violation(clean, env, {'transcript_path': str(wake)}):
             bad.append('a gated queue with zero actionable tickets is held')
         pulse(open=5, actionable=5, active_workers=0)
-        if mission_loop_violation(
-                'Blocked on you (20:05 CET): waiting on Valentin for the design pick.',
-                env, {'transcript_path': str(wake)}):
+        blocked = (
+            'Blocked on you (20:05 CET): waiting on Valentin for the design pick.\n\n'
+            'Open: 5 · Done: 1h 0 · 3h 0 · 6h 0 · 12h 0 · Loop: on (5m) · 20:05 CET'
+        )
+        if mission_loop_violation(blocked, env, {'transcript_path': str(wake)}):
             bad.append('an explicit Blocked: escalation is held')
         pulse(updated_at=time.time() - 3600, open=5, actionable=5, active_workers=0)
         if mission_loop_violation(clean, env, {'transcript_path': str(wake)}):

@@ -738,7 +738,13 @@ def self_test():
 
 def main():
     if sys.argv[1:] == ["--self-test"]:
-        return self_test()
+        saved = {k: os.environ.pop(k, None) for k in ('MULTIBOT_SESSION_ID', 'BOARD_PULSE_DIR')}
+        try:
+            return self_test()
+        finally:
+            for k, v in saved.items():
+                if v is not None:
+                    os.environ[k] = v
     try:
         payload = json.load(sys.stdin)
     except Exception:
