@@ -104,6 +104,13 @@ SCOPED_PULSE_FOOTER = re.compile(
     r'(?:View|Board)\s*:\s*\[[^\]\n]+\]\([^)\n]+\)\s+Open\s*:\s*\d+\s*·\s*Done\s*:',
     re.I)
 OPEN_REPORT = re.compile(r'\bOpen\s*:\s*[1-9]\d*', re.I)
+# VSTA-468/469: an armed PR/CI/deploy watcher or a reply waiting on open PR checks is progress.
+PROGRESS_WATCHER_CHECK = re.compile(
+    r'\b(?:agent-loop\s+check\s+(?:pr|ci|deploy)|wait-checks)\b', re.I)
+PR_LINK = re.compile(r'https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/\d+')
+CI_WAITING = re.compile(
+    r'\b(?:ci|checks?|workflow|actions?|running|queued|pending|in\s+progress|building'
+    r'|deploy(?:ing|ment)?|mergeable|waiting\s+on\s+(?:ci|checks?|pr|review|deploy))\b', re.I)
 # Work that ships or updates a board, so a loopless owner can go idle with tickets open.
 ACTIVE_WORK = re.compile(
     r'\b(?:hypertask\s+(?:task\s+(?:create|move|update)|comment\s+add)'
@@ -164,6 +171,47 @@ def read_session_pulse(session_id, env=None, max_age=1800, now=None):
     if now - updated > max_age:
         return None
     return data
+
+
+def loop_state_dir(env=None):
+    """Alias for the agent-loop state directory."""
+    return state_dir(env)
+
+
+def has_active_progress_watcher(session_id, env=None):
+    """True when this session owns an armed one-shot completion watcher or PR/CI/deploy loop."""
+    if not session_id:
+        return False
+    try:
+        paths = sorted(loop_state_dir(env).glob('*.json'))
+    except OSError:
+        return False
+    for path in paths:
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict) or data.get('session') != session_id:
+            continue
+        if data.get('once') is True or PROGRESS_WATCHER_CHECK.search(str(data.get('check') or '')):
+            return True
+    return False
+
+
+def waiting_on_open_pr_ci(pulse, visible_text):
+    """True when a view with only Doing/Review work reports open PR checks still running."""
+    breakdown = pulse.get('breakdown') if isinstance(pulse, dict) else None
+    if not isinstance(breakdown, dict):
+        return False
+    try:
+        todo = int(breakdown.get('todo') or 0)
+        doing = int(breakdown.get('doing') or 0)
+        review = int(breakdown.get('review') or 0)
+    except (TypeError, ValueError):
+        return False
+    text = str(visible_text or '')
+    return (todo == 0 and (doing + review) > 0
+            and bool(PR_LINK.search(text)) and bool(CI_WAITING.search(text)))
 
 
 def has_recurring_loop(session_id, env=None):
@@ -354,6 +402,10 @@ def drain_violation(visible_text, env=None, payload=None):
     if not has_recurring_loop(session, env):
         return DRAIN_LOOP_OFF_MESSAGE
     if active_workers > 0:
+        return None
+    if has_active_progress_watcher(session, env):
+        return None
+    if waiting_on_open_pr_ci(pulse, text):
         return None
     turn_tail, _full_tail = recent_transcript_tail(payload)
     if (DETACHED_LAUNCH.search(turn_tail) or TICKET_CLOSED.search(turn_tail)
@@ -588,6 +640,65 @@ def self_test():
                 bad.append(f'an untimed stop is not blocked: {text!r}')
         if mission_loop_violation('Checked the board and shipped the fix.', env):
             bad.append('a normal active reply is held by the stop timestamp check')
+    # VSTA-468/469: active PR/CI/deploy progress is not an idle view drain.
+    with tempfile.TemporaryDirectory() as raw:
+        home = Path(raw, 'home')
+        pulses = Path(raw, 'pulse')
+        state = Path(raw, 'state')
+        pulses.mkdir()
+        state.mkdir()
+        env = {'MULTIBOT_SESSION_ID': 'progress-sess', 'AGENT_LOOP_STATE_DIR': str(state),
+               'BOARD_PULSE_DIR': str(pulses), 'HOME': str(home)}
+        wake = Path(raw, 'wake.jsonl')
+        wake.write_text(json.dumps({
+            'type': 'USER_INPUT', 'content': '[Message from CLI] drain the view'}) + '\n')
+        footer = ('Open: 1 · Done: 1h 0 · 3h 0 · 6h 0 · 12h 0 · Loop: on (5m) · 20:05 CET')
+        clean = f'Checked the board.\n\n{footer}'
+        pr_reply = (
+            'Waiting on CI for https://github.com/o/r/pull/42 running workflow actions.\n\n'
+            + footer)
+
+        def pulse(**fields):
+            (pulses / 'session-progress-sess.json').write_text(json.dumps(
+                {'updated_at': time.time(), **fields}))
+
+        pulse(actionable=1, active_workers=0)
+        (state / 'board.json').write_text(json.dumps(
+            {'name': 'board', 'session': 'progress-sess', 'once': False}))
+        (state / 'pr-watch.json').write_text(json.dumps({
+            'name': 'pr-watch', 'session': 'progress-sess', 'once': True,
+            'check': 'agent-loop check pr --repo o/r --pr 42 --mode ready'}))
+        if mission_loop_violation(clean, env, {'transcript_path': str(wake)}):
+            bad.append('VSTA-468: armed agent-loop check pr watcher still blocks')
+        (state / 'pr-watch.json').unlink()
+        (state / 'deploy-watch.json').write_text(json.dumps({
+            'name': 'deploy-watch', 'session': 'other-sess', 'once': True,
+            'check': 'agent-loop check deploy --repo o/r'}))
+        if mission_loop_violation(clean, env, {'transcript_path': str(wake)}) != [
+                DRAIN_IDLE_MESSAGE]:
+            bad.append('VSTA-468: another session deploy watcher unblocks this session')
+        (state / 'deploy-watch.json').unlink()
+        (state / 'board.json').unlink()
+        (state / 'pr-only.json').write_text(json.dumps({
+            'name': 'pr-only', 'session': 'progress-sess', 'once': True,
+            'check': 'agent-loop check pr --repo o/r --pr 42'}))
+        if mission_loop_violation(clean, env, {'transcript_path': str(wake)}) != [
+                DRAIN_LOOP_OFF_MESSAGE]:
+            bad.append('VSTA-468: PR watcher without a recurring loop bypasses Loop: OFF')
+        (state / 'pr-only.json').unlink()
+        (state / 'board.json').write_text(json.dumps(
+            {'name': 'board', 'session': 'progress-sess', 'once': False}))
+        pulse(actionable=2, active_workers=0, breakdown={'todo': 0, 'doing': 2, 'review': 0})
+        if mission_loop_violation(pr_reply, env, {'transcript_path': str(wake)}):
+            bad.append('VSTA-469: reply reporting open PR CI is blocked')
+        pulse(actionable=3, active_workers=0, breakdown={'todo': 1, 'doing': 2, 'review': 0})
+        if mission_loop_violation(pr_reply, env, {'transcript_path': str(wake)}) != [
+                DRAIN_IDLE_MESSAGE]:
+            bad.append('VSTA-469: todo card with a PR CI reply is allowed')
+        pulse(actionable=2, active_workers=0, breakdown={'todo': 0, 'doing': 2, 'review': 0})
+        if mission_loop_violation(clean, env, {'transcript_path': str(wake)}) != [
+                DRAIN_IDLE_MESSAGE]:
+            bad.append('VSTA-469: abandoned Doing cards with no PR link are allowed')
     print('mission_loop_guard self-test ok' if not bad else f'mission_loop_guard self-test FAILED {bad}')
     return 1 if bad else 0
 

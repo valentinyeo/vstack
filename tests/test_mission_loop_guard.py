@@ -19,9 +19,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'hooks'))
 from mission_loop_guard import (DRAIN_IDLE_MESSAGE, DRAIN_LOOP_OFF_MESSAGE,  # noqa: E402
                                 MISSION_LOOP_MESSAGE, PULSE_FOOTER_MISSING_MESSAGE,
-                                STOP_TIMESTAMP_MESSAGE, has_recurring_loop,
-                                incomplete_goal_signals, mission_loop_violation, pulse_dir,
-                                read_session_pulse, state_dir)
+                                STOP_TIMESTAMP_MESSAGE, has_active_progress_watcher,
+                                has_recurring_loop, incomplete_goal_signals,
+                                mission_loop_violation, pulse_dir, read_session_pulse, state_dir,
+                                waiting_on_open_pr_ci)
 
 HOOK = ROOT / 'hooks/no-bare-ids.py'
 SKILL = ROOT / 'skills/valentin-mode/SKILL.md'
@@ -226,6 +227,84 @@ class MissionLoopGuard(unittest.TestCase):
         self.assertEqual(pulse_dir({'BOARD_PULSE_DIR': '/tmp/pulses'}), Path('/tmp/pulses'))
         self.assertEqual(pulse_dir({'HOME': '/home/tester'}),
                          Path('/home/tester/.local/state/board-pulse'))
+
+    def test_armed_pr_ci_deploy_watcher_allows_draining(self):
+        import time
+        pulses = self.state / 'pulses'
+        pulses.mkdir()
+        env = self.env(extra={'BOARD_PULSE_DIR': str(pulses)})
+        footer = 'Open: 1 · Done: 1h 0 · 3h 0 · 6h 0 · 12h 0 · Loop: on (5m) · 20:05 CET'
+        reply = f'Checked the board.\n\n{footer}'
+        wake = self.state / 'wake.jsonl'
+        wake.write_text(json.dumps({
+            'type': 'USER_INPUT', 'content': '[Message from CLI] drain the view'}) + '\n')
+        (pulses / f'session-{SESSION}.json').write_text(json.dumps({
+            'updated_at': time.time(), 'actionable': 1, 'active_workers': 0}))
+        self.arm('board', once=False)
+        for check in (
+                'agent-loop check pr --repo o/r --pr 42 --mode ready',
+                'agent-loop check ci --repo o/r --pr 42',
+                'agent-loop check deploy --repo o/r --run 9',
+                'wait-checks o/r 42'):
+            with self.subTest(check=check):
+                Path(self.state, 'watcher.json').write_text(json.dumps({
+                    'name': 'watcher', 'session': SESSION, 'once': True, 'check': check}))
+                self.assertTrue(has_active_progress_watcher(SESSION, env))
+                self.assertEqual(mission_loop_violation(
+                    reply, env, {'transcript_path': str(wake)}), [])
+        # Another session's watcher never counts for this session.
+        Path(self.state, 'watcher.json').write_text(json.dumps({
+            'name': 'watcher', 'session': 'sess-2', 'once': True,
+            'check': 'agent-loop check deploy --repo o/r'}))
+        self.assertFalse(has_active_progress_watcher(SESSION, env))
+        self.assertEqual(mission_loop_violation(
+            reply, env, {'transcript_path': str(wake)}), [DRAIN_IDLE_MESSAGE])
+        # A PR watcher without a recurring loop still hits the Loop: OFF block.
+        Path(self.state, 'watcher.json').write_text(json.dumps({
+            'name': 'watcher', 'session': SESSION, 'once': True,
+            'check': 'agent-loop check pr --repo o/r --pr 42'}))
+        Path(self.state, 'board.json').unlink()
+        self.assertEqual(mission_loop_violation(
+            reply, env, {'transcript_path': str(wake)}), [DRAIN_LOOP_OFF_MESSAGE])
+
+    def test_waiting_on_open_pr_ci_allows_draining(self):
+        import time
+        pulses = self.state / 'pulses'
+        pulses.mkdir()
+        env = self.env(extra={'BOARD_PULSE_DIR': str(pulses)})
+        footer = 'Open: 2 · Done: 1h 0 · 3h 0 · 6h 0 · 12h 0 · Loop: on (5m) · 20:05 CET'
+        pr_reply = (
+            'Both Doing cards are on open PRs running CI: '
+            'https://github.com/o/r/pull/42 and https://github.com/o/r/pull/43.\n\n'
+            + footer)
+        wake = self.state / 'wake.jsonl'
+        wake.write_text(json.dumps({
+            'type': 'USER_INPUT', 'content': '[Message from CLI] drain the view'}) + '\n')
+        self.arm('board', once=False)
+
+        def pulse(**fields):
+            (pulses / f'session-{SESSION}.json').write_text(json.dumps(
+                {'updated_at': time.time(), **fields}))
+
+        pulse(actionable=2, active_workers=0,
+              breakdown={'todo': 0, 'doing': 2, 'review': 0})
+        self.assertTrue(waiting_on_open_pr_ci(
+            {'breakdown': {'todo': 0, 'doing': 2, 'review': 0}}, pr_reply))
+        self.assertEqual(mission_loop_violation(
+            pr_reply, env, {'transcript_path': str(wake)}), [])
+        # A Todo card means the view is not only waiting on PR checks.
+        pulse(actionable=3, active_workers=0,
+              breakdown={'todo': 1, 'doing': 2, 'review': 0})
+        self.assertEqual(mission_loop_violation(
+            pr_reply, env, {'transcript_path': str(wake)}), [DRAIN_IDLE_MESSAGE])
+        # Abandoned Doing cards with no GitHub PR link still block.
+        pulse(actionable=2, active_workers=0,
+              breakdown={'todo': 0, 'doing': 2, 'review': 0})
+        plain = f'Both Doing cards look stuck with no PR yet.\n\n{footer}'
+        self.assertFalse(waiting_on_open_pr_ci(
+            {'breakdown': {'todo': 0, 'doing': 2, 'review': 0}}, plain))
+        self.assertEqual(mission_loop_violation(
+            plain, env, {'transcript_path': str(wake)}), [DRAIN_IDLE_MESSAGE])
 
     def test_board_session_with_fresh_pulse_must_include_view_or_board_footer(self):
         import time
