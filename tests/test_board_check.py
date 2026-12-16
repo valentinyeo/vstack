@@ -63,7 +63,12 @@ def cli_runner(cards, views=(), details=None):
         if 'view' in argv:
             action = argv[argv.index('view') + 1]
             if action == 'list':
-                return json.dumps({'success': True, 'views': list(views)})
+                all_views = list(views)
+                limit = int(argv[argv.index('--limit') + 1]) if '--limit' in argv else len(all_views)
+                offset = int(argv[argv.index('--offset') + 1]) if '--offset' in argv else 0
+                return json.dumps({'success': True,
+                                   'views': all_views[offset:offset + limit],
+                                   'total': len(all_views)})
             view_id = argv[argv.index('view') + 2]
             found = details.get(str(view_id))
             if found is None:
@@ -581,8 +586,44 @@ class BoardCheckTest(unittest.TestCase):
                 self.assertEqual(resolved['board_filters'], detail['board_filters'])
                 self.assertEqual(resolved['board_columns_view'], detail['board_columns_view'])
                 self.assertEqual(runner.calls, [
-                    ['--json', 'view', 'list', '--project', '15'],
+                    ['--json', 'view', 'list', '--project', '15',
+                     '--limit', '100', '--offset', '0'],
                     ['--json', 'view', 'get', '77']])
+
+    def test_resolve_view_paginates_beyond_first_page(self):
+        views = [{'id': 100 + n, 'slug': f'view-{n}', 'title': f'View {n}'}
+                 for n in range(23)]
+        views[18] = {'id': 999, 'slug': 'ht-product-lead',
+                     'title': 'HT Product Lead'}
+        detail = dict(views[18], board_filters={'matchFilters': 'ALL',
+                                                'addedFilters': []},
+                      board_columns_view=[])
+        calls = []
+
+        def runner(argv):
+            calls.append(list(argv))
+            if 'view' in argv and argv[argv.index('view') + 1] == 'list':
+                offset = int(argv[argv.index('--offset') + 1])
+                page_size = 10
+                return json.dumps({'success': True,
+                                   'views': views[offset:offset + page_size],
+                                   'total': len(views)})
+            view_id = argv[argv.index('view') + 2]
+            if str(view_id) != '999':
+                return json.dumps({'success': False})
+            return json.dumps({'success': True, 'view': detail})
+
+        resolved = m.resolve_view(15, 'ht-product-lead', runner)
+        self.assertEqual(resolved['id'], 999)
+        self.assertEqual(resolved['slug'], 'ht-product-lead')
+        self.assertEqual(calls, [
+            ['--json', 'view', 'list', '--project', '15',
+             '--limit', '100', '--offset', '0'],
+            ['--json', 'view', 'list', '--project', '15',
+             '--limit', '100', '--offset', '10'],
+            ['--json', 'view', 'list', '--project', '15',
+             '--limit', '100', '--offset', '20'],
+            ['--json', 'view', 'get', '999']])
 
     def test_resolve_view_rejects_missing_invalid_and_failed_list(self):
         views = [{'id': 77, 'slug': 'poteto-board', 'title': 'Poteto CI Advisor'}]

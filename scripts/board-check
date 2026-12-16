@@ -24,6 +24,8 @@ import loop_checks
 
 PAGE = 50
 MAX_CARDS = 500
+VIEW_PAGE = 100
+MAX_VIEWS = 500
 LEASE_WINDOW = 900
 STALE = {'doing', 'building', 'in progress'}
 REVIEW = {'checks', 'ai review', 'verifier', 'qa'}
@@ -541,14 +543,33 @@ def resolve_view(board, ref, run):
     wanted = str(ref or '').strip()
     if not wanted:
         raise missing
-    raw = run(['--json', 'view', 'list', '--project', str(board)])
-    try:
-        payload = json.loads(raw)
-    except (TypeError, ValueError):
-        raise missing
-    if not isinstance(payload, dict) or payload.get('success') is False:
-        raise missing
-    rows = [row for row in (payload.get('views') or ()) if isinstance(row, dict)]
+    rows, seen, offset = [], set(), 0
+    while offset < MAX_VIEWS:
+        raw = run(['--json', 'view', 'list', '--project', str(board),
+                   '--limit', str(VIEW_PAGE), '--offset', str(offset)])
+        try:
+            payload = json.loads(raw)
+        except (TypeError, ValueError):
+            raise missing
+        if not isinstance(payload, dict) or payload.get('success') is False:
+            raise missing
+        page = [row for row in (payload.get('views') or ()) if isinstance(row, dict)]
+        for row in page:
+            ident = row.get('id')
+            if ident is not None:
+                if ident in seen:
+                    continue
+                seen.add(ident)
+            rows.append(row)
+        total = payload.get('total')
+        if not page:
+            break
+        if isinstance(total, int):
+            if len(rows) >= total:
+                break
+        elif len(page) < VIEW_PAGE:
+            break
+        offset += len(page)
     match = next((row for row in rows
                   if row.get('id') is not None and str(row.get('id')) == wanted), None)
     if match is None:
