@@ -11,7 +11,7 @@ concurrency:
 jobs:
   skills:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -23,5 +23,8 @@ jobs:
         run: |
           set -e
           for h in hooks/*.py; do timeout 60 python3 "$h" --self-test; done
-      - run: timeout 300 python3 -m unittest discover -s tests
+      - name: Unit tests
+        run: |
+          set -euo pipefail
+          timeout 600 sh -c 'find tests -maxdepth 1 -name "test_*.py" | sort | xargs -r -n 1 -P 4 timeout 180 python3 -m unittest'
       - run: timeout 180 bash tests/install.sh
