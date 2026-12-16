@@ -21,8 +21,8 @@ from mission_loop_guard import (DRAIN_IDLE_MESSAGE, DRAIN_LOOP_OFF_MESSAGE,  # n
                                 MISSION_LOOP_MESSAGE, PULSE_FOOTER_MISSING_MESSAGE,
                                 STOP_TIMESTAMP_MESSAGE, has_active_progress_watcher,
                                 has_recurring_loop, incomplete_goal_signals,
-                                mission_loop_violation, pulse_dir, read_session_pulse, state_dir,
-                                waiting_on_open_pr_ci)
+                                live_session_worker_count, mission_loop_violation, pulse_dir,
+                                read_session_pulse, state_dir, waiting_on_open_pr_ci)
 
 HOOK = ROOT / 'hooks/no-bare-ids.py'
 SKILL = ROOT / 'skills/valentin-mode/SKILL.md'
@@ -52,11 +52,13 @@ class MissionLoopGuard(unittest.TestCase):
     def env(self, session=SESSION, extra=None):
         clean = {key: value for key, value in os.environ.items()
                  if key not in ('MULTIBOT_SESSION_ID', 'PLAN_PICK_WORKER',
-                                'AGENT_LOOP_STATE_DIR', 'BOARD_PULSE_DIR')}
+                                'AGENT_LOOP_STATE_DIR', 'BOARD_PULSE_DIR',
+                                'BOARD_PULSE_WORKERS_JSON')}
         if session:
             clean['MULTIBOT_SESSION_ID'] = session
         return {**clean, 'AGENT_LOOP_STATE_DIR': str(self.state),
-                'BOARD_PULSE_DIR': str(self.state / 'pulses'), **(extra or {})}
+                'BOARD_PULSE_DIR': str(self.state / 'pulses'),
+                'BOARD_PULSE_WORKERS_JSON': '{}', **(extra or {})}
 
     def arm(self, name, session=SESSION, once=False):
         Path(self.state, f'{name}.json').write_text(
@@ -227,6 +229,33 @@ class MissionLoopGuard(unittest.TestCase):
         self.assertEqual(pulse_dir({'BOARD_PULSE_DIR': '/tmp/pulses'}), Path('/tmp/pulses'))
         self.assertEqual(pulse_dir({'HOME': '/home/tester'}),
                          Path('/home/tester/.local/state/board-pulse'))
+
+    def test_live_systemd_workers_override_stale_zero_in_drain_guard(self):
+        import time
+        pulses = self.state / 'pulses'
+        pulses.mkdir()
+        footer = 'Open: 5 · Done: 1h 0 · 3h 0 · 6h 0 · 12h 0 · Loop: on (5m) · 20:05 CET'
+        clean = f'Checked the board.\n\n{footer}'
+        wake = self.state / 'wake.jsonl'
+        wake.write_text(json.dumps({
+            'type': 'USER_INPUT', 'content': '[Message from CLI] drain the view'}) + '\n')
+        (pulses / f'session-{SESSION}.json').write_text(json.dumps({
+            'updated_at': time.time(), 'actionable': 5, 'active_workers': 0}))
+        self.arm('board', once=False)
+        payload = {'transcript_path': str(wake)}
+        live_env = self.env(extra={'BOARD_PULSE_WORKERS_JSON': json.dumps({SESSION: 2})})
+        self.assertEqual(mission_loop_violation(clean, live_env, payload), [])
+        self.assertEqual(live_session_worker_count(SESSION, live_env), 2)
+        other_env = self.env(extra={
+            'BOARD_PULSE_WORKERS_JSON': json.dumps({'other-sess': 3})})
+        self.assertEqual(mission_loop_violation(clean, other_env, payload),
+                         [DRAIN_IDLE_MESSAGE])
+        null_env = self.env(extra={'BOARD_PULSE_WORKERS_JSON': 'null'})
+        self.assertEqual(mission_loop_violation(clean, null_env, payload),
+                         [DRAIN_IDLE_MESSAGE])
+        Path(self.state, 'board.json').unlink()
+        self.assertEqual(mission_loop_violation(clean, live_env, payload),
+                         [DRAIN_LOOP_OFF_MESSAGE])
 
     def test_armed_pr_ci_deploy_watcher_allows_draining(self):
         import time

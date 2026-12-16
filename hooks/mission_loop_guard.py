@@ -15,11 +15,15 @@ and fails open on unreadable loop state, so a broken state file never traps a se
 
 mission_loop_guard.py --self-test
 """
+import importlib.machinery
+import importlib.util
 import json
 import os
 import re
 import time
 from pathlib import Path
+
+_BOARD_CHECK = None
 
 MISSION_LOOP_MESSAGE = (
     'BLOCKED by no-bare-ids: your reply reports open gaps or a <100% scorecard ({phrases}), but this '
@@ -379,6 +383,44 @@ def latest_user_message(payload):
     return str(content or '')
 
 
+def _board_check_module():
+    """Load scripts/board-check once so live worker counts share one source of truth."""
+    global _BOARD_CHECK
+    if _BOARD_CHECK is not None:
+        return _BOARD_CHECK
+    path = Path(__file__).resolve().parent.parent / 'scripts/board-check'
+    try:
+        loader = importlib.machinery.SourceFileLoader('board_check', str(path))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        if spec is None:
+            return None
+        module = importlib.util.module_from_spec(spec)
+        loader.exec_module(module)
+    except Exception:
+        return None
+    _BOARD_CHECK = module
+    return module
+
+
+def live_session_worker_count(session_id, env=None):
+    """Live running PLAN_PICK_WORKER=1 units for this session, or 0 when unavailable."""
+    if not session_id:
+        return 0
+    module = _board_check_module()
+    if module is None:
+        return 0
+    try:
+        counts = module.session_workers(env)
+    except Exception:
+        return 0
+    if not isinstance(counts, dict):
+        return 0
+    try:
+        return int(counts.get(session_id) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
 def drain_violation(visible_text, env=None, payload=None):
     """Loop-off or idle-turn block from fresh session pulse telemetry, or None."""
     env = os.environ if env is None else env
@@ -416,6 +458,8 @@ def drain_violation(visible_text, env=None, payload=None):
     prose = PULSE_FOOTER.sub('', text)
     reported = bool(OPEN_REPORT.search(prose) or incomplete_goal_signals(prose))
     if not (wake or active or reported):
+        return None
+    if live_session_worker_count(session, env) > 0:
         return None
     return DRAIN_IDLE_MESSAGE
 
@@ -573,7 +617,8 @@ def self_test():
         pulses.mkdir()
         state.mkdir()
         env = {'MULTIBOT_SESSION_ID': 'drain-sess', 'AGENT_LOOP_STATE_DIR': str(state),
-               'BOARD_PULSE_DIR': str(pulses), 'HOME': str(home)}
+               'BOARD_PULSE_DIR': str(pulses), 'HOME': str(home),
+               'BOARD_PULSE_WORKERS_JSON': '{}'}
         wake = Path(raw, 'wake.jsonl')
         wake.write_text(json.dumps({
             'type': 'USER_INPUT', 'content': '[Message from CLI] drain the view'}) + '\n')
@@ -596,6 +641,15 @@ def self_test():
         if mission_loop_violation(clean, env, {'transcript_path': str(wake)}) != [
                 DRAIN_IDLE_MESSAGE]:
             bad.append('idle loop-wake turn with actionable tickets is not blocked')
+        # VSTA-470: live systemd workers override a stale cached active_workers: 0.
+        live = {**env, 'BOARD_PULSE_WORKERS_JSON': json.dumps({'drain-sess': 2})}
+        if mission_loop_violation(clean, live, {'transcript_path': str(wake)}):
+            bad.append('VSTA-470: live detached workers still blocked a drain turn')
+        for raw in ('{}', 'null'):
+            idle = {**env, 'BOARD_PULSE_WORKERS_JSON': raw}
+            if mission_loop_violation(clean, idle, {'transcript_path': str(wake)}) != [
+                    DRAIN_IDLE_MESSAGE]:
+                bad.append(f'VSTA-470: BOARD_PULSE_WORKERS_JSON={raw} is allowed')
         if mission_loop_violation(clean, env, {'transcript_path': str(detached)}):
             bad.append('a turn that launched plan-pick --detached is held')
         pulse(open=20, actionable=20, active_workers=4)
@@ -648,7 +702,8 @@ def self_test():
         pulses.mkdir()
         state.mkdir()
         env = {'MULTIBOT_SESSION_ID': 'progress-sess', 'AGENT_LOOP_STATE_DIR': str(state),
-               'BOARD_PULSE_DIR': str(pulses), 'HOME': str(home)}
+               'BOARD_PULSE_DIR': str(pulses), 'HOME': str(home),
+               'BOARD_PULSE_WORKERS_JSON': '{}'}
         wake = Path(raw, 'wake.jsonl')
         wake.write_text(json.dumps({
             'type': 'USER_INPUT', 'content': '[Message from CLI] drain the view'}) + '\n')
