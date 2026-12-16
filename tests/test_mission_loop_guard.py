@@ -403,6 +403,106 @@ class MissionLoopGuard(unittest.TestCase):
                 self.assertEqual(mission_loop_violation(text, self.env()),
                                  [STOP_TIMESTAMP_MESSAGE])
 
+    def _board_login_repo(self, home, slug='vstack'):
+        login = home / '.config/hypertask-agents/credentials/sessions'
+        login.mkdir(parents=True, exist_ok=True)
+        (login / f'{slug}-agent-token').write_text('token\n')
+        repo = home / slug
+        (repo / '.git').mkdir(parents=True, exist_ok=True)
+        return repo
+
+    def _antigravity_readonly_transcript(self, path):
+        path.write_text('\n'.join([
+            json.dumps({'type': 'USER_INPUT',
+                        'content': 'review skills/valentin-mode/SKILL.md'}),
+            json.dumps({'type': 'PLANNER_RESPONSE', 'tool_calls': [
+                {'name': 'read_file', 'args': {
+                    'Path': 'skills/valentin-mode/SKILL.md'}},
+                {'name': 'run_command', 'args': {
+                    'CommandLine': 'gh api repos/o/r/pulls?per_page=30'}},
+                {'name': 'run_command', 'args': {
+                    'CommandLine': 'curl -s https://example.com'}},
+            ]}),
+            json.dumps({'type': 'GENERIC', 'content': (
+                'skills/valentin-mode/SKILL.md plan-pick --detached --run VSTA-1 '
+                'agent-loop start --name x --once hypertask task create '
+                'board-check app.hypertask.ai/detail/project-13556')}),
+        ]) + '\n')
+        return path
+
+    def _claude_readonly_transcript(self, path):
+        path.write_text('\n'.join([
+            json.dumps({'type': 'user', 'message': {'role': 'user', 'content': [
+                {'type': 'text', 'text': 'review skills/valentin-mode/SKILL.md'}]}}),
+            json.dumps({'type': 'assistant', 'message': {'role': 'assistant', 'content': [
+                {'type': 'tool_use', 'id': 't1', 'name': 'Read',
+                 'input': {'file_path': 'skills/valentin-mode/SKILL.md'}}]}}),
+            json.dumps({'type': 'user', 'message': {'role': 'user', 'content': [
+                {'type': 'tool_result', 'tool_use_id': 't1', 'content': (
+                    'plan-pick --detached --run VSTA-1 agent-loop start --name x --once '
+                    'hypertask task create board-check app.hypertask.ai/detail/project-13556')}]}}),
+            json.dumps({'type': 'assistant', 'message': {'role': 'assistant', 'content': [
+                {'type': 'tool_use', 'id': 't2', 'name': 'Bash',
+                 'input': {'command': 'curl -s https://example.com'}}]}}),
+        ]) + '\n')
+        return path
+
+    def test_read_only_skill_reads_do_not_trip_active_work_or_once_start(self):
+        raw = tempfile.TemporaryDirectory()
+        self.addCleanup(raw.cleanup)
+        home = Path(raw.name)
+        repo = self._board_login_repo(home)
+        non_board = home / 'scratch'
+        (non_board / '.git').mkdir(parents=True)
+        antigravity = self._antigravity_readonly_transcript(home / 'antigravity.jsonl')
+        claude = self._claude_readonly_transcript(home / 'claude.jsonl')
+        env = self.env(extra={'HOME': str(home)})
+        clean = 'Checked the skill and the open PRs.'
+        for repo_path in (repo, non_board):
+            for label, transcript in (('antigravity', antigravity), ('claude', claude)):
+                with self.subTest(repo=repo_path.name, transcript=label):
+                    self.assertEqual(mission_loop_violation(clean, env, {
+                        'cwd': str(repo_path),
+                        'transcript_path': str(transcript)}), [])
+
+    def test_real_shell_tool_calls_still_trip_mission_loop_guard(self):
+        raw = tempfile.TemporaryDirectory()
+        self.addCleanup(raw.cleanup)
+        home = Path(raw.name)
+        repo = self._board_login_repo(home)
+        env = self.env(extra={'HOME': str(home)})
+        clean = 'Shipped the update.'
+        cases = (
+            ('antigravity-push', 'hypertask task update VSTA-1 --section Done && '
+             'git push origin main', 'ag'),
+            ('antigravity-once', 'agent-loop start --name x --once', 'ag'),
+            ('claude-push', 'git push origin main', 'claude'),
+            ('claude-once', 'agent-loop start --name x --once', 'claude'),
+        )
+        for label, command, kind in cases:
+            transcript = home / f'{label}.jsonl'
+            if kind == 'ag':
+                transcript.write_text('\n'.join([
+                    json.dumps({'type': 'USER_INPUT', 'content': 'ship it'}),
+                    json.dumps({'type': 'PLANNER_RESPONSE', 'tool_calls': [
+                        {'name': 'run_command', 'args': {'CommandLine': command}}]}),
+                ]) + '\n')
+            else:
+                transcript.write_text('\n'.join([
+                    json.dumps({'type': 'user',
+                                'message': {'role': 'user', 'content': 'ship it'}}),
+                    json.dumps({'type': 'assistant', 'message': {
+                        'role': 'assistant', 'content': [
+                            {'type': 'tool_use', 'name': 'Bash',
+                             'input': {'command': command}}]}}),
+                ]) + '\n')
+            payload = {'cwd': str(repo), 'transcript_path': str(transcript)}
+            with self.subTest(case=label):
+                self.assertNotEqual(mission_loop_violation(clean, env, payload), [])
+                self.arm('mission', once=False)
+                self.assertEqual(mission_loop_violation(clean, env, payload), [])
+                Path(self.state, 'mission.json').unlink()
+
     def test_skill_and_rule_table_name_the_guard(self):
         body = SKILL.read_text()
         for phrase in ('poteto-mode/playbooks/autonomous-run.md', '~/.local/bin/agent-loop',

@@ -123,6 +123,8 @@ ACTIVE_WORK = re.compile(
 BOARD_CONTEXT = re.compile(
     r'app\.hypertask\.ai/detail/project-|\bhypertask\s+(?:task|comment)\b|\bboard-check\b', re.I)
 TRANSCRIPT_TAIL = 512 * 1024
+SHELL_TOOLS = frozenset({
+    'bash', 'run_command', 'shell', 'exec_command', 'shell_command', 'terminal', 'sh'})
 USER_LINE = re.compile(r'"type"\s*:\s*"(?:user|USER_INPUT)"|"role"\s*:\s*"user"')
 # A sentence about the rule itself, or a refusal, is not a report of unfinished work.
 RULE_TALK = re.compile(r"\b(?:never|not|no|block|blocks|blocking|banned|forbid|forbids)\b", re.I)
@@ -285,6 +287,89 @@ def has_repo_board_login(cwd, env=None):
         except OSError:
             continue
     return False
+
+
+def _extract_cmd(obj):
+    """Pull a shell command string out of a tool call args payload."""
+    if isinstance(obj, str):
+        try:
+            parsed = json.loads(obj)
+        except (TypeError, ValueError):
+            parsed = None
+        if isinstance(parsed, dict):
+            obj = parsed
+    if isinstance(obj, dict):
+        for key in ('CommandLine', 'command', 'cmd'):
+            value = obj.get(key)
+            if not isinstance(value, str) or not value.strip():
+                continue
+            value = value.strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
+                if value[0] == '"':
+                    try:
+                        value = str(json.loads(value))
+                    except ValueError:
+                        value = value[1:-1]
+                else:
+                    value = value[1:-1]
+            return value
+    return ''
+
+
+def turn_shell_commands(tail):
+    """Only executed shell command strings from a transcript tail, never read-only content."""
+    commands = []
+    for line in str(tail or '').splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict):
+            continue
+        # Antigravity PLANNER_RESPONSE tool calls.
+        if entry.get('type') == 'PLANNER_RESPONSE':
+            for tool_call in entry.get('tool_calls') or ():
+                if not isinstance(tool_call, dict):
+                    continue
+                if str(tool_call.get('name') or '').lower() not in SHELL_TOOLS:
+                    continue
+                args = (tool_call.get('args') if tool_call.get('args') is not None
+                        else tool_call.get('arguments'))
+                command = _extract_cmd(args)
+                if command:
+                    commands.append(command)
+        # Claude Code / message content blocks.
+        message = entry.get('message') if isinstance(entry.get('message'), dict) else None
+        content = message.get('content') if message is not None else entry.get('content')
+        if isinstance(content, list):
+            for block in content:
+                if not isinstance(block, dict) or block.get('type') != 'tool_use':
+                    continue
+                if str(block.get('name') or '').lower() not in SHELL_TOOLS:
+                    continue
+                command = _extract_cmd(block.get('input'))
+                if command:
+                    commands.append(command)
+        # Codex / generic tool call records.
+        if entry.get('type') in ('function_call', 'tool_call'):
+            if str(entry.get('name') or '').lower() in SHELL_TOOLS:
+                command = _extract_cmd(
+                    entry.get('arguments') or entry.get('args') or entry.get('input'))
+                if command:
+                    commands.append(command)
+        # Synthetic test shorthand: top-level tool_use without a non-shell tool name.
+        if entry.get('type') == 'tool_use':
+            name = str(entry.get('name') or '').lower()
+            if not name or name in SHELL_TOOLS:
+                command = _extract_cmd(entry.get('input') or entry.get('args'))
+                if not command and isinstance(entry.get('content'), str):
+                    command = entry['content']
+                if command:
+                    commands.append(command)
+    return '\n'.join(commands)
 
 
 def user_turn(line):
@@ -450,11 +535,12 @@ def drain_violation(visible_text, env=None, payload=None):
     if waiting_on_open_pr_ci(pulse, text):
         return None
     turn_tail, _full_tail = recent_transcript_tail(payload)
-    if (DETACHED_LAUNCH.search(turn_tail) or TICKET_CLOSED.search(turn_tail)
-            or ONCE_START.search(turn_tail)):
+    turn_commands = turn_shell_commands(turn_tail)
+    if (DETACHED_LAUNCH.search(turn_commands) or TICKET_CLOSED.search(turn_commands)
+            or ONCE_START.search(turn_commands)):
         return None
     wake = bool(CLI_LOOP_WAKE.search(latest_user_message(payload)))
-    active = bool(ACTIVE_WORK.search(turn_tail))
+    active = bool(ACTIVE_WORK.search(turn_commands))
     prose = PULSE_FOOTER.sub('', text)
     reported = bool(OPEN_REPORT.search(prose) or incomplete_goal_signals(prose))
     if not (wake or active or reported):
@@ -504,14 +590,16 @@ def mission_loop_violation(visible_text, env=None, payload=None):
         return []
     once_loops = once_only_loops(session, env)
     turn_tail, full_tail = recent_transcript_tail(payload)
+    turn_commands = turn_shell_commands(turn_tail)
     if once_loops:
         return [f'only --once loop(s) armed ({", ".join(once_loops)}) with no recurring loop']
-    if ONCE_START.search(turn_tail):
+    if ONCE_START.search(turn_commands):
         return ['armed a --once agent-loop with no recurring (once=false) mission/board loop']
     cwd = (payload.get('cwd') if isinstance(payload, dict) else None) or ''
     owns_board = (bool(cwd) and has_repo_board_login(cwd, env)) or bool(
-        BOARD_CONTEXT.search(full_tail)) or bool(BOARD_CONTEXT.search(visible_text or ''))
-    if owns_board and ACTIVE_WORK.search(turn_tail):
+        BOARD_CONTEXT.search(turn_shell_commands(full_tail))) or bool(
+        BOARD_CONTEXT.search(visible_text or ''))
+    if owns_board and ACTIVE_WORK.search(turn_commands):
         return ['shipped or updated board work with no recurring (once=false) mission/board loop armed']
     return []
 
@@ -754,6 +842,77 @@ def self_test():
         if mission_loop_violation(clean, env, {'transcript_path': str(wake)}) != [
                 DRAIN_IDLE_MESSAGE]:
             bad.append('VSTA-469: abandoned Doing cards with no PR link are allowed')
+    # VSTA-472: read-only file contents never trip shell-command detectors.
+    with tempfile.TemporaryDirectory() as raw:
+        home = Path(raw, 'home')
+        state = Path(raw, 'state')
+        state.mkdir()
+        login = home / '.config/hypertask-agents/credentials/sessions'
+        login.mkdir(parents=True)
+        (login / 'vstack-agent-token').write_text('token\n')
+        repo = home / 'vstack'
+        (repo / '.git').mkdir(parents=True)
+        env = {'MULTIBOT_SESSION_ID': 'vsta-472-sess',
+               'AGENT_LOOP_STATE_DIR': str(state), 'HOME': str(home),
+               'BOARD_PULSE_DIR': str(Path(raw, 'pulse')),
+               'BOARD_PULSE_WORKERS_JSON': '{}'}
+        antigravity = Path(raw, 'antigravity.jsonl')
+        antigravity.write_text('\n'.join([
+            json.dumps({'type': 'USER_INPUT', 'content': 'review the skill'}),
+            json.dumps({'type': 'PLANNER_RESPONSE', 'tool_calls': [
+                {'name': 'read_file', 'args': {'Path': 'skills/valentin-mode/SKILL.md'}},
+                {'name': 'run_command', 'args': {
+                    'CommandLine': 'gh api repos/o/r/pulls?per_page=30'}},
+                {'name': 'run_command', 'args': {'CommandLine': 'curl -s https://example.com'}},
+            ]}),
+            json.dumps({'type': 'GENERIC', 'content': (
+                'skills/valentin-mode/SKILL.md plan-pick --detached --run ... '
+                'agent-loop start --name x --once hypertask task create board-check')}),
+        ]) + '\n')
+        commands = turn_shell_commands(antigravity.read_text())
+        if commands != 'gh api repos/o/r/pulls?per_page=30\ncurl -s https://example.com':
+            bad.append(f'VSTA-472: shell commands extracted wrong: {commands!r}')
+        clean = 'Checked the skill and the open PRs.'
+        if mission_loop_violation(clean, env, {
+                'cwd': str(repo), 'transcript_path': str(antigravity)}):
+            bad.append('VSTA-472: read-only Antigravity turn is blocked')
+        claude = Path(raw, 'claude.jsonl')
+        claude.write_text('\n'.join([
+            json.dumps({'type': 'user', 'message': {'role': 'user', 'content': [
+                {'type': 'text', 'text': 'review the skill'}]}}),
+            json.dumps({'type': 'assistant', 'message': {'role': 'assistant', 'content': [
+                {'type': 'tool_use', 'id': 't1', 'name': 'Read',
+                 'input': {'file_path': 'skills/valentin-mode/SKILL.md'}}]}}),
+            json.dumps({'type': 'user', 'message': {'role': 'user', 'content': [
+                {'type': 'tool_result', 'tool_use_id': 't1', 'content': (
+                    'plan-pick --detached --run ... agent-loop start --once board-check')}]}}),
+            json.dumps({'type': 'assistant', 'message': {'role': 'assistant', 'content': [
+                {'type': 'tool_use', 'id': 't2', 'name': 'Bash',
+                 'input': {'command': 'curl -s https://example.com'}}]}}),
+        ]) + '\n')
+        if mission_loop_violation(clean, env, {
+                'cwd': str(repo), 'transcript_path': str(claude)}):
+            bad.append('VSTA-472: read-only Claude Code turn is blocked')
+        real_ag = Path(raw, 'real-ag.jsonl')
+        real_ag.write_text('\n'.join([
+            json.dumps({'type': 'USER_INPUT', 'content': 'ship it'}),
+            json.dumps({'type': 'PLANNER_RESPONSE', 'tool_calls': [
+                {'name': 'run_command', 'args': {'CommandLine': (
+                    'hypertask task update VSTA-1 --section Done && git push origin main')}}]}),
+        ]) + '\n')
+        if not mission_loop_violation(clean, env, {
+                'cwd': str(repo), 'transcript_path': str(real_ag)}):
+            bad.append('VSTA-472: real Antigravity shell work is not blocked')
+        real_claude = Path(raw, 'real-claude.jsonl')
+        real_claude.write_text('\n'.join([
+            json.dumps({'type': 'user', 'message': {'role': 'user', 'content': 'ship it'}}),
+            json.dumps({'type': 'assistant', 'message': {'role': 'assistant', 'content': [
+                {'type': 'tool_use', 'name': 'Bash', 'input': {
+                    'command': 'agent-loop start --name x --once'}}]}}),
+        ]) + '\n')
+        if not mission_loop_violation(clean, env, {
+                'cwd': str(repo), 'transcript_path': str(real_claude)}):
+            bad.append('VSTA-472: real Claude Bash tool call is not blocked')
     print('mission_loop_guard self-test ok' if not bad else f'mission_loop_guard self-test FAILED {bad}')
     return 1 if bad else 0
 
