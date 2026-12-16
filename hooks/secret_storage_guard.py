@@ -84,7 +84,7 @@ PROJECT_SCOPES = {
 }
 # Items these markers name are shared by design, so they carry no single project scope.
 SHARED_KEY_MARKERS = ('yeoux site', 'yeoux admin', 'hetzner wrangler', 'yeo ux', 'opencode',
-                      'valentinyeo')
+                      'valentinyeo', 'screencast2 upload')
 # VSTA-451: an item counts as exclusive to one app only when its title says "for <app>" or
 # "<app> only". A bare service-account or VPS title ("Service Account Auth Token:
 # hypertask-agents-vps") is multi-purpose, so it stays usable everywhere.
@@ -638,7 +638,8 @@ def self_test():
     # in chat is his call. Multi-purpose service accounts stay readable from every repo.
     for name, expected in (('Service Account Auth Token: hypertask-agents-vps', set()),
                            ('Hypertask Billing only', {'hypertask'}),
-                           ('Jev for Triage Openrouter', {'triage'})):
+                           ('Jev for Triage Openrouter', {'triage'}),
+                           ('Screencast2 Upload', set())):
         if item_scopes(name) != expected:
             bad.append(f'item scope: {name}')
     narrowed = (

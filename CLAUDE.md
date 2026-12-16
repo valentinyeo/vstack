@@ -29,7 +29,7 @@
 | Audit harness startup wiring | `hooks/harness-start.py` |
 | Gate shipping on current verify and formal-verify skills | `skills/ship-ready/ship-ready-check`, `hooks/pacer-guard.py` |
 | Prove loop and guard invariants | `.claude/skills/verify-formal/check-invariants.py` |
-| Publish reports to yeoux.net | `tests/test_report_page_hub.py` |
+| Publish HTML to yeoux.net; upload images to screencast2.com with `scripts/sc2-upload` | `scripts/sc2-upload`, `hooks/reply_brevity_guard.py`, `hooks/no-bare-ids.py`, `tests/test_report_page_hub.py` |
 | Register hooks; keep paths valid | `tests/test_context_hygiene.py`, `scripts/skill-validate.py`, `scripts/context-audit`, `tests/test_context_audit.py` |
 
 ## Verification

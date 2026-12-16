@@ -31,6 +31,7 @@ RULES = ROOT / 'CLAUDE.md'
 MESSAGE = 'Name the work in plain words. If he needs the ticket, give a titled Markdown link.'
 PR_MESSAGE = 'Every pull request link comes with the Hypertask ticket link for that work, never alone.'
 URL_MESSAGE = 'BLOCKED by no-bare-ids: your reply shows bare or untitled URLs to Valentin:'
+IMAGE_MESSAGE = 'Image upload/link to yeoux.net blocked: yeoux.net sits behind login so Multi Bot cannot embed images.'
 GO_AHEAD_MESSAGE = 'BLOCKED by no-bare-ids: your reply stops to ask Valentin for go-ahead on a clear reversible fix:'
 TICKET = 'https://app.hypertask.ai/detail/project-13556/213'
 PR = 'https://github.com/valentinyeo/vstack/pull/378'
@@ -99,6 +100,18 @@ class NoBareIds(unittest.TestCase):
     def test_an_untitled_pr_link_blocks_even_with_a_titled_ticket(self):
         reason = self.assert_blocked(f'[PR #378]({PR}) for [Idle-stop removal]({TICKET})', URL_MESSAGE)
         self.assertNotIn(PR_MESSAGE, reason)
+
+    def test_yeoux_image_links_block_while_screencast2_pass(self):
+        for section in ('explorations', 'reports', 'wireframes'):
+            for suffix in ('png', 'jpg', 'jpeg', 'webp', 'gif'):
+                with self.subTest(section=section, suffix=suffix):
+                    reason = self.assert_blocked(
+                        f'[desktop proof](https://yeoux.net/{section}/shot.{suffix})', IMAGE_MESSAGE)
+                    self.assertIn('sc2-upload', reason)
+        for reply in ('[desktop proof](https://screencast2.com/abc12.png)',
+                      '![desktop proof](https://screencast2.com/abc12.png)'):
+            with self.subTest(reply=reply):
+                self.assert_passes(reply)
 
     def test_titled_web_links_and_images_pass(self):
         for reply in ('[Example documentation](https://example.com/docs)',

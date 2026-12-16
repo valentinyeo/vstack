@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Upload screenshots to Screencast2 and print one https://screencast2.com/<id>.<ext> URL per file.
+# Usage: sc2-upload file.png [more.png ...]
+# The upload key is read from 1Password ("Screencast2 Upload") via yeo-key --env and stays in memory.
+set -euo pipefail
+
+run_mode=0
+if [ "${1:-}" = "--_run" ]; then
+  run_mode=1
+  shift
+fi
+
+[ $# -ge 1 ] || { echo "usage: sc2-upload file.png [...]" >&2; exit 2; }
+for f in "$@"; do
+  [ -f "$f" ] || { echo "missing: $f" >&2; exit 2; }
+done
+
+if [ -z "${UPLOAD_SECRET:-}" ]; then
+  if [ "$run_mode" = 1 ]; then
+    echo "sc2-upload: UPLOAD_SECRET is empty for 'Screencast2 Upload'; run: yeo-key-refresh 'Screencast2 Upload'" >&2
+    exit 1
+  fi
+  script=${BASH_SOURCE[0]}
+  case "$script" in
+    */*) ;;
+    *) script=$(command -v -- "$script") || script=$0 ;;
+  esac
+  yeo_key=$(command -v yeo-key 2>/dev/null || echo "$HOME/.local/bin/yeo-key")
+  exec "$yeo_key" --env 'Screencast2 Upload' -- "$script" --_run "$@"
+fi
+
+mime_type() {
+  case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in
+    *.jpg|*.jpeg) echo image/jpeg ;;
+    *.webp) echo image/webp ;;
+    *.gif) echo image/gif ;;
+    *) echo image/png ;;
+  esac
+}
+
+for f in "$@"; do
+  id=$(python3 -I -c 'import secrets,string; print("".join(secrets.choice(string.ascii_letters+string.digits) for _ in range(5)))')
+  mime=$(mime_type "$f")
+  resp=$(curl -sS --fail-with-body -H "Authorization: Bearer $UPLOAD_SECRET" \
+    -F "screenshot=@$f;type=$mime" -F "id=$id" \
+    https://screencast2.com/api/upload-screenshot)
+  url=$(printf '%s' "$resp" | python3 -I -c 'import sys,json; d=json.load(sys.stdin); print(d.get("url") or "")')
+  [ -n "$url" ] || { echo "upload failed for $f" >&2; exit 1; }
+  case "$url" in
+    *.png|*.PNG|*.jpg|*.JPG|*.jpeg|*.JPEG|*.webp|*.WEBP|*.gif|*.GIF) ;;
+    *) url="$url.png" ;;
+  esac
+  echo "$url"
+done

@@ -16,6 +16,12 @@ YEOUX_MARKDOWN_MESSAGE = (
     'Build a styled Rat Stack HTML page with /report-page '
     '(~/.local/share/vstack/skills/report-page/template.html) and upload the .html file instead.'
 )
+YEOUX_IMAGE_MESSAGE = (
+    'Image upload/link to yeoux.net blocked: yeoux.net sits behind login so Multi Bot cannot embed images. '
+    'Upload screenshots and images to screencast2.com with `sc2-upload <file>` and link the public '
+    'https://screencast2.com/<id>.png URL instead.'
+)
+IMAGE_EXTS = ('.png', '.jpg', '.jpeg', '.webp', '.gif')
 YEOUX_UNSTYLED_REPORT_MESSAGE = (
     'Unstyled report upload blocked: yeoshare --report requires a Rat Stack HTML page built from '
     '/report-page (~/.local/share/vstack/skills/report-page/template.html) with @layer rat-base '
@@ -25,6 +31,8 @@ YEOUX_UNSTYLED_REPORT_MESSAGE = (
 YEOUX_MARKDOWN_URL = re.compile(
     r'''https?://yeoux\.net/(?:explorations|reports|wireframes)/[^\s)>\]"']+'''
     r'''\.(?:md|markdown)(?:[#?][^\s)>\]"']*)?(?=$|[\s)>\]"']|[.,;!](?:\s|$))''', re.I)
+YEOUX_IMAGE_URL = re.compile(
+    r'''https?://yeoux\.net/(?:explorations|reports|wireframes)/[^\s)>\]"']+\.(?:png|jpe?g|webp|gif)(?:[#?][^\s)>\]"']*)?(?=$|[\s)>\]"']|[.,;!](?:\s|$))''', re.I)
 
 
 def unstyled_report(path):
@@ -69,6 +77,8 @@ def yeoshare_markdown_block(command, cwd=None):
         for arg in positional:
             if arg.strip('\"\'').lower().endswith(('.md', '.markdown')):
                 return YEOUX_MARKDOWN_MESSAGE
+            if arg.strip('\"\'').lower().endswith(IMAGE_EXTS):
+                return YEOUX_IMAGE_MESSAGE
         if not is_report:
             continue
         for arg in positional:
@@ -86,6 +96,11 @@ def yeoshare_markdown_block(command, cwd=None):
 def yeoux_markdown_links(text):
     """Find published Markdown URLs; callers supply visible text, retaining link targets."""
     return list(dict.fromkeys(match.group(0) for match in YEOUX_MARKDOWN_URL.finditer(text)))
+
+
+def yeoux_image_links(text):
+    """Find published yeoux.net image URLs; callers supply visible text, retaining link targets."""
+    return list(dict.fromkeys(match.group(0) for match in YEOUX_IMAGE_URL.finditer(text)))
 
 
 REPLY_BREVITY_MESSAGE = (
@@ -326,6 +341,13 @@ def self_test():
                     'yeoshare --project project.md --title title.markdown --date date.md page.html',
                     'yeoshare --title=notes.md --exploration page.html'):
         assert yeoshare_markdown_block(command) is None, command
+    for command in ('yeoshare shot.png', 'yeoshare --exploration shot.jpg',
+                    'yeoshare --wireframe shot.jpeg', 'yeoshare shot.webp',
+                    'yeoshare --exploration shot.gif'):
+        assert yeoshare_markdown_block(command) == YEOUX_IMAGE_MESSAGE, command
+    for command in ('yeoshare --delete https://yeoux.net/explorations/old.png',
+                    'yeoshare --title shot.png page.html', 'yeoshare page.html'):
+        assert yeoshare_markdown_block(command) is None, command
     template = Path(__file__).resolve().parents[1] / 'skills/report-page/template.html'
     with tempfile.TemporaryDirectory() as raw:
         styled = Path(raw) / 'rat_stack.html'
@@ -352,6 +374,11 @@ def self_test():
         url = f'https://yeoux.net/{section}/a.MARKDOWN?download=1#top'
         assert yeoux_markdown_links(f'[Report]({url})') == [url]
     assert not yeoux_markdown_links('[Report](https://yeoux.net/reports/a.html)')
+    for section in ('explorations', 'reports', 'wireframes'):
+        url = f'https://yeoux.net/{section}/a-shot.PNG?raw=1#top'
+        assert yeoux_image_links(f'![Proof]({url})') == [url]
+    assert not yeoux_image_links('[Page](https://yeoux.net/reports/a.html)')
+    assert not yeoux_image_links('[Proof](https://screencast2.com/abc12.png)')
     assert reply_brevity_violations(
         '**Nothing waits on you from Vstack; all verification checks are live.**\n\n- Tests pass across all repos.')
     assert reply_brevity_violations(

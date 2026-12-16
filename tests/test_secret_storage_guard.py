@@ -91,6 +91,7 @@ REUSED_KEYS = (
 OWN_KEYS = (
     'yeo-key "OpenRouter API Key - Pecunia Jev only" credential',
     'yeo-key --env "Yeoux Site Share" -- cmd',
+    'yeo-key --env "Screencast2 Upload" -- sc2-upload shot.png',
     'yeo-key "Deepgram" credential',
     'yeo-key --list',
 )
@@ -296,6 +297,7 @@ class SecretStorageGuard(unittest.TestCase):
         self.assertEqual(item_scopes(SERVICE_ACCOUNT), set())
         self.assertEqual(item_scopes('Hypertask Billing only'), {'hypertask'})
         self.assertEqual(item_scopes('Yeoux Site Share'), set())
+        self.assertEqual(item_scopes('Screencast2 Upload'), set())
         self.assertEqual(item_scopes('Deepgram'), set())
         self.assertEqual(repo_scopes('/tmp/pecunia-wt-1'), {'pecunia'})
         self.assertEqual(repo_scopes('/home/valentin/projects/triage-hub'), {'triage'})

@@ -59,7 +59,8 @@ from stack_guard import STACK_REPLY_MESSAGE, off_stack_new_project_pitches  # no
 from secret_storage_guard import STALE_KEY_CACHE_MESSAGE, stale_key_cache_block  # noqa: E402
 from verification_skill_guard import verification_reply_block
 from reply_brevity_guard import (REPLY_BREVITY_MESSAGE, reply_brevity_violations,
-                                 YEOUX_MARKDOWN_MESSAGE, yeoux_markdown_links)
+                                 YEOUX_MARKDOWN_MESSAGE, YEOUX_IMAGE_MESSAGE,
+                                 yeoux_markdown_links, yeoux_image_links)
 
 OP_TOKEN = re.compile(r"ops_eyJ[A-Za-z0-9_-]{20,}")
 OP_TOKEN_MESSAGE = ("BLOCKED by no-bare-ids: remove the 1Password service account token from your reply. "
@@ -380,6 +381,8 @@ def reason(payload):
         why.append(URL_MESSAGE.format(urls=", ".join(urls)))
     if yeoux_markdown_links(visible(text)):
         why.append(YEOUX_MARKDOWN_MESSAGE)
+    if yeoux_image_links(visible(text)):
+        why.append(YEOUX_IMAGE_MESSAGE)
     html = local_html_dumps(text)
     if html:
         why.append(LOCAL_HTML_MESSAGE.format(paths=", ".join(html)))
@@ -423,6 +426,14 @@ def self_test():
     for suffix in ('md', 'markdown?download=1', 'MD#summary'):
         message = reason({'last_assistant_message': f'[Report](https://yeoux.net/reports/a.{suffix})'})
         assert YEOUX_MARKDOWN_MESSAGE in message, message
+    for section in ('explorations', 'reports', 'wireframes'):
+        for suffix in ('png', 'jpg', 'jpeg', 'webp', 'gif'):
+            message = reason({'last_assistant_message':
+                              f'[desktop proof](https://yeoux.net/{section}/abc-shot.{suffix})'})
+            assert YEOUX_IMAGE_MESSAGE in message, message
+    for text in ('[desktop proof](https://screencast2.com/abc12.png)',
+                 '![desktop proof](https://screencast2.com/abc12.png)'):
+        assert not reason({'last_assistant_message': text}), text
     for text in ('[Report](https://yeoux.net/reports/a.html)',
                  '`https://yeoux.net/reports/a.md`', '> https://yeoux.net/reports/a.md',
                  '```\nhttps://yeoux.net/reports/a.md\n```'):

@@ -236,6 +236,43 @@ class ReportTemplateUploads(unittest.TestCase):
                     self.assertFalse(blocked, message)
 
 
+class ImageUploads(unittest.TestCase):
+    def test_image_uploads_block_and_screencast2_links_pass(self):
+        cases = (
+            ('yeoshare shot.png', True),
+            ('yeoshare --exploration shot.jpg', True),
+            ('yeoshare --wireframe shot.webp', True),
+            ('yeoshare shot.gif', True),
+            ('yeoshare --delete https://yeoux.net/explorations/old.png', False),
+            ('yeoshare --title shot.png page.html', False),
+            ('yeoshare page.html', False),
+        )
+        with tempfile.TemporaryDirectory() as raw:
+            env = {**os.environ, 'HOME': raw, 'PLAN_PICK_WORKER': '1', 'MULTIBOT_SESSION_ID': ''}
+            for harness in ('claude', 'codex', 'agy'):
+                for command, blocked in cases:
+                    with self.subTest(harness=harness, command=command):
+                        actual, message = run_command_hook(harness, command, raw, env)
+                        self.assertEqual(actual, blocked, message)
+                        if blocked:
+                            for required in ('Image upload/link to yeoux.net blocked',
+                                             'sc2-upload', 'screencast2.com'):
+                                self.assertIn(required, message)
+
+    def test_sc2_upload_is_shipped_executable_and_linked(self):
+        script = ROOT / 'scripts/sc2-upload'
+        self.assertTrue(script.is_file())
+        self.assertTrue(os.access(script, os.X_OK))
+        self.assertIn('link_one sc2-upload "$ROOT/scripts/sc2-upload" "$HOME/.local/bin"',
+                      (ROOT / 'install').read_text())
+        skill = MODE_SKILL.read_text()
+        for phrase in ('sc2-upload <file>', 'screencast2.com', 'HTML pages only'):
+            self.assertIn(phrase, skill)
+        rules = RULES.read_text()
+        for phrase in ('scripts/sc2-upload', 'hooks/reply_brevity_guard.py', 'hooks/no-bare-ids.py'):
+            self.assertIn(phrase, rules)
+
+
 class SkillText(unittest.TestCase):
     CONTRACT = (
         'yeoux.net',
