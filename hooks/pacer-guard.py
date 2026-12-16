@@ -12,6 +12,7 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from gh_api_guard import gh_api_block
+from hypertask_write_guard import hypertask_write_block
 from reply_brevity_guard import yeoshare_markdown_block
 from secret_storage_guard import SECRET_STORAGE_MESSAGE, secret_storage_block
 from stack_guard import STACK_COMMAND_MESSAGE, new_project_scaffold_block
@@ -966,6 +967,7 @@ def main():
                                        or new_project_scaffold_block(command)
                                        or detached_worker_visibility_block(command)
                                        or secret_storage_block(payload, data, command, cwd)
+                                       or hypertask_write_block(command, cwd)
                                        or board_scope_block(command)
                                        or quota_block(payload, data, command, cwd, agy))
         if not blocked and not reason and isinstance(command, str):

@@ -76,8 +76,10 @@ For `/hypertask <problem>`, extract image, PDF and screencast URLs as attachment
 
 ```sh
 hypertask task create --project <board> --title "<title>" \
-  --description-file <file> --labels "brain-medium" [--attach <url> ...]
+  --description-file <file> --markdown --labels "brain-medium" [--attach <url> ...]
 ```
+
+Polish a non-trivial ticket with `hypertask ai write "<prompt>" --project <board> --task <key> --mode task-writer --apply`. Polish a comment with `hypertask comment add <key> --kind qa --markdown --improve --body "<text>"`.
 
 Take it with `hypertask agent take <ticket> --project <board>`, then onboard:
 

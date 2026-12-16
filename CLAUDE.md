@@ -23,6 +23,7 @@
 | Never reopen settled decisions | `hooks/settled_decisions_guard.py` |
 | Use the approved stack | `hooks/stack_guard.py` |
 | Keep detached workers visible | `hooks/worker_visibility_guard.py` |
+| Enforce Hypertask agent identity, Markdown formatting and AI Task Writer on writes | `hooks/hypertask_write_guard.py`, `tests/test_hypertask_write_guard.py` |
 | Never store plaintext secrets or reuse dedicated keys across projects; refresh the 1Password cache after vault changes | `scripts/yeo-key-set`, `scripts/yeo-key-refresh`, `hooks/secret_storage_guard.py`, `tests/test_secret_storage_guard.py` |
 | Verify OpenRouter slugs live; use `typesafe/jev-router` on Jev keys | `hooks/pacer-guard.py`, `hooks/secret_storage_guard.py`, `tests/test_secret_storage_guard.py` |
 | Audit harness startup wiring | `hooks/harness-start.py` |
