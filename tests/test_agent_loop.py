@@ -111,6 +111,19 @@ class AgentLoop(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in self.state.iterdir()), ['ci-heartbeat.json', 'pr-watch.json'])
         self.assert_no_systemctl()
 
+    def test_start_rejects_unscoped_board_loop_and_accepts_view(self):
+        base = ('start', '--name', 'board', '--session', 'mb-1', '--every', '5m',
+                '--prompt', 'p', '--no-enable')
+        blocked = self.run_loop(
+            *base, '--check', "agent-loop check board --board 15 --owner 'Poteto CI Advisor'")
+        self.assertEqual(blocked.returncode, 2)
+        self.assertIn('hypertask view create --project 15', blocked.stderr)
+        self.assertIn('--view <slug|title|id>', blocked.stderr)
+        self.assertFalse((self.state / 'board.json').exists())
+        allowed = self.run_loop(
+            *base, '--check', 'agent-loop check board --board 15 --view poteto-ci-advisor')
+        self.assertEqual(allowed.returncode, 0, allowed.stderr)
+
     def test_start_rejects_bad_names_intervals_and_sessions(self):
         base = ['start', '--check', 'true', '--prompt', 'p', '--no-enable']
         for name, every, session in (('../etc', '5m', 'mb-1'), ('Upper', '5m', 'mb-1'),

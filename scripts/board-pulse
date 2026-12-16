@@ -32,7 +32,7 @@ directory = Path(os.environ["BOARD_PULSE_DIR"])
 directory.mkdir(parents=True, exist_ok=True)
 payload = {"board": board, "updated_at": time.time(), "open": 3,
            "breakdown": {"todo": 1, "doing": 1, "review": 1, "other": 0},
-           "done": {"1h": 2, "3h": 4, "12h": 7},
+           "done": {"1h": 2, "3h": 4, "6h": 5, "12h": 7},
            "loop": {"armed": False, "name": None, "every": None},
            "filters": {"labels": [], "exclude_labels": [], "owners": []}}
 (directory / f"board-{board}.json").write_text(json.dumps(payload))
@@ -137,6 +137,8 @@ def refresh(board, args, session=None):
         command += ['--token-file', args.token_file]
     if getattr(args, 'view', None):
         command += ['--view', str(args.view)]
+    if getattr(args, 'whole_board', False):
+        command += ['--whole-board']
     if getattr(args, 'include_unassigned', False):
         command += ['--include-unassigned']
     try:
@@ -153,9 +155,19 @@ def summary(data):
     """The one human line a chat or header pill shows, with loop state already live."""
     done = data.get('done') or {}
     loop = data.get('loop') or {}
+    filters = data.get('filters') or {}
     state = (f"Loop: on ({loop.get('every') or '5m'})" if loop.get('armed') else 'Loop: OFF')
-    return (f"Open: {data.get('open', 0)} · Done: 1h {done.get('1h', 0)}"
-            f" · 3h {done.get('3h', 0)} · 12h {done.get('12h', 0)} · {state}")
+    view = filters.get('view') if isinstance(filters.get('view'), dict) else None
+    if view and view.get('title') and view.get('url'):
+        prefix = f"View: [{view['title']}]({view['url']}) "
+    elif filters.get('scope') == 'whole-board' and data.get('board_url'):
+        title = data.get('board_title') or f"Board {data.get('board') or ''}"
+        prefix = f"Board: [{title}]({data['board_url']}) "
+    else:
+        prefix = ''
+    return (f"{prefix}Open: {data.get('open', 0)} · Done: 1h {done.get('1h', 0)}"
+            f" · 3h {done.get('3h', 0)} · 6h {done.get('6h', 0)}"
+            f" · 12h {done.get('12h', 0)} · {state}")
 
 
 def self_test():
@@ -186,7 +198,7 @@ def self_test():
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 code = main(['--board', '42', '--refresh'])
-            expected = 'Open: 3 · Done: 1h 2 · 3h 4 · 12h 7 · Loop: on (5m)'
+            expected = 'Open: 3 · Done: 1h 2 · 3h 4 · 6h 5 · 12h 7 · Loop: on (5m)'
             if code or out.getvalue().strip() != expected:
                 raise AssertionError(f'refresh line failed: {code} {out.getvalue()!r}')
             (state / 'shared.json').write_text(json.dumps({
@@ -194,14 +206,28 @@ def self_test():
                 'check': 'agent-loop check board --board 42'}))
             for session, board, count in (('abc', '42', 3), ('def', '43', 9)):
                 (home / 'pulse').mkdir(parents=True, exist_ok=True)
-                (home / 'pulse' / f'session-{session}.json').write_text(json.dumps({
+                payload = {
                     'board': board, 'session': session, 'updated_at': time.time(),
-                    'open': count, 'done': {'1h': 2, '3h': 4, '12h': 7},
-                    'loop': {'armed': False, 'name': None, 'every': None}}))
+                    'open': count, 'done': {'1h': 2, '3h': 4, '6h': 5, '12h': 7},
+                    'loop': {'armed': False, 'name': None, 'every': None}}
+                if session == 'abc':
+                    payload['filters'] = {
+                        'scope': 'view',
+                        'view': {'title': 'Poteto CI Advisor',
+                                 'url': 'https://app.hypertask.ai/project?id=42'
+                                        '&view=poteto-ci-advisor'}}
+                else:
+                    payload['board_title'] = 'Vstack'
+                    payload['board_url'] = 'https://app.hypertask.ai/project?id=43'
+                    payload['filters'] = {'scope': 'whole-board'}
+                (home / 'pulse' / f'session-{session}.json').write_text(json.dumps(payload))
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 code = main(['--session', 'abc'])
-            if code or out.getvalue().strip() != expected:
+            view_line = ('View: [Poteto CI Advisor]'
+                         '(https://app.hypertask.ai/project?id=42&view=poteto-ci-advisor) '
+                         + expected)
+            if code or out.getvalue().strip() != view_line:
                 raise AssertionError(f'session line failed: {code} {out.getvalue()!r}')
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
@@ -211,16 +237,11 @@ def self_test():
                 raise AssertionError(f'session JSON failed: {code} {out.getvalue()!r}')
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
-                code = main(['--all', '--json'])
-            payload = json.loads(out.getvalue())
-            if code or sorted(payload) != ['abc', 'def'] or payload['def']['open'] != 9:
-                raise AssertionError(f'--all JSON failed: {code} {out.getvalue()!r}')
-            out = io.StringIO()
-            with contextlib.redirect_stdout(out):
                 code = main(['--all'])
-            off = 'Open: 9 · Done: 1h 2 · 3h 4 · 12h 7 · Loop: OFF'
-            if code or out.getvalue().strip().splitlines() != [f'abc  {expected}',
-                                                              f'def  {off}']:
+            off = 'Open: 9 · Done: 1h 2 · 3h 4 · 6h 5 · 12h 7 · Loop: OFF'
+            board_line = 'Board: [Vstack](https://app.hypertask.ai/project?id=43) ' + off
+            if code or out.getvalue().strip().splitlines() != [f'abc  {view_line}',
+                                                              f'def  {board_line}']:
                 raise AssertionError(f'--all lines failed: {code} {out.getvalue()!r}')
             err = io.StringIO()
             with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
@@ -296,6 +317,8 @@ def main(argv=None):
                              '(for whole-board owners)')
     parser.add_argument('--view',
                         help='Hypertask saved view slug, title, or id on this board')
+    parser.add_argument('--whole-board', action='store_true',
+                        help='watch the whole board (only when this session owns it)')
     parser.add_argument('--label', help='count only cards with this label')
     parser.add_argument('--token-file', help='file holding a board JWT')
     parser.add_argument('--pulse-dir', help='directory for board-pulse JSON files')

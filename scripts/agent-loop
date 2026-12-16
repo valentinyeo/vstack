@@ -106,6 +106,11 @@ def start(args):
     if reason:
         print('agent-loop: ' + reason, file=sys.stderr)
         return 2
+    reason = loop_checks.board_scope_error(args.check, session=args.session,
+                                           state_dir=state_dir())
+    if reason:
+        print('agent-loop: ' + reason, file=sys.stderr)
+        return 2
     if uses_github(args.check) and span_seconds(args.every) < 300:
         print(f'agent-loop: GitHub checks must run at --every 5m or slower (got {args.every}). '
               'Use --every 5m, or ~/.local/share/vstack/tools/gh-wrapper/wait-checks for one PR.',

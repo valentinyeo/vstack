@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 
@@ -134,7 +135,7 @@ def board_bin():
 
 
 def check_board(board, label=None, token_file=None, owners=(), view=None,
-                include_unassigned=False):
+                include_unassigned=False, whole_board=False):
     command = [board_bin(), '--board', str(board), '--write-pulse']
     if label:
         command += ['--label', label]
@@ -144,6 +145,8 @@ def check_board(board, label=None, token_file=None, owners=(), view=None,
         command += ['--owner', owner]
     if view:
         command += ['--view', str(view)]
+    if whole_board:
+        command += ['--whole-board']
     if include_unassigned:
         command += ['--include-unassigned']
     code, out, err = execute(command, BOARD_TIMEOUT)
@@ -175,6 +178,159 @@ def check_deploy(repo, sha, workflow=None, min_runs=1):
                             for item in runs)
         return met(f'{repo} {sha[:7]} workflows completed: ' + summary)
     return quiet()
+
+
+def board_scope_reason(board, view=None, whole_board=False, session=None, state_dir=None):
+    """Why this board loop lacks a valid scope, or None when its scope is allowed."""
+    has_view = view is not None and str(view).strip() != ''
+    if has_view and whole_board:
+        return 'pass either --view or --whole-board, not both'
+    if not has_view and not whole_board:
+        return (f'pass --view <slug|title|id> (create one with: hypertask view create '
+                f'--project {board} --title "<Your Name>" --label "<Your Name>") '
+                'or --whole-board (only if this single session owns the whole board).')
+    if whole_board and another_session_watches(board, session, state_dir):
+        return (f'--whole-board is forbidden on shared board {board} '
+                '(already watched by another session). Own a saved view and pass '
+                f'--view <slug|title|id> (create with: hypertask view create --project {board} '
+                '--title "<Your Name>" --label "<Your Name>").')
+    return None
+
+
+def loop_state_dir(state_dir=None, env=None):
+    if state_dir is not None:
+        return Path(state_dir)
+    env = os.environ if env is None else env
+    return Path(env.get('AGENT_LOOP_STATE_DIR')
+                or Path(env.get('HOME') or Path.home()) / '.local/state/agent-loop')
+
+
+def another_session_watches(board, session=None, state_dir=None, env=None):
+    """Whether another recurring loop with a different session watches this board."""
+    needle = re.compile(r'--board(?:=|\s+)' + re.escape(str(board)) + r'(?![A-Za-z0-9])')
+    mine = str(session or '').strip()
+    try:
+        paths = sorted(loop_state_dir(state_dir, env).glob('*.json'))
+    except OSError:
+        return False
+    for path in paths:
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict) or data.get('once') is not False:
+            continue
+        if str(data.get('session') or '').strip() == mine:
+            continue
+        if needle.search(str(data.get('check') or '')):
+            return True
+    return False
+
+
+def _token_groups(command):
+    try:
+        lexer = shlex.shlex(str(command or ''), posix=True, punctuation_chars=';&|()\n')
+        lexer.whitespace = ' \t\r'
+        lexer.whitespace_split = True
+        words = list(lexer)
+    except ValueError:
+        return []
+    found, current = [], []
+    for word in words:
+        if word and all(char in ';&|()\n' for char in word):
+            if current:
+                found.append(current)
+                current = []
+        else:
+            current.append(word)
+    if current:
+        found.append(current)
+    return found
+
+
+WRAPPER_OPTIONS = {
+    'env': {'-u', '--unset', '-C', '--chdir'},
+    'timeout': {'-s', '--signal', '-k', '--kill-after'},
+    'nice': {'-n', '--adjustment'},
+    'sudo': {'-u', '--user', '-g', '--group'},
+    'time': {'-f', '--format', '-o', '--output'},
+    'stdbuf': {'-i', '-o', '-e'},
+}
+WRAPPERS = {'env', 'timeout', 'nice', 'nohup', 'exec', 'command', 'sudo', 'stdbuf', 'time', 'setsid'}
+
+
+def _leaf_commands(command, depth=0):
+    if depth > 4:
+        return []
+    found = []
+    for args in _token_groups(command):
+        while args and (re.match(r'^\w+=', args[0]) or Path(args[0]).name in WRAPPERS):
+            name = Path(args[0]).name
+            args = args[1:]
+            if name not in WRAPPERS:
+                continue
+            while args and args[0].startswith('-'):
+                option, args = args[0], args[1:]
+                if option in WRAPPER_OPTIONS.get(name, set()) and args:
+                    args = args[1:]
+                if option == '--':
+                    break
+            while args and re.match(r'^\w+=', args[0]):
+                args = args[1:]
+            if name == 'timeout' and args:
+                args = args[1:]
+            if name == 'nice' and args and re.fullmatch(r'[+-]?\d+', args[0]):
+                args = args[1:]
+        if not args:
+            continue
+        if Path(args[0]).name in ('sh', 'bash', 'zsh'):
+            rest = args[1:]
+            for index, arg in enumerate(rest[:-1]):
+                if arg.startswith('-') and not arg.startswith('--') and 'c' in arg:
+                    found.extend(_leaf_commands(rest[index + 1], depth + 1))
+                    break
+            continue
+        found.append(args)
+    return found
+
+
+def _board_check_args(args):
+    name = Path(args[0]).name
+    if name == 'board-check':
+        return args[1:]
+    if name == 'agent-loop' and args[1:3] == ['check', 'board']:
+        return args[3:]
+    if name.startswith('python') and len(args) > 1:
+        script = Path(args[1]).name
+        if script == 'board-check':
+            return args[2:]
+        if script == 'agent-loop' and args[2:4] == ['check', 'board']:
+            return args[4:]
+    return None
+
+
+def _flag_value(args, flag):
+    for index, arg in enumerate(args):
+        if arg == flag:
+            return args[index + 1] if index + 1 < len(args) else ''
+        if arg.startswith(flag + '='):
+            return arg.split('=', 1)[1]
+    return None
+
+
+def board_scope_error(check_command, session=None, state_dir=None):
+    """Return why a board loop command lacks a valid scope, or None when allowed."""
+    for args in _leaf_commands(check_command):
+        board_args = _board_check_args(args)
+        if board_args is None:
+            continue
+        board = _flag_value(board_args, '--board') or ''
+        view = _flag_value(board_args, '--view')
+        whole_board = any(arg == '--whole-board' for arg in board_args)
+        reason = board_scope_reason(board, view, whole_board, session, state_dir)
+        if reason:
+            return reason
+    return None
 
 
 def repo_name(value):
@@ -212,6 +368,8 @@ def add_commands(commands):
                             '(add --include-unassigned for whole-board owners)')
     board.add_argument('--view',
                        help='Hypertask saved view slug, title, or id on this board')
+    board.add_argument('--whole-board', action='store_true',
+                       help='watch the whole board (only when this session owns it)')
     board.add_argument('--include-unassigned', action='store_true',
                        help='with --owner, also include unassigned cards '
                             '(for whole-board owners)')
@@ -231,5 +389,6 @@ def run(args):
     if args.kind == 'board':
         return check_board(args.board, args.label, args.token_file, args.owner,
                            getattr(args, 'view', None),
-                           getattr(args, 'include_unassigned', False))
+                           getattr(args, 'include_unassigned', False),
+                           getattr(args, 'whole_board', False))
     return check_deploy(args.repo, args.sha, args.workflow, args.min_runs)

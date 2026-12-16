@@ -837,6 +837,23 @@ def build_infra_self_test():
         assert build_infra_block(command) is None, command
 
 
+def board_scope_block(command):
+    """Reject unscoped agent-loop board loops through the shared validator."""
+    for args in groups(command):
+        if Path(args[0]).name != 'agent-loop' or args[1:2] != ['start']: continue
+        def opt(flag):
+            found = [args[i + 1] for i, a in enumerate(args[:-1]) if a == flag]
+            equals = [a.split('=', 1)[1] for a in args if a.startswith(flag + '=')]
+            return (found or equals or [None])[0]
+        try:
+            sys.path.insert(0, str(ROOT / 'scripts'))
+            import loop_checks
+            reason = loop_checks.board_scope_error(opt('--check') or '', session=opt('--session'))
+        except (ImportError, OSError, ValueError): return None
+        if reason: return reason
+    return None
+
+
 def main():
     if '--self-test' in sys.argv:
         assert yeoshare_markdown_block('yeoshare --report notes.md')
@@ -949,6 +966,7 @@ def main():
                                        or new_project_scaffold_block(command)
                                        or detached_worker_visibility_block(command)
                                        or secret_storage_block(payload, data, command, cwd)
+                                       or board_scope_block(command)
                                        or quota_block(payload, data, command, cwd, agy))
         if not blocked and not reason and isinstance(command, str):
             reason = ship_block(command, cwd) or verification_usage_block(payload, data, command, cwd)

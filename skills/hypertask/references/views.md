@@ -9,7 +9,7 @@ hypertask view create --project <board> --title "<your name>" --label "<your nam
 
 Create only if missing. Work from your view, not the whole board.
 
-View owners scope their loop to the saved view with `agent-loop check board --board <board> --view "<slug-or-title>"`; only dedicated whole-board owners use `--owner "<name>" --include-unassigned`.
+View owners scope their loop to the saved view with `agent-loop check board --board <board> --view "<slug-or-title>"`; only dedicated single-session whole-board owners use `agent-loop check board --board <board> --whole-board` (which counts unassigned cards). Hooks and `agent-loop` reject unscoped loops and `--whole-board` on shared boards.
 
 ## Board line
 

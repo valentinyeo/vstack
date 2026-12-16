@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -269,15 +270,19 @@ class BoardCheckTest(unittest.TestCase):
         # VSTA-459: Board 15 had 29 unassigned cards and one owner with none.
         pulse = self.home / 'pulse'
         cards = [('VSTA-%d' % number, 'Todo') for number in range(1, 30)]
+        view = {'id': 7, 'slug': 'poteto-ci-advisor', 'title': 'Poteto CI Advisor'}
         with mock.patch.dict(os.environ, {'BOARD_PULSE_DIR': str(pulse),
-                                          'AGENT_LOOP_STATE_DIR': str(self.home / 'none')}):
+                                          'AGENT_LOOP_STATE_DIR': str(self.home / 'none')}), \
+                mock.patch.object(m, 'resolve_view', lambda board, ref, run: view):
             code, out, err = self.run_main(
                 ['--board', '15', '--token-file', str(self.token),
+                 '--view', 'poteto-ci-advisor',
                  '--owner', 'Poteto CI Advisor', '--write-pulse'], cards=cards)
         self.assertEqual((code, out), (1, ''), err)
         payload = json.loads((pulse / 'board-15.json').read_text())
         self.assertEqual(payload['open'], 0)
         self.assertEqual(payload['filters']['include_unassigned'], False)
+        self.assertEqual(payload['filters']['scope'], 'view')
 
     def test_whole_board_owner_opts_into_unassigned_cards_only(self):
         code, out, _ = self.run_main(
@@ -379,7 +384,7 @@ class BoardCheckTest(unittest.TestCase):
                                 env={'AGENT_LOOP_STATE_DIR': str(self.home / 'none')})
         self.assertEqual(pulse['open'], 5)
         self.assertEqual(pulse['breakdown'], {'todo': 2, 'doing': 1, 'review': 1, 'other': 1})
-        self.assertEqual(pulse['done'], {'1h': 0, '3h': 0, '12h': 0})
+        self.assertEqual(pulse['done'], {'1h': 0, '3h': 0, '6h': 0, '12h': 0})
 
     def test_compute_pulse_counts_rolling_done_windows(self):
         def done(key, ago):
@@ -389,7 +394,7 @@ class BoardCheckTest(unittest.TestCase):
         pulse = m.compute_pulse(1, cards, now=self.now,
                                 env={'AGENT_LOOP_STATE_DIR': str(self.home / 'none')})
         self.assertEqual(pulse['open'], 0)
-        self.assertEqual(pulse['done'], {'1h': 1, '3h': 2, '12h': 3})
+        self.assertEqual(pulse['done'], {'1h': 1, '3h': 2, '6h': 3, '12h': 3})
 
     def test_done_timestamp_falls_back_to_completed_and_updated(self):
         self.assertEqual(m.done_timestamp({'completedAt': self.now}), self.now)
@@ -415,7 +420,8 @@ class BoardCheckTest(unittest.TestCase):
         self.assertEqual(pulse['done']['1h'], 1)
         self.assertEqual(pulse['filters'], {'labels': ['ui'], 'exclude_labels': [],
                                             'owners': ['vstack maintainer'],
-                                            'include_unassigned': False})
+                                            'include_unassigned': False,
+                                            'scope': None})
         whole = m.compute_pulse(1, cards, include=['ui'], owners=['vstack maintainer'],
                                 include_unassigned=True, now=self.now,
                                 env={'AGENT_LOOP_STATE_DIR': str(self.home / 'none')})
@@ -438,14 +444,16 @@ class BoardCheckTest(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertFalse((pulse / 'board-1.json').exists())
             code, _, _ = self.run_main(
-                ['--board', '1', '--token-file', str(self.token), '--write-pulse'],
+                ['--board', '1', '--token-file', str(self.token),
+                 '--whole-board', '--write-pulse'],
                 cards=[('V1', 'Todo'),
                        ('V2', 'Done', {'sectionIsDone': True,
                                        'staleness': {'sectionChangedAt': time.time() - 60}})])
         self.assertEqual(code, 0)
         payload = json.loads((pulse / 'board-1.json').read_text())
         self.assertEqual(payload['open'], 1)
-        self.assertEqual(payload['done'], {'1h': 1, '3h': 1, '12h': 1})
+        self.assertEqual(payload['done'], {'1h': 1, '3h': 1, '6h': 1, '12h': 1})
+        self.assertEqual(payload['filters']['scope'], 'whole-board')
         self.assertEqual([path.name for path in pulse.iterdir()], ['board-1.json'])
 
     def test_write_pulse_honours_pulse_dir_override(self):
@@ -453,7 +461,7 @@ class BoardCheckTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {'BOARD_PULSE_DIR': str(self.home / 'ignored'),
                                           'AGENT_LOOP_STATE_DIR': str(self.home / 'none')}):
             code, _, _ = self.run_main(
-                ['--board', '7', '--token-file', str(self.token),
+                ['--board', '7', '--token-file', str(self.token), '--whole-board',
                  '--write-pulse', '--pulse-dir', str(pulse)], cards=[('V1', 'Todo')])
         self.assertEqual(code, 0)
         self.assertTrue((pulse / 'board-7.json').is_file())
@@ -483,8 +491,8 @@ class BoardCheckTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {'BOARD_PULSE_DIR': str(pulse),
                                           'AGENT_LOOP_STATE_DIR': str(self.home / 'none'),
                                           'AGENT_LOOP_SESSION': 'mb-android'}):
-            code, _, err = self.run_main(['--board', '14063', '--token-file', str(self.token)],
-                                         cards=[('V1', 'Todo')])
+            code, _, err = self.run_main(['--board', '14063', '--token-file', str(self.token),
+                                          '--whole-board'], cards=[('V1', 'Todo')])
         self.assertEqual(code, 0, err)
         self.assertEqual(sorted(path.name for path in pulse.iterdir()),
                          ['board-14063.json', 'session-mb-android.json'])
@@ -511,13 +519,15 @@ class BoardCheckTest(unittest.TestCase):
                  card('V2', 'Todo', assignees=[android]),
                  card('V3', 'Todo', assignees=[android]),
                  card('V4', 'Todo', assignees=[desktop])]
+        view = {'id': 3, 'slug': 'shared-view', 'title': 'Shared View'}
         with mock.patch.dict(os.environ, {'BOARD_PULSE_DIR': str(pulse),
-                                          'AGENT_LOOP_STATE_DIR': str(self.home / 'none')}):
+                                          'AGENT_LOOP_STATE_DIR': str(self.home / 'none')}), \
+                mock.patch.object(m, 'resolve_view', lambda board, ref, run: view):
             for session, owner in (('mb-android', 'Multi Bot Android'),
                                    ('mb-desktop', 'Multi Bot Desktop')):
                 code, _, err = self.run_main(
                     ['--board', '14063', '--session', session, '--owner', owner,
-                     '--token-file', str(self.token)], cards=cards)
+                     '--view', 'shared-view', '--token-file', str(self.token)], cards=cards)
                 self.assertEqual(code, 0, err)
         self.assertEqual(sorted(path.name for path in pulse.iterdir()),
                          ['board-14063.json', 'session-mb-android.json',
@@ -642,7 +652,7 @@ class BoardCheckTest(unittest.TestCase):
         found = self.found(cards, view=view, pulse_out=pulse)
         self.assertEqual([row['key'] for row in found['todo']], ['VSTA-2'])
         self.assertEqual(pulse['open'], 1)
-        self.assertEqual(pulse['done'], {'1h': 1, '3h': 1, '12h': 1})
+        self.assertEqual(pulse['done'], {'1h': 1, '3h': 1, '6h': 1, '12h': 1})
 
     def test_view_resolves_once_and_records_filters_view_in_pulse(self):
         cards = [card('VSTA-1', 'Todo', labels=[{'id': 'lbl-1'}]),
@@ -656,8 +666,10 @@ class BoardCheckTest(unittest.TestCase):
         self.assertEqual([row['key'] for row in found['todo']], ['VSTA-1'])
         self.assertEqual(pulse['open'], 1)
         self.assertEqual(pulse['filters']['view'],
-                         {'id': 77, 'slug': 'poteto-board', 'title': 'Poteto CI Advisor'})
+                         {'id': 77, 'slug': 'poteto-board', 'title': 'Poteto CI Advisor',
+                          'url': 'https://app.hypertask.ai/project?id=1&view=poteto-board'})
         self.assertEqual(pulse['filters']['include_unassigned'], False)
+        self.assertEqual(pulse['filters']['scope'], 'view')
         self.assertEqual(len([argv for argv in runner.calls if 'view' in argv]), 2)
 
     def test_view_cli_writes_pulse_with_view_filter(self):
@@ -682,7 +694,9 @@ class BoardCheckTest(unittest.TestCase):
         self.assertIn('todo VSTA-1', out.getvalue())
         payload = json.loads((pulse / 'board-15.json').read_text())
         self.assertEqual(payload['filters']['view'],
-                         {'id': 77, 'slug': 'poteto-board', 'title': 'Poteto CI Advisor'})
+                         {'id': 77, 'slug': 'poteto-board', 'title': 'Poteto CI Advisor',
+                          'url': 'https://app.hypertask.ai/project?id=15&view=poteto-board'})
+        self.assertEqual(payload['filters']['scope'], 'view')
 
     def test_view_unknown_filter_type_raises_clear_error(self):
         cards = [card('VSTA-1', 'Todo')]
@@ -690,6 +704,103 @@ class BoardCheckTest(unittest.TestCase):
         with self.assertRaises(m.CheckError) as caught:
             self.found(cards, view=view)
         self.assertIn('unsupported view filter type: due date', str(caught.exception))
+
+    # required board scope (VSTA-460)
+
+    def test_unscoped_write_under_agent_loop_session_exits_two(self):
+        pulse = self.home / 'pulse'
+        with mock.patch.dict(os.environ, {'AGENT_LOOP_SESSION': 'mb-advisor',
+                                          'BOARD_PULSE_DIR': str(pulse),
+                                          'AGENT_LOOP_STATE_DIR': str(self.home / 'none')}):
+            code, out, err = self.run_main(
+                ['--board', '15', '--owner', 'Poteto CI Advisor',
+                 '--token-file', str(self.token)], cards=[('V1', 'Todo')])
+        self.assertEqual((code, out), (2, ''))
+        self.assertIn('board-check: pass --view <slug|title|id>', err)
+        self.assertIn('hypertask view create --project 15 --title "<Your Name>" '
+                      '--label "<Your Name>"', err)
+        self.assertIn('--whole-board', err)
+        self.assertFalse(pulse.exists())
+
+    def test_view_and_whole_board_together_exit_two(self):
+        code, out, err = self.run_main(
+            ['--board', '15', '--view', 'poteto-ci-advisor', '--whole-board',
+             '--token-file', str(self.token), '--write-pulse'], cards=[('V1', 'Todo')])
+        self.assertEqual((code, out), (2, ''))
+        self.assertIn('pass either --view or --whole-board, not both', err)
+
+    def test_view_pulse_footer_keeps_clickable_view_link_and_6h_done(self):
+        pulse, state = self.home / 'pulse', self.home / 'loop'
+        state.mkdir()
+        (state / 'vision.json').write_text(json.dumps({
+            'name': 'vision', 'once': False, 'every': '5m', 'session': 'mb-view',
+            'check': 'agent-loop check board --board 15 --view poteto-ci-advisor'}))
+        views = [{'id': 77, 'slug': 'poteto-ci-advisor', 'title': 'Poteto CI Advisor'}]
+        detail = {'id': 77, 'slug': 'poteto-ci-advisor', 'title': 'Poteto CI Advisor',
+                  'board_filters': {'matchFilters': 'ALL', 'addedFilters': []},
+                  'board_columns_view': []}
+        cards = [card('VSTA-1', 'Todo'),
+                 card('VSTA-2', 'Done', sectionIsDone=True,
+                      staleness={'sectionChangedAt': time.time() - 60})]
+        runner = cli_runner(cards, views=views, details={'77': detail})
+        env = {'BOARD_PULSE_DIR': str(pulse), 'AGENT_LOOP_STATE_DIR': str(state),
+               'HOME': str(self.home), 'AGENT_LOOP_SESSION': 'mb-view'}
+        with mock.patch.object(m, 'run_cli', lambda argv, token: runner(argv)), \
+                mock.patch.object(m, 'running_units', set), \
+                mock.patch.dict(os.environ, env):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = m.main(['--board', '15', '--token-file', str(self.token),
+                               '--view', 'poteto-ci-advisor', '--write-pulse'])
+        self.assertEqual(code, 0, err.getvalue())
+        payload = json.loads((pulse / 'board-15.json').read_text())
+        self.assertEqual(payload['done']['6h'], 1)
+        self.assertEqual(payload['filters']['scope'], 'view')
+        self.assertEqual(payload['filters']['view']['url'],
+                         'https://app.hypertask.ai/project?id=15&view=poteto-ci-advisor')
+        result = subprocess.run(
+            [sys.executable, str(ROOT / 'scripts/board-pulse'), '--session', 'mb-view'],
+            env={**os.environ, **env}, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            result.stdout.strip(),
+            'View: [Poteto CI Advisor]'
+            '(https://app.hypertask.ai/project?id=15&view=poteto-ci-advisor) '
+            'Open: 1 · Done: 1h 1 · 3h 1 · 6h 1 · 12h 1 · Loop: on (5m)')
+
+    def test_whole_board_pulse_footer_links_board_and_counts_6h(self):
+        pulse, state = self.home / 'pulse', self.home / 'loop'
+        state.mkdir()
+        (state / 'board.json').write_text(json.dumps({
+            'name': 'board', 'once': False, 'every': '5m', 'session': 'mb-owner',
+            'check': 'agent-loop check board --board 13556 --whole-board'}))
+        owner = {'displayName': 'Vstack Maintainer'}
+        other = {'displayName': 'Other Agent'}
+        cards = [card('VSTA-1', 'Todo', boardTitle='Vstack', assignees=[owner]),
+                 card('VSTA-2', 'Todo', boardTitle='Vstack', assignees=[other]),
+                 card('VSTA-3', 'Todo', boardTitle='Vstack'),
+                 card('VSTA-4', 'Done', boardTitle='Vstack', sectionIsDone=True,
+                      assignees=[owner], staleness={'sectionChangedAt': time.time() - 60})]
+        env = {'BOARD_PULSE_DIR': str(pulse), 'AGENT_LOOP_STATE_DIR': str(state),
+               'HOME': str(self.home)}
+        with mock.patch.dict(os.environ, env):
+            code, out, err = self.run_main(
+                ['--board', '13556', '--whole-board', '--owner', 'Vstack Maintainer',
+                 '--session', 'mb-owner', '--token-file', str(self.token)], cards=cards)
+        self.assertEqual(code, 0, err)
+        payload = json.loads((pulse / 'board-13556.json').read_text())
+        self.assertEqual(payload['filters']['scope'], 'whole-board')
+        self.assertEqual(payload['board_title'], 'Vstack')
+        self.assertEqual(payload['board_url'], 'https://app.hypertask.ai/project?id=13556')
+        self.assertEqual(payload['done']['6h'], 1)
+        result = subprocess.run(
+            [sys.executable, str(ROOT / 'scripts/board-pulse'), '--session', 'mb-owner'],
+            env={**os.environ, **env}, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            result.stdout.strip(),
+            'Board: [Vstack](https://app.hypertask.ai/project?id=13556) '
+            'Open: 2 · Done: 1h 1 · 3h 1 · 6h 1 · 12h 1 · Loop: on (5m)')
 
     def test_raw_board_check_writes_nothing_without_a_session(self):
         pulse = self.home / 'pulse'

@@ -304,12 +304,12 @@ class LoopChecks(unittest.TestCase):
     def test_board_pulse_prints_one_line_from_cache(self):
         pulse = self.home / 'pulse'
         self.write_pulse(pulse, {'board': '13556', 'updated_at': time.time(), 'open': 4,
-                                 'done': {'1h': 1, '3h': 2, '12h': 3},
+                                 'done': {'1h': 1, '3h': 2, '6h': 3, '12h': 3},
                                  'loop': {'armed': False, 'name': None, 'every': None}})
         result = self.run_pulse('--board', '13556', '--pulse-dir', str(pulse))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(),
-                         'Open: 4 · Done: 1h 1 · 3h 2 · 12h 3 · Loop: OFF')
+                         'Open: 4 · Done: 1h 1 · 3h 2 · 6h 3 · 12h 3 · Loop: OFF')
 
     def test_board_pulse_reads_loop_state_live_and_prints_json(self):
         pulse = self.home / 'pulse'
@@ -346,7 +346,7 @@ class LoopChecks(unittest.TestCase):
         for session, count in (('mb-android', 3), ('mb-desktop', 2)):
             (pulse / f'session-{session}.json').write_text(json.dumps(
                 {'board': '14063', 'session': session, 'updated_at': time.time(),
-                 'open': count, 'done': {'1h': 0, '3h': 0, '12h': 0},
+                 'open': count, 'done': {'1h': 0, '3h': 0, '6h': 0, '12h': 0},
                  'loop': {'armed': False, 'name': None, 'every': None}}))
         state = self.home / 'state'
         state.mkdir()
@@ -357,7 +357,7 @@ class LoopChecks(unittest.TestCase):
         result = self.run_pulse('--session', 'mb-android', '--pulse-dir', str(pulse))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(),
-                         'Open: 3 · Done: 1h 0 · 3h 0 · 12h 0 · Loop: on (5m)')
+                         'Open: 3 · Done: 1h 0 · 3h 0 · 6h 0 · 12h 0 · Loop: on (5m)')
         missing = self.run_pulse('--session', 'mb-ghost', '--pulse-dir', str(pulse))
         self.assertEqual((missing.returncode, missing.stdout), (1, ''))
         self.assertIn('no pulse yet for session mb-ghost', missing.stderr)
@@ -383,6 +383,18 @@ class LoopChecks(unittest.TestCase):
         self.assertEqual(self.board_calls(),
                          [f'--board 13556 --write-pulse --pulse-dir {pulse} '
                           '--owner Vstack Maintainer --view poteto-board --include-unassigned'])
+
+    def test_board_pulse_forwards_whole_board(self):
+        pulse = self.home / 'pulse'
+        self.write_pulse(pulse, {'board': '13556', 'updated_at': time.time(), 'open': 1,
+                                 'done': {'1h': 0, '3h': 0, '6h': 0, '12h': 0},
+                                 'loop': {'armed': False, 'name': None, 'every': None}})
+        self.board_result(1)
+        result = self.run_pulse('--board', '13556', '--pulse-dir', str(pulse), '--refresh',
+                                '--whole-board')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.board_calls(),
+                         [f'--board 13556 --write-pulse --pulse-dir {pulse} --whole-board'])
 
     def test_board_pulse_self_test_passes(self):
         result = subprocess.run([sys.executable, str(ROOT / 'scripts/board-pulse'), '--self-test'],
@@ -453,19 +465,84 @@ class LoopChecks(unittest.TestCase):
     def test_board_pulse_footer_anchored_in_rules(self):
         skill = (ROOT / 'skills/valentin-mode/SKILL.md').read_text()
         for needle in ('board-pulse --session',
-                       'Open: N · Done: 1h X · 3h Y · 12h Z · Loop: on (5m)',
-                       'agent-loop check board'):
+                       'Open: N · Done: 1h A · 3h B · 6h C · 12h D · Loop: on (5m)',
+                       'View: [<Title>](https://app.hypertask.ai/project?id=<board>&view=<slug>)',
+                       'Board: [<Title>](https://app.hypertask.ai/project?id=<board>)',
+                       'agent-loop check board', '--view <slug|title|id>', '--whole-board'):
             with self.subTest(needle=needle):
                 self.assertIn(needle, skill)
-        self.assertIn('scripts/board-pulse', (ROOT / 'CLAUDE.md').read_text())
+        rules = (ROOT / 'CLAUDE.md').read_text()
+        for path in ('scripts/board-pulse', 'scripts/board-check', 'scripts/agent-loop',
+                     'scripts/loop_checks.py', 'hooks/pacer-guard.py'):
+            self.assertIn(path, rules)
 
     def test_start_accepts_five_minutes_and_board_at_one_minute(self):
         for every, check in (('5m', 'agent-loop check pr --repo o/r --pr 1'),
                              ('5m', f'agent-loop check deploy --repo o/r --sha {SHA}'),
-                             ('1m', 'agent-loop check board --board 13556')):
+                             ('1m', 'agent-loop check board --board 13556 --whole-board')):
             with self.subTest(every=every, check=check):
                 result = self.start(every, check)
                 self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_start_rejects_unscoped_board_loop(self):
+        result = self.start('5m', "agent-loop check board --board 15 "
+                                  "--owner 'Poteto CI Advisor'")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('hypertask view create --project 15', result.stderr)
+        self.assertIn('--view <slug|title|id>', result.stderr)
+        self.assertIn('--whole-board', result.stderr)
+        self.assertFalse((self.home / '.local/state/agent-loop' / 'ci.json').exists())
+
+    def test_start_rejects_whole_board_watched_by_another_session(self):
+        state = self.home / '.local/state/agent-loop'
+        state.mkdir(parents=True)
+        (state / 'other.json').write_text(json.dumps({
+            'name': 'other', 'once': False, 'every': '5m', 'session': 'mb-other',
+            'check': 'agent-loop check board --board 15 --view other'}))
+        result = self.start('5m', 'agent-loop check board --board 15 --whole-board')
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('--whole-board is forbidden on shared board 15', result.stderr)
+        self.assertIn('--view <slug|title|id>', result.stderr)
+        self.assertFalse((state / 'ci.json').exists())
+
+    def test_start_accepts_view_and_single_owner_whole_board(self):
+        result = self.start('5m', 'agent-loop check board --board 15 --view poteto-ci-advisor')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.start('5m', 'agent-loop check board --board 13556 --whole-board')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def run_pacer(self, command):
+        payload = json.dumps({'tool_name': 'Bash', 'tool_input': {'command': command},
+                              'cwd': str(self.home)})
+        return subprocess.run([sys.executable, str(ROOT / 'hooks/pacer-guard.py')],
+                              input=payload, env=self.env, capture_output=True, text=True,
+                              timeout=60)
+
+    def test_pacer_guard_blocks_unscoped_board_loop_and_allows_scoped(self):
+        base = 'agent-loop start --name board --session mb-1 --every 5m --prompt wake '
+        blocked = self.run_pacer(
+            base + '--check "agent-loop check board --board 15 '
+                   "--owner 'Poteto CI Advisor'\"")
+        self.assertEqual(blocked.returncode, 2)
+        self.assertIn('hypertask view create --project 15', blocked.stderr)
+        self.assertIn('--view <slug|title|id>', blocked.stderr)
+        for check in ('agent-loop check board --board 15 --view poteto-ci-advisor',
+                      'agent-loop check board --board 15 --whole-board'):
+            with self.subTest(check=check):
+                allowed = self.run_pacer(base + f'--check "{check}"')
+                self.assertEqual(allowed.returncode, 0, allowed.stderr)
+
+    def test_pacer_guard_blocks_whole_board_on_shared_board(self):
+        state = self.home / '.local/state/agent-loop'
+        state.mkdir(parents=True)
+        (state / 'other.json').write_text(json.dumps({
+            'name': 'other', 'once': False, 'every': '5m', 'session': 'mb-other',
+            'check': 'agent-loop check board --board 15 --view other'}))
+        result = self.run_pacer(
+            'agent-loop start --name board --session mb-1 --every 5m --prompt wake '
+            '--check "agent-loop check board --board 15 --whole-board"')
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('--whole-board is forbidden on shared board 15', result.stderr)
 
 
 if __name__ == '__main__':

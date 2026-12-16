@@ -19,6 +19,9 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import loop_checks
+
 PAGE = 50
 MAX_CARDS = 500
 LEASE_WINDOW = 900
@@ -216,13 +219,13 @@ def is_done(task):
 
 
 def compute_pulse(board, cards, include=(), exclude=(), owners=(), now=None, env=None,
-                  session=None, include_unassigned=False, view=None):
-    """Open cards by column and Done cards inside rolling 1h, 3h and 12h windows."""
+                  session=None, include_unassigned=False, view=None, whole_board=False):
+    """Open cards by column and Done cards inside rolling 1h, 3h, 6h and 12h windows."""
     now = time.time() if now is None else now
     include, exclude = label_forms(include), label_forms(exclude)
     owners = {str(item).strip().casefold() for item in (owners or ()) if str(item).strip()}
     todo = doing = review = other_open = 0
-    done_1h = done_3h = done_12h = 0
+    done_1h = done_3h = done_6h = done_12h = 0
     for task in cards:
         if (not selected(task, include, exclude)
                 or not owned_by(task, owners, include_unassigned)):
@@ -240,6 +243,8 @@ def compute_pulse(board, cards, include=(), exclude=(), owners=(), now=None, env
                 done_1h += 1
             if age <= 10800:
                 done_3h += 1
+            if age <= 21600:
+                done_6h += 1
             if age <= 43200:
                 done_12h += 1
             continue
@@ -257,15 +262,30 @@ def compute_pulse(board, cards, include=(), exclude=(), owners=(), now=None, env
     filters = {'labels': sorted(include), 'exclude_labels': sorted(exclude),
                'owners': sorted(owners),
                'include_unassigned': bool(include_unassigned)}
+    scope = None
     if isinstance(view, dict):
         filters['view'] = {'id': view.get('id'), 'slug': view.get('slug') or '',
-                           'title': view.get('title') or ''}
+                           'title': view.get('title') or '',
+                           'url': (f"https://app.hypertask.ai/project?id={board}"
+                                   f"&view={view.get('slug') or view['id']}")}
+        scope = 'view'
+    elif whole_board:
+        scope = 'whole-board'
+    filters['scope'] = scope
+    board_title = next((str(task.get('boardTitle')).strip() for task in cards
+                        if isinstance(task, dict)
+                        and str(task.get('boardTitle') or '').strip()), '')
+    if not board_title and isinstance(view, dict):
+        project = view.get('project') if isinstance(view.get('project'), dict) else {}
+        board_title = str(project.get('title') or '').strip()
     return {
         'board': str(board),
+        'board_title': board_title or f'Board {board}',
+        'board_url': f'https://app.hypertask.ai/project?id={board}',
         'updated_at': round(now, 3),
         'open': todo + doing + review + other_open,
         'breakdown': {'todo': todo, 'doing': doing, 'review': review, 'other': other_open},
-        'done': {'1h': done_1h, '3h': done_3h, '12h': done_12h},
+        'done': {'1h': done_1h, '3h': done_3h, '6h': done_6h, '12h': done_12h},
         'loop': loop_status(board, env, session),
         'filters': filters,
         **({'session': session} if session else {}),
@@ -615,7 +635,7 @@ def fetch(board, token, run=None):
 
 def check(board, token, include=(), exclude=(), run=None, now=None, leases=None, procs=None,
           units=None, owners=(), pulse_out=None, session=None, include_unassigned=False,
-          view=None):
+          view=None, whole_board=False):
     """Group the actionable cards: stale doing, waiting review, and untouched backlog."""
     run = run or (lambda argv: run_cli(argv, token))
     resolved_view = view
@@ -648,7 +668,8 @@ def check(board, token, include=(), exclude=(), run=None, now=None, leases=None,
                                        session=session,
                                        include_unassigned=include_unassigned,
                                        view=resolved_view if isinstance(resolved_view, dict)
-                                       else None))
+                                       else None,
+                                       whole_board=whole_board))
     return found
 
 
@@ -689,6 +710,8 @@ def main(argv=None):
                              '(for whole-board owners)')
     parser.add_argument('--view',
                         help='Hypertask saved view slug, title, or id on this board')
+    parser.add_argument('--whole-board', action='store_true',
+                        help='watch the whole board (only when this session owns it)')
     parser.add_argument('--token-file', help='file holding a board JWT')
     parser.add_argument('--json', action='store_true', help='machine-readable output')
     parser.add_argument('--write-pulse', action='store_true',
@@ -703,12 +726,22 @@ def main(argv=None):
                              'defaults to AGENT_LOOP_SESSION')
     args = parser.parse_args(argv)
     session = (args.session or os.environ.get('AGENT_LOOP_SESSION') or '').strip() or None
+    if args.view and args.whole_board:
+        print('board-check: pass either --view or --whole-board, not both', file=sys.stderr)
+        return 2
     should_write = (not args.no_pulse) and (args.write_pulse or bool(session))
+    if should_write:
+        reason = loop_checks.board_scope_reason(args.board, args.view, args.whole_board,
+                                                session=session)
+        if reason:
+            print(f'board-check: {reason}', file=sys.stderr)
+            return 2
     pulse = {}
     try:
         found = check(args.board, load_token(args), args.label, args.exclude_label,
                       owners=args.owner, pulse_out=pulse, session=session,
-                      include_unassigned=args.include_unassigned, view=args.view)
+                      include_unassigned=args.include_unassigned or args.whole_board,
+                      view=args.view, whole_board=args.whole_board)
     except CheckError as error:
         print(f'board-check: {error}', file=sys.stderr)
         return 2
