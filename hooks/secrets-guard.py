@@ -11,7 +11,7 @@ import sys
 import time
 
 HOME = Path.home().resolve()
-DIRECTORIES = [HOME / p for p in ('.config/hypertask-secrets', '.config/gh', '.local/share/com.vercel.cli', '.wrangler')]
+DIRECTORIES = [HOME / p for p in ('.config/hypertask-secrets', '.config/gh', '.local/share/com.vercel.cli', '.wrangler', '.config/cloudflare')]
 OVERRIDE = HOME / '.claude/secrets-guard.override.json'
 ANCESTOR = 'ancestor'
 # A folder that only contains credential folders (home, ~/.config) is at risk from recursive deletes and moves, not from reads or filters.
@@ -247,6 +247,7 @@ def self_test():
         'python3 /tmp/x.py ~/projects/wazig',
         'cd ~/.claude/hooks && cp a.py ~/.local/state/a.bak && python3 - <<\'EOF\'\nprint("I\'d say yes")\nEOF',
         'ls ~/.config/hypertask-secrets/services 2>/dev/null | wc -l; ls ~/.config/gh 2>&1 | head -3',
+        'ls ~/.config/cloudflare 2>/dev/null | head',
         "python3 - <<'PY'\nfrom pathlib import Path\np = Path('assets/cb-storefront.css')\np.write_text('/* header */\n/* remove old border */\nbody { border: 0; }')\nPY",
         "python3 - <<'PY'\nfrom pathlib import Path\np = Path('src/header-search.ts')\np.write_text('/** JSDoc */\nconst re = /search\\/*/g;\nel.classList.remove(\"is-open\");')\nPY",
         "cat <<'EOF' > assets/cb-storefront.css\n/* header */\nbody { margin: 0; }\nEOF",
@@ -255,6 +256,7 @@ def self_test():
         f'echo token > {HOME}/.config/gh/hosts.yml',
         f'rm {HOME}/.config/gh/hosts.yml',
         f'rm -rf {HOME}/.config/hypertask-secrets',
+        f'rm -rf {HOME}/.config/cloudflare',
         f'cd {HOME}/.config/gh && echo x > hosts.yml',
         'rm -rf ~',
         'rm -rf ~/*',

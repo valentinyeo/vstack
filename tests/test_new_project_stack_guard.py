@@ -29,7 +29,8 @@ BLOCKED_COMMANDS = (
 ALLOWED_COMMANDS = (
     'cargo init', 'cargo new foo', 'gh repo clone joelhooks/rat-stack /tmp/app',
     'gh repo create o/r --template joelhooks/rat-stack', 'zig init', 'python3 script.py',
-    'pnpm install', 'pnpm add next', 'wrangler deploy', 'echo npx create-next-app',
+    'pnpm install', 'pnpm add next', 'wrangler deploy', 'cf deploy',
+    'cf migrate --dry-run', 'echo npx create-next-app',
     'git commit -m "block create-next-app"',
 )
 BLOCKED_REPLIES = (

@@ -27,7 +27,8 @@ BLOCKED_COMMANDS = (
     './runsvc.sh', 'systemctl --user start actions-runner',
 )
 ALLOWED_COMMANDS = (
-    'wrangler deploy', 'npx wrangler deploy', 'vercel --help', 'vercel --version',
+    'wrangler deploy', 'npx wrangler deploy', 'cf deploy', 'cloudflare deploy',
+    'vercel --help', 'vercel --version',
     'vercel whoami', 'vercel env ls', 'vercel projects ls', 'vercel remove my-app',
     'rm -rf actions-runner', 'systemctl --user stop actions-runner',
     'systemctl --user disable actions-runner', 'echo vercel deploy', 'pnpm install vercel',

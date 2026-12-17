@@ -221,6 +221,7 @@ def self_test():
         if new_project_scaffold_block(command) != STACK_COMMAND_MESSAGE:
             bad.append(f'an off-stack scaffold passed: {command!r}')
     for command in ('cargo init', 'cargo new foo', 'zig init', 'uv init', 'python3 script.py',
+                    'cf deploy', 'cf migrate --dry-run',
                     'gh repo clone joelhooks/rat-stack /tmp/app',
                     'gh repo create valentinyeo/app --template joelhooks/rat-stack',
                     'npx create-cloudflare app --template rat-stack',

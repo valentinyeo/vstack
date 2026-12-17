@@ -233,6 +233,17 @@ class SecretStorageGuard(unittest.TestCase):
         for command in ALLOWED_COMMANDS:
             for payload in self.shell(command):
                 self.assert_allowed(payload, command)
+
+    def test_cloudflare_cli_secret_uploads_pass_and_env_stays_blocked(self):
+        for command in ('wrangler secret put CLOUDFLARE_API_TOKEN',
+                        'cf workers secrets update --name worker',
+                        'cf workers secrets bulk-edit --name worker --file /tmp/secrets.json',
+                        'cloudflare workers secrets update --name worker',
+                        'cloudflare workers secrets bulk-edit --name worker --file /tmp/secrets.json'):
+            for payload in self.shell(command):
+                self.assert_allowed(payload, command)
+        for payload in self.write('/tmp/app/.env', f'CLOUDFLARE_API_TOKEN={CFAT}'):
+            self.assert_denied(payload, 'CLOUDFLARE_API_TOKEN in .env')
         for path, content in ALLOWED_WRITES:
             for payload in self.write(path, content):
                 self.assert_allowed(payload, f'{path} {content}')

@@ -233,6 +233,8 @@ def read_only(segment):
     name = Path(words[index]).name
     if name in ('gh', 'wrangler'):
         return 'secret' in rest[:1] and bool({'set', 'put'} & set(rest[:2]))
+    if name in ('cf', 'cloudflare'):
+        return rest[:2] == ['workers', 'secrets'] and rest[2:3] in (['update'], ['bulk-edit'])
     if name == 'git':
         return rest[:1] == ['commit']
     if name == 'cat':

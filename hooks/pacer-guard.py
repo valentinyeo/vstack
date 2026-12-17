@@ -827,7 +827,7 @@ def build_infra_self_test():
         assert build_infra_block(command), command
     assert build_infra_block('vercel --prod') == VERCEL_MESSAGE
     assert build_infra_block('./svc.sh install') == RUNNER_MESSAGE
-    for command in ('wrangler deploy', 'npx wrangler deploy', 'vercel --help', 'vercel --version',
+    for command in ('wrangler deploy', 'npx wrangler deploy', 'cf deploy', 'cloudflare deploy', 'vercel --help', 'vercel --version',
                     'vercel whoami', 'vercel env ls', 'vercel projects ls', 'vercel remove my-app',
                     'rm -rf actions-runner', 'systemctl --user stop actions-runner',
                     'systemctl --user disable actions-runner', './config.sh remove',

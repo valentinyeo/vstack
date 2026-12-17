@@ -22,7 +22,7 @@
 | Deduplicate unchanged loop wakes; skip cards with a `blockerCommentId` | `scripts/agent-loop`, `scripts/board-check`, `.claude/skills/verify-formal/check-invariants.py`, `tests/test_agent_loop.py`, `tests/test_board_check.py` |
 | End board status replies with verified board-pulse telemetry | `hooks/pacer-guard.py`, `scripts/agent-loop`, `scripts/board-check`, `scripts/board-pulse`, `scripts/loop_checks.py`, `tests/test_loop_checks.py` |
 | Never reopen settled decisions | `hooks/settled_decisions_guard.py` |
-| Use the approved stack | `hooks/stack_guard.py` |
+| Approved stack; default Cloudflare to cf | `hooks/stack_guard.py`, `hooks/secrets-guard.py` |
 | Keep detached workers visible | `hooks/worker_visibility_guard.py` |
 | Enforce Hypertask agent identity, Markdown formatting and AI Task Writer on writes | `hooks/hypertask_write_guard.py`, `tests/test_hypertask_write_guard.py` |
 | Never store plaintext secrets or reuse dedicated keys across projects; refresh the 1Password cache after vault changes | `scripts/yeo-key-set`, `scripts/yeo-key-refresh`, `hooks/secret_storage_guard.py`, `tests/test_secret_storage_guard.py` |

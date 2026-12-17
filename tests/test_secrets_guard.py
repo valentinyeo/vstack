@@ -69,6 +69,7 @@ ALLOW = [
      'EOF'),
     ('quoted script with block comment',
      "python3 -c \"s = '/* header */'; print('ok')\""),
+    ('VSTA-478 safe cloudflare config read', 'ls ~/.config/cloudflare 2>/dev/null | head'),
 ]
 
 DENY = [
@@ -102,6 +103,7 @@ DENY = [
      'import shutil\n'
      f"shutil.rmtree(str('{Path(HOME) / '.config'}'))\n"
      'PY'),
+    ('VSTA-478 delete cloudflare config', 'rm -rf ~/.config/cloudflare'),
 ]
 
 
