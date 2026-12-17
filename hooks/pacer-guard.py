@@ -11,6 +11,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from cf_cli_guard import cf_cli_block
 from gh_api_guard import gh_api_block
 from hypertask_write_guard import hypertask_write_block
 from reply_brevity_guard import yeoshare_markdown_block
@@ -971,6 +972,7 @@ def main():
                                        or hypertask_write_block(command, cwd)
                                        or board_scope_block(command)
                                        or repo_public_block(command)
+                                       or cf_cli_block(payload, data, command, cwd)
                                        or quota_block(payload, data, command, cwd, agy))
         if not blocked and not reason and isinstance(command, str):
             reason = ship_block(command, cwd) or verification_usage_block(payload, data, command, cwd)
