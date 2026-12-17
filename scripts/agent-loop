@@ -126,8 +126,8 @@ def start(args):
     max_silent = args.max_silent if args.max_silent is not None else (
         0 if args.once else DEFAULT_MAX_SILENT)
     config = {'name': args.name, 'session': args.session, 'every': args.every, 'check': args.check,
-              'prompt': args.prompt, 'once': args.once, 'cooldown': args.cooldown,
-              'systemd': not args.no_enable, 'armed_at': time.time(),
+              'prompt': args.prompt, 'once': args.once, 'repeat': args.repeat,
+              'cooldown': args.cooldown, 'systemd': not args.no_enable, 'armed_at': time.time(),
               'consecutive_errors': 0, 'error_threshold': args.error_threshold,
               'last_alert_at': 0, 'last_wake_at': 0, 'max_silent': max_silent}
     write_atomic(state_dir() / f'{args.name}.json', json.dumps(config, sort_keys=True) + '\n')
@@ -197,16 +197,24 @@ def deliver(config, binary, message):
 
 def normal_wake(config, path, binary, args, now, output):
     """exit 0 wakes the chat, then disarms a --once loop even when the send fails."""
+    had_error = bool(config.get('consecutive_errors')) or 'last_error' in config
     config['consecutive_errors'] = 0
     config.pop('last_error', None)
     if now - config.get('last_wake_at', 0) < config.get('cooldown', 0):
         save(config, path, args)
+        return 0
+    if (not config.get('once') and not config.get('repeat')
+            and config.get('last_wake_output') == output):
+        if had_error:
+            save(config, path, args)
         return 0
     message = config['prompt'] + (f'\n\n{output}' if output else '')
     if args.dry_run:
         print(f'WOULD WAKE {config["session"]}: {message}')
         return 0
     config['last_wake_at'] = now
+    if not config.get('once'):
+        config['last_wake_output'] = output
     save(config, path, args)
     try:
         deliver(config, binary, message)
@@ -242,8 +250,10 @@ def crash_alert(config, path, binary, args, now, detail):
 
 def watch_staleness(config, path, binary, args, now):
     """exit 1 is a normal no-match, but a loop that never matches must not stay silent."""
-    changed = bool(config.get('consecutive_errors'))
+    had_output = 'last_wake_output' in config
+    changed = bool(config.get('consecutive_errors')) or had_output
     config['consecutive_errors'] = 0
+    config.pop('last_wake_output', None)
     last_activity = max(config.get('armed_at', 0), config.get('last_wake_at', 0),
                         config.get('last_alert_at', 0))
     if last_activity == 0:
@@ -337,6 +347,8 @@ def main(argv=None):
     arm.add_argument('--check', required=True, help='shell command; exit 0 means wake')
     arm.add_argument('--prompt', required=True, help='wake message')
     arm.add_argument('--once', action='store_true', help='remove the loop after the first wake')
+    arm.add_argument('--repeat', action='store_true',
+                     help='wake on every passing tick even when check output is unchanged')
     arm.add_argument('--cooldown', type=int, default=0, help='minimum seconds between wakes')
     arm.add_argument('--error-threshold', type=strike_count, default=DEFAULT_ERROR_THRESHOLD,
                      help='consecutive check crashes or timeouts before waking the session; '

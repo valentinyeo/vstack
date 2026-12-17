@@ -126,14 +126,21 @@ def model(config, code, idle, dry_run, detail):
     if not idle:
         return {'removed': False, 'state': after, 'sends': [], 'printed': ''}
     if code == 0:
+        had_error = bool(errors) or 'last_error' in config
         after['consecutive_errors'] = 0
         after.pop('last_error', None)
-        message = PROMPT + (f'\n\n{OUTPUT}' if OUTPUT else '')
         if NOW - wake < cooldown:
             return {'removed': False, 'state': after, 'sends': [], 'printed': ''}
+        if (not once and not config.get('repeat')
+                and config.get('last_wake_output') == OUTPUT):
+            return {'removed': False, 'state': after if had_error else dict(config),
+                    'sends': [], 'printed': ''}
+        message = PROMPT + (f'\n\n{OUTPUT}' if OUTPUT else '')
         if dry_run:
             return {'removed': False, 'state': after, 'sends': [], 'printed': would_wake(message)}
         after['last_wake_at'] = NOW
+        if not once:
+            after['last_wake_output'] = OUTPUT
         return {'removed': once, 'state': None if once else after, 'sends': [message],
                 'printed': ''}
     if code in DETAIL:
@@ -150,15 +157,18 @@ def model(config, code, idle, dry_run, detail):
         after['consecutive_errors'] = 0
         return {'removed': False, 'state': after, 'sends': [message], 'printed': ''}
     unchanged = dict(config)
+    had_output = 'last_wake_output' in config
+    changed = bool(errors) or had_output
     after['consecutive_errors'] = 0
+    after.pop('last_wake_output', None)
     last_activity = max(armed, wake, alert)
     if last_activity == 0:
         after['armed_at'] = NOW
         return {'removed': False, 'state': after, 'sends': [], 'printed': ''}
     silent = NOW - last_activity
     if not (max_silent > 0 and silent >= max_silent and NOW - recent >= cooldown):
-        # A reset strike count is only worth a write when a strike was actually recorded.
-        return {'removed': False, 'state': after if errors else unchanged, 'sends': [],
+        # A reset strike count or cleared output is only worth a write when state changed.
+        return {'removed': False, 'state': after if changed else unchanged, 'sends': [],
                 'printed': ''}
     message = (f'[agent-loop stale] loop has been silent for {silent / 3600:.1f}h '
                '(check keeps returning exit 1). Inspect your loop state or check script to make '
@@ -173,15 +183,23 @@ def assert_invariants(config, code, idle, dry, got):
     """The named properties this model exists to prove, read off the real tick's output."""
     where = (config, code, idle, dry)
     once = config['once']
+    repeat = bool(config.get('repeat'))
+    cooldown = config.get('cooldown', 0)
     threshold = int(config.get('error_threshold', 2))
     errors = int(config.get('consecutive_errors', 0))
     max_silent = int(config.get('max_silent', 0 if once else 21600))
     wake = config.get('last_wake_at', 0)
     state = got['state'] or {}
     recovered = once and wake > 0
+    suppressed = (not once and not repeat
+                  and config.get('last_wake_output') == OUTPUT)
     if dry:
         assert not got['sends'], ('a dry tick never sends', where)
         assert got['removed'] or got['state'] == config, ('a dry tick never writes', where)
+    if code == 0 and suppressed:
+        assert not got['sends'], ('identical stdout never wakes a recurring loop', where)
+    if dry and code == 0 and suppressed:
+        assert got['printed'] == '', ('a dry suppressed duplicate prints nothing', where)
     if not idle:
         assert not got['sends'], ('a busy chat is never woken', where)
         assert got['removed'] == recovered, ('a busy chat stays armed unless recovering', where)
@@ -200,8 +218,15 @@ def assert_invariants(config, code, idle, dry, got):
             assert state.get('consecutive_errors', 0) == 0, ('an alert resets the strikes', where)
     if code == 0 and got['sends']:
         assert got['removed'] == once, ('a normal wake disarms --once', where)
+        if not once:
+            assert state.get('last_wake_output') == OUTPUT, ('a recurring wake records its output', where)
+    if code == 1 and idle and not dry:
+        assert 'last_wake_output' not in state, ('exit 1 clears last_wake_output', where)
     if code == 1 and idle and not dry and not got['sends']:
         assert state.get('consecutive_errors', 0) == 0, ('exit 1 clears the strikes', where)
+    if (code == 0 and idle and not dry and not once and repeat
+            and NOW - wake >= cooldown):
+        assert len(got['sends']) == 1, ('repeat opts out of wake dedupe', where)
     if code in DETAIL and idle and not dry and not got['sends'] and not recovered:
         recent = max(wake, config.get('last_alert_at', 0))
         quiet = (threshold <= 0 or errors + 1 < threshold
@@ -253,6 +278,27 @@ def loop_states():
                     if source:
                         config[f'last_{source}_at'] = NOW - recent
                     count += explore(loop, config)
+    # Wake dedupe and --repeat: saved output and repeat across key loop shapes.
+    activity_options = (
+        {'last_wake_at': 0, 'armed_at': NOW},
+        {'last_wake_at': NOW - 1, 'armed_at': NOW},
+        {'last_wake_at': 0, 'armed_at': NOW - 100000, 'max_silent': 21600},
+    )
+    error_states = ({}, {'consecutive_errors': 1}, {'last_error': 'old crash'})
+    for once, cooldown, repeat, saved, errors, activity in itertools.product(
+            (False, True), (0, 12), (False, True), (None, OUTPUT, 'other', 'absent'),
+            error_states, activity_options):
+        config = {'name': 'loop', 'session': SESSION, 'every': '5m',
+                  'check': 'check', 'prompt': PROMPT, 'once': once,
+                  'cooldown': cooldown, 'repeat': repeat, 'systemd': False,
+                  'error_threshold': 2,
+                  'max_silent': activity.get('max_silent', 0 if once else 21600),
+                  'last_wake_at': activity['last_wake_at'], 'last_alert_at': 0,
+                  'armed_at': activity['armed_at']}
+        config.update(errors)
+        if saved != 'absent':
+            config['last_wake_output'] = saved
+        count += explore(loop, config)
     # State files armed before the watchdog shipped: only last_wake_at exists.
     for once, cooldown, age in itertools.product(
             (False, True), (0, 12), (0, 10000, 21600, 100000)):

@@ -232,6 +232,79 @@ class AgentLoop(unittest.TestCase):
         self.run_loop('tick', '--name', 'pr-watch')
         self.assertEqual(len(self.sent()), 1)
 
+    def test_identical_output_wakes_a_recurring_loop_once(self):
+        cards = [f'todo HT-{number}: card' for number in range(1, 9)]
+        self.start(check="printf '%s\\n' " + ' '.join(f'"{row}"' for row in cards))
+        for _ in range(4):
+            self.assertEqual(self.run_loop('tick', '--name', 'pr-watch').returncode, 0)
+        self.assertEqual(len(self.sent()), 1)
+        self.assertEqual(self.state_of()['last_wake_output'], '\n'.join(cards))
+        self.assertFalse(self.state_of()['repeat'])
+
+    def test_changed_output_wakes_a_recurring_loop_immediately(self):
+        out = self.home / 'out'
+        out.write_text('one\n')
+        self.start(check=f'cat "{out}"')
+        self.run_loop('tick', '--name', 'pr-watch')
+        self.run_loop('tick', '--name', 'pr-watch')
+        self.assertEqual(len(self.sent()), 1)
+        out.write_text('two\n')
+        self.run_loop('tick', '--name', 'pr-watch')
+        self.assertEqual(len(self.sent()), 2)
+        self.assertIn('\n\ntwo', self.sent()[1])
+
+    def test_exit_one_clears_last_wake_output_so_same_output_wakes_again(self):
+        self.start(check='echo same')
+        self.run_loop('tick', '--name', 'pr-watch')
+        self.assertEqual(len(self.sent()), 1)
+        self.patch_state(check='exit 1')
+        self.run_loop('tick', '--name', 'pr-watch')
+        self.assertNotIn('last_wake_output', self.state_of())
+        self.patch_state(check='echo same')
+        self.run_loop('tick', '--name', 'pr-watch')
+        self.assertEqual(len(self.sent()), 2)
+
+    def test_repeat_opts_out_of_wake_dedupe(self):
+        self.start('pr-watch', 'echo same', '--repeat')
+        self.assertTrue(self.state_of()['repeat'])
+        for _ in range(3):
+            self.run_loop('tick', '--name', 'pr-watch')
+        self.assertEqual(len(self.sent()), 3)
+
+    def test_empty_output_deduplicates_until_exit_one(self):
+        self.start(check='true')
+        self.run_loop('tick', '--name', 'pr-watch')
+        self.assertEqual(self.state_of()['last_wake_output'], '')
+        self.run_loop('tick', '--name', 'pr-watch')
+        self.assertEqual(len(self.sent()), 1)
+        self.patch_state(check='exit 1')
+        self.run_loop('tick', '--name', 'pr-watch')
+        self.patch_state(check='true')
+        self.run_loop('tick', '--name', 'pr-watch')
+        self.assertEqual(len(self.sent()), 2)
+
+    def test_dry_run_on_a_suppressed_duplicate_prints_nothing_and_keeps_state(self):
+        self.start(check='echo same')
+        self.run_loop('tick', '--name', 'pr-watch')
+        state = self.state / 'pr-watch.json'
+        before = state.read_bytes()
+        result = self.run_loop('tick', '--name', 'pr-watch', '--dry-run')
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, '', ''))
+        self.assertEqual(len(self.sent()), 1)
+        self.assertEqual(state.read_bytes(), before)
+
+    def test_cooldown_holds_repeat_wakes_even_when_output_changes(self):
+        for name, extra in (('pr-watch', ()), ('repeat-watch', ('--repeat',))):
+            with self.subTest(name=name):
+                out = self.home / f'{name}.out'
+                out.write_text('one\n')
+                self.start(name, f'cat "{out}"', '--cooldown', '3600', *extra)
+                before = len(self.sent())
+                self.run_loop('tick', '--name', name)
+                out.write_text('two\n')
+                self.run_loop('tick', '--name', name)
+                self.assertEqual(len(self.sent()) - before, 1)
+
     def test_once_removes_its_own_loop_after_waking(self):
         self.start('pr-watch', 'echo done', '--once')
         self.run_loop('tick', '--name', 'pr-watch', '--dry-run')

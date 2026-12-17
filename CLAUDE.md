@@ -19,6 +19,7 @@
 | Route verifier waits after tests stay green for 30 minutes | `tools/gh-wrapper/wait-checks`, `tests/test_wait_checks.py` |
 | Cached REST reads only | `hooks/gh_api_guard.py` |
 | Keep goal loops running | `hooks/mission_loop_guard.py`, `scripts/loop_checks.py`, `tests/test_loop_checks.py` |
+| Deduplicate unchanged loop wakes; skip cards with a `blockerCommentId` | `scripts/agent-loop`, `scripts/board-check`, `.claude/skills/verify-formal/check-invariants.py`, `tests/test_agent_loop.py`, `tests/test_board_check.py` |
 | End board status replies with verified board-pulse telemetry | `hooks/pacer-guard.py`, `scripts/agent-loop`, `scripts/board-check`, `scripts/board-pulse`, `scripts/loop_checks.py`, `tests/test_loop_checks.py` |
 | Never reopen settled decisions | `hooks/settled_decisions_guard.py` |
 | Use the approved stack | `hooks/stack_guard.py` |

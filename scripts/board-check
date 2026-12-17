@@ -673,7 +673,8 @@ def open_blocker(row):
 
 
 def skip(task):
-    if task.get('sectionIsDone') or task.get('status') != 'Normal' or task.get('waitingOnUserId'):
+    if (task.get('sectionIsDone') or task.get('status') != 'Normal'
+            or task.get('waitingOnUserId') or task.get('blockerCommentId')):
         return True
     return any(open_blocker(row) for row in task.get('blockingTasks') or ())
 

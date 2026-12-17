@@ -152,6 +152,18 @@ class BoardCheckTest(unittest.TestCase):
         found = self.found(cards)
         self.assertEqual([row['key'] for row in found['stale_doing']], ['VSTA-5', 'VSTA-6'])
 
+    def test_blocker_comment_skips_backlog_task_but_stays_open(self):
+        # HTPR-7979: a Backlog card with an active blocker comment is not actionable.
+        blocked = card('HTPR-7979', 'Backlog', status='Normal', waitingOnUserId=None,
+                       blockerCommentId=441125, blockingTasks=[])
+        self.assertTrue(m.skip(blocked))
+        pulse = {}
+        found = self.found([blocked], pulse_out=pulse)
+        self.assertEqual(found['todo'], [])
+        self.assertEqual(found['stale_doing'], [])
+        self.assertEqual(pulse['actionable'], 0)
+        self.assertEqual(pulse['open'], 1)
+
     def test_stale_doing_needs_a_live_worker(self):
         cards = [card('VSTA-1', 'Doing'), card('VSTA-2', 'Building')]
         self.assertEqual(len(self.found(cards)['stale_doing']), 2)
