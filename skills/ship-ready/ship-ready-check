@@ -212,6 +212,7 @@ def stale_skill_paths(skill_dir, repo):
     prefixes = ('src/', 'app/', 'lib/', 'packages/', 'services/', 'scripts/', 'hooks/',
                 'tools/', 'skills/', 'config/', 'cmd/', 'internal/', 'web/', 'api/',
                 'server/', 'client/')
+    mcp_methods = frozenset({'tools/list', 'tools/call', 'tools/list_changed'})
     missing = set()
     for path in [skill_dir / 'SKILL.md', *sorted((skill_dir / 'features').glob('*.md'))]:
         fence = None
@@ -232,6 +233,8 @@ def stale_skill_paths(skill_dir, repo):
                 if not target.startswith(prefixes) or any(c in target for c in '<>{}*$?[]…') or '...' in target:
                     continue
                 target = re.sub(r':\d+(?::\d+)?$', '', target.split('#', 1)[0])
+                if target in mcp_methods:
+                    continue
                 if not any((base / target).exists() for base in (repo, skill_dir, path.parent)):
                     missing.add(target)
     return sorted(missing)

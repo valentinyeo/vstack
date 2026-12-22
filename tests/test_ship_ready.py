@@ -315,6 +315,19 @@ jobs:
         self.put('.claude/skills/verify/features/nested/ignored.md', '`cmd/not-scanned`\n')
         self.assertEqual(READY.stale_skill_paths(folder, self.repo), ['internal/missing', 'scripts/missing'])
 
+    def test_drift_scanner_ignores_mcp_json_rpc_method_tokens(self):
+        folder = self.repo / '.claude/skills/verify-mcp-api'
+        self.put('.claude/skills/verify-mcp-api/SKILL.md',
+                 REAL_SKILL + 'Call `tools/list` then `tools/call`, watch `tools/list_changed`.\n')
+        self.put('.claude/skills/verify-mcp-api/features/mcp-tools.md',
+                 'Methods: `tools/list`, `tools/call`, `tools/list_changed`.\n')
+        self.assertEqual(READY.stale_skill_paths(folder, self.repo), [])
+        self.assertTrue(self.result('verify')['ok'])
+        self.put('.claude/skills/verify-mcp-api/features/mcp-tools.md',
+                 'Methods: `tools/list`, `tools/call`, `tools/list_changed`, `tools/deleted-helper`.\n')
+        self.assertEqual(READY.stale_skill_paths(folder, self.repo), ['tools/deleted-helper'])
+        self.assertFalse(self.result('verify')['ok'])
+
     def test_a_reasoned_exemption_passes_and_an_empty_one_does_not(self):
         exempt = self.put('.verify-exempt', '\n\n')
         self.assertFalse(self.result('verify')['ok'])
