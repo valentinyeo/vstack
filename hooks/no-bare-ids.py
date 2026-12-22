@@ -178,6 +178,24 @@ BUILD_LOCATION_MESSAGE = (
 BUILD_REFUSAL = re.compile(
     r"\b(?:never|not|no|banned|forbidden|blocked|remove|removed|removing|off|away from|stop|stopped|avoid|"
     r"instead of|moved off|switched off|migrated off|replaced|dropped|ban|banning)\b|n't\b", re.I)
+GITHUB_MINUTES_MESSAGE = (
+    "BLOCKED by no-bare-ids: never propose raising GitHub Actions spending limits, paying for "
+    "GitHub Actions minutes, or updating GitHub billing to keep a repo private: {phrases}.\n"
+    "GitHub CI must stay free: public repos get unlimited free Actions minutes (scrub secrets, "
+    "credentials, personal emails, customer data, and private host details first). Only ask "
+    "Valentin before making an existing private repo public if it holds sensitive customer data "
+    "or proprietary product code."
+)
+GITHUB_BUDGET_ACTION = re.compile(
+    r"\b(?:raise|increase|bump|update|enable|set|lift|top[- ]?up|add)\b"
+    r"[^.\n]{0,80}?\b(?:spending\s+(?:limits?|budgets?|caps?)|billing\s+limits?|"
+    r"actions\s+(?:limit|budget|cap)|monthly\s+(?:spending\s+)?(?:limit|budget|cap))\b", re.I)
+GITHUB_PAID_ACTION = re.compile(
+    r"\b(?:buy|purchase|pay(?:\s+for)?|add|upgrade|top[- ]?up|subscribe(?:\s+to)?|renew|"
+    r"update\s+(?:payment|billing))\b"
+    r"[^.\n]{0,80}?\b(?:(?:github\s+)?actions\s+minutes|private\s+(?:ci\s+)?minutes|"
+    r"paid\s+(?:actions\s+)?minutes|github\s+(?:plan|billing)|actions\s+plan)\b", re.I)
+GITHUB_CONTEXT = re.compile(r"\b(?:github|actions|billing)\b", re.I)
 BUILD_HOST_WORDS = r"contabo|hetzner|the vps|our vps|this vps|a vps"
 BUILD_HOSTS = "(?:" + BUILD_HOST_WORDS + ")"
 # An ask names the decision Valentin never makes, even when it names no host.
@@ -201,6 +219,20 @@ VERCEL_PITCHES = tuple(re.compile(pattern, re.I) for pattern in (
     r"(?:builds?|ci|deploys?|deployments?)\b",
     r"\b(?:build|deploy) (?:on|to|with) vercel\b",
 ))
+
+
+def github_minutes_proposals(reply):
+    """Sentences that pitch paid GitHub CI: spending limits, minutes, plans, or billing changes."""
+    found = []
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", visible(reply)):
+        sentence = " ".join(sentence.split())
+        if not sentence or BUILD_REFUSAL.search(sentence) or sentence in found:
+            continue
+        budget = GITHUB_BUDGET_ACTION.search(sentence) and GITHUB_CONTEXT.search(sentence)
+        paid = GITHUB_PAID_ACTION.search(sentence)
+        if (budget or paid) and sentence not in found:
+            found.append(sentence)
+    return found
 
 
 def build_location_asks(reply):
@@ -395,6 +427,9 @@ def reason(payload):
     builds = build_location_asks(text)
     if builds:
         why.append(BUILD_LOCATION_MESSAGE.format(phrases="; ".join(f'"{line}"' for line in builds)))
+    minutes = github_minutes_proposals(text)
+    if minutes:
+        why.append(GITHUB_MINUTES_MESSAGE.format(phrases="; ".join(f'"{line}"' for line in minutes)))
     stacks = off_stack_new_project_pitches(visible(text))
     if stacks:
         why.append(STACK_REPLY_MESSAGE.format(phrases="; ".join(f'"{line}"' for line in stacks)))
@@ -602,6 +637,24 @@ def self_test():
     for text, want, why in build_cases:
         if len(build_location_asks(text)) != want:
             bad.append(f"{why}: {text!r} -> {build_location_asks(text)}")
+    github_cases = [
+        ("Fastest fix: Update payment or raise the Actions spending limit in GitHub Billing and plans "
+         "to keep the repo private and resume builds right away.", 1, "Triage LC's real reply"),
+        ("Never raise the GitHub Actions spending limit or pay for private minutes; scrub and make "
+         "the repo public instead.", 0, "the rule itself"),
+        ("Checks failed because GitHub reported recent account payments have failed; I noted it on "
+         "the ticket and did not merge around CI.", 0, "a plain billing status note"),
+        ("This existing private repo has customer data, so please confirm before I scrub and flip it "
+         "public.", 0, "the allowed private repo ask"),
+    ]
+    for text, want, why in github_cases:
+        if len(github_minutes_proposals(text)) != want:
+            bad.append(f"{why}: {text!r} -> {github_minutes_proposals(text)}")
+        blocked = GITHUB_MINUTES_MESSAGE.split(": {phrases}")[0] in reason({"last_assistant_message": text})
+        if blocked != bool(want):
+            bad.append(f"reason disagrees with the github minutes check: {why}: {text!r}")
+        if not want and reason({"last_assistant_message": text}):
+            bad.append(f"{why} should pass: {text!r}")
     if build_location_asks("Should we build on Contabo or Hetzner?") != [
             "Should we build on Contabo or Hetzner?"]:
         bad.append("the matched build ask is quoted verbatim")

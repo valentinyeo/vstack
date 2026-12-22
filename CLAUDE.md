@@ -33,7 +33,7 @@
 | Prove loop and guard invariants | `.claude/skills/verify-formal/check-invariants.py` |
 | Publish HTML to yeoux.net; upload images to screencast2.com with `scripts/sc2-upload` | `scripts/sc2-upload`, `hooks/reply_brevity_guard.py`, `hooks/no-bare-ids.py`, `tests/test_report_page_hub.py` |
 | Register hooks; keep paths valid | `tests/test_context_hygiene.py`, `scripts/skill-validate.py`, `scripts/context-audit`, `tests/test_context_audit.py` |
-| New repos default public; private needs `PRIVATE_REASON` approval | `hooks/repo_public_guard.py`, `tests/test_repo_public_guard.py` |
+| Free public GitHub CI; no paid minutes | `hooks/repo_public_guard.py`, `hooks/no-bare-ids.py`, `tests/test_repo_public_guard.py` |
 
 ## Verification
 

@@ -15,6 +15,7 @@ Money, keys, deleting live data, exposing a private repo, and design choices sti
 The hook is declared in skills/valentin-mode/SKILL.md's frontmatter and also used by Antigravity.
 It reads transcripts inline without importing another skill.
 """
+import importlib.util
 import json
 import shutil
 import subprocess
@@ -33,6 +34,8 @@ PR_MESSAGE = 'Every pull request link comes with the Hypertask ticket link for t
 URL_MESSAGE = 'BLOCKED by no-bare-ids: your reply shows bare or untitled URLs to Valentin:'
 IMAGE_MESSAGE = 'Image upload/link to yeoux.net blocked: yeoux.net sits behind login so Multi Bot cannot embed images.'
 GO_AHEAD_MESSAGE = 'BLOCKED by no-bare-ids: your reply stops to ask Valentin for go-ahead on a clear reversible fix:'
+GITHUB_MINUTES_MESSAGE = ('never propose raising GitHub Actions spending limits, paying for '
+                          'GitHub Actions minutes, or updating GitHub billing to keep a repo private:')
 TICKET = 'https://app.hypertask.ai/detail/project-13556/213'
 PR = 'https://github.com/valentinyeo/vstack/pull/378'
 
@@ -360,6 +363,47 @@ class NoBareIds(unittest.TestCase):
     def test_go_ahead_names_alongside_another_finding(self):
         reason = self.assert_blocked('VSTA-213 is the ticket. Should I fix it now?', GO_AHEAD_MESSAGE)
         self.assertIn(MESSAGE, reason)
+
+    def test_triage_github_billing_proposal_blocks_by_reason_and_both_harnesses(self):
+        quote = ('Fastest fix: Update payment or raise the Actions spending limit in GitHub Billing '
+                 'and plans to keep the repo private and resume builds right away.')
+        spec = importlib.util.spec_from_file_location('no_bare_ids_hook', HOOK)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        self.assertIn(GITHUB_MINUTES_MESSAGE, module.reason({'last_assistant_message': quote}))
+        reason = self.assert_blocked(quote, GITHUB_MINUTES_MESSAGE)
+        self.assertIn('Update payment or raise the Actions spending limit', reason)
+        for payload, harness, decision in ((json.dumps({'last_assistant_message': quote}), None, 'block'),
+                                           (json.dumps({'last_assistant_message': quote}), 'agy',
+                                            'continue')):
+            with self.subTest(harness=harness):
+                result = self.hook(payload=payload, harness=harness)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                answer = json.loads(result.stdout)
+                self.assertEqual(answer.get('decision'), decision)
+                self.assertIn(GITHUB_MINUTES_MESSAGE, answer.get('reason', ''))
+
+    def test_github_minutes_variations_block_the_reply(self):
+        for reply in ('Increase the GitHub Actions spending limit.',
+                      'Buy extra GitHub Actions minutes to keep the repo private.',
+                      'Upgrade GitHub Billing for more private CI minutes.'):
+            with self.subTest(reply=reply):
+                reason = self.assert_blocked(reply, GITHUB_MINUTES_MESSAGE)
+                self.assertIn(reply, reason)
+
+    def test_github_minutes_refusals_status_notes_and_private_repo_gate_pass(self):
+        spec = importlib.util.spec_from_file_location('no_bare_ids_hook', HOOK)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        for reply in ('Never raise the GitHub Actions spending limit or pay for private minutes; '
+                      'scrub and make the repo public instead.',
+                      'Checks failed because GitHub reported recent account payments have failed; '
+                      'I noted it on the ticket and did not merge around CI.',
+                      'This existing private repo has customer data, so please confirm before I '
+                      'scrub and flip it public.'):
+            with self.subTest(reply=reply):
+                self.assert_passes(reply)
+                self.assertEqual(module.reason({'last_assistant_message': reply}), '')
 
     def test_its_self_test_passes(self):
         result = subprocess.run([sys.executable, str(HOOK), '--self-test'], text=True, capture_output=True)
