@@ -30,9 +30,6 @@ SUBAGENT_MESSAGE = ('Do not burn Antigravity quota on coding or 4x subagents. Wr
                     'worktree and run ~/.local/bin/plan-pick --run to use your other subscriptions.')
 CLI_MESSAGE = ('Do not launch coding CLIs directly from an owner chat. Route workers through '
                '~/.local/bin/plan-pick --run so your paid subscriptions drain evenly.')
-MULTI_EDIT_MESSAGE = ('Owner chats may only make 1-file edits directly so Antigravity quota lasts '
-                      'all week. Put multi-file work in brief.txt inside a worktree and run '
-                      '~/.local/bin/plan-pick --run.')
 # Valentin, 2026-12-02 (VSTA-401): Hypertask spends far more than it brings in, so stay strictly frugal; pay-per-use AI APIs are off for every chat.
 PAID_API_MESSAGE = ('Zero-API economics: paid AI API calls are forbidden by default (curl to Anthropic, '
                     'OpenAI, OpenRouter or Vercel AI Gateway, or --provider openrouter/vercel-ai-gateway). '
@@ -46,11 +43,9 @@ PAID_PROVIDERS = ('vercel-ai-gateway', 'openrouter')
 HTTP_TOOLS = ('curl', 'wget', 'http', 'https', 'xh', 'httpie', 'node')
 # Only read-only research lookups and explicit image generation stay inside the quota lane.
 ALLOWED_SUBAGENTS = ('research', 'image-generator')
-EDIT_TOOLS = ('edit_file', 'write_file')
 DIRECT_CLIS = {'claude': ('-p', '--print'), 'pi': ('-p', '--print'), 'codex': ('exec',),
                'cursor-agent': (), 'opencode': ('run',)}
 HELP_FLAGS = ('--help', '-h', '--version', '-V')
-EXEMPT_EDIT_DIRS = ('.audit', '.gemini', '.git')
 # board-login is deliberately absent: detached subworkers ship without a board login.
 GATED = ('lane', 'ci-release', 'verify', 'formal-verify')
 SETUP_FILES = {'.ship-lane', '.verify-exempt', '.formal-verify-exempt', 'CLAUDE.md', 'AGENTS.md'}
@@ -386,76 +381,6 @@ def build_infra_block(command, depth=0):
     return None
 
 
-def repo_top(start):
-    try:
-        done = subprocess.run(['git', '-C', str(start), 'rev-parse', '--show-toplevel'],
-                              capture_output=True, text=True, timeout=2)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if done.returncode != 0 or not done.stdout.strip():
-        return None
-    return Path(done.stdout.strip())
-
-
-def dirty_files(repo):
-    """Repo-relative paths already touched, minus the brief and audit scratch."""
-    try:
-        done = subprocess.run(['git', '-C', str(repo), 'status', '--porcelain'],
-                              capture_output=True, text=True, timeout=2)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if done.returncode != 0:
-        return None
-    found = set()
-    for line in done.stdout.splitlines():
-        path = line[3:].strip().strip('"')
-        if ' -> ' in path:
-            path = path.split(' -> ', 1)[1]
-        if path and path != 'brief.txt' and not path.startswith('.audit/'):
-            found.add(path)
-    return found
-
-
-def exempt_edit(path):
-    """The brief and audit scratch are never repo work, so never a second file."""
-    return path.name == 'brief.txt' or bool(set(path.parts) & set(EXEMPT_EDIT_DIRS))
-
-
-def edit_block(payload, data, cwd):
-    """One direct file edit per repo in an owner chat; a second file goes to a worker."""
-    if tool_name(payload) not in EDIT_TOOLS:
-        return None
-    raw = next((data[key] for key in ('path', 'file_path', 'filepath', 'file', 'target_file')
-                if isinstance(data.get(key), str) and data[key].strip()), None)
-    if raw is None:
-        return None
-    path = Path(raw.strip()).expanduser()
-    if not path.is_absolute():
-        base = cwd if isinstance(cwd, (str, os.PathLike)) and str(cwd).strip() else os.getcwd()
-        path = Path(base) / path
-    try:
-        path = path.resolve()
-    except (OSError, RuntimeError, ValueError):
-        return None
-    if exempt_edit(path):
-        return None
-    start = path if path.is_dir() else path.parent
-    while not start.is_dir() and start.parent != start:
-        start = start.parent
-    # No repo at all (scratch space under /tmp, a loose file) means nothing to protect.
-    repo = repo_top(start)
-    if repo is None:
-        return None
-    try:
-        relative = path.relative_to(repo).as_posix()
-    except ValueError:
-        return None
-    dirty = dirty_files(repo)
-    if dirty is None or not dirty or relative in dirty:
-        return None
-    return MULTI_EDIT_MESSAGE
-
-
 def quota_block(payload, data, command, cwd, agy):
     """None when an owner chat may go ahead, else the message that reroutes it."""
     if worker():
@@ -466,7 +391,7 @@ def quota_block(payload, data, command, cwd, agy):
     found = subagent_block(payload, data)
     if found:
         return found
-    return edit_block(payload, data, cwd) if agy else None
+    return None
 
 
 def git_prefix(rest):
@@ -743,7 +668,7 @@ def ship_cd_self_test(temp):
 
 
 def quota_self_test(temp):
-    """The three quota guards, and the plan-pick worker escape hatch."""
+    """The two quota guards, direct edits and the plan-pick worker escape hatch."""
     saved = os.environ.pop('PLAN_PICK_WORKER', None)
     def subagent(kind):
         return quota_block({'toolName': 'invoke_subagent', 'tool_input': {'TypeName': kind}},
@@ -762,30 +687,22 @@ def quota_self_test(temp):
                     'claude --version', 'codex --help', 'git log --grep "claude -p"',
                     "cat > brief.txt <<'EOF'\nclaude -p fix\nEOF", 'rtk git push'):
         assert cli_block(command) is None, command
-    base = Path(temp)
-    repo = base / 'quota'
-    repo.mkdir()
-    (repo / 'app.py').write_text('a\n')
-    git(repo, 'init', '-q')
-    git(repo, 'add', '-A')
-    git(repo, 'commit', '-qm', 'base')
-
-    def edit(path):
-        return edit_block({'toolName': 'edit_file'}, {'path': path}, repo)
-
-    assert edit('app.py') is None, 'the first file edit is allowed'
-    (repo / 'app.py').write_text('b\n')
-    assert edit('app.py') is None, 're-editing the same file is allowed'
-    assert edit('brief.txt') is None and edit('../outside.py') is None
-    assert edit('/tmp/quota-second.py') is None and edit('.audit/x.md') is None
-    assert edit('second.py') == MULTI_EDIT_MESSAGE, 'a second distinct file is blocked'
-    assert edit(str(base / 'loose.py')) is None, 'outside any git repo'
+    # VSTA-483: orchestrator chats decide direct edits; multiple files are allowed.
+    for tool, data in (({'toolName': 'edit_file'}, {'path': 'app.py'}),
+                       ({'toolName': 'edit_file'}, {'file_path': 'app.py'}),
+                       ({'toolName': 'write_file'}, {'path': 'second.py'}),
+                       ({'toolName': 'write_file'}, {'file_path': 'third.py'})):
+        assert quota_block(tool, data, '', temp, True) is None, 'Antigravity direct edit'
+        assert quota_block(tool, data, '', temp, False) is None, 'Claude Code direct edit'
+    assert quota_block({}, {}, 'claude -p fix', temp, True) == CLI_MESSAGE
+    assert quota_block({'toolName': 'invoke_subagent', 'tool_input': {'TypeName': 'self'}},
+                       {'typename': 'self'}, '', temp, True) == SUBAGENT_MESSAGE
     os.environ['PLAN_PICK_WORKER'] = '1'
     try:
         assert quota_block({'toolName': 'invoke_subagent', 'tool_input': {'TypeName': 'self'}},
                            {'typename': 'self'}, '', None, True) is None, 'worker subagent'
-        assert quota_block({}, {'command': 'claude -p fix'}, 'claude -p fix', repo, True) is None
-        assert quota_block({'toolName': 'write_file'}, {'path': 'second.py'}, '', repo, True) is None
+        assert quota_block({}, {'command': 'claude -p fix'}, 'claude -p fix', temp, True) is None
+        assert quota_block({'toolName': 'write_file'}, {'path': 'second.py'}, '', temp, True) is None
     finally:
         os.environ.pop('PLAN_PICK_WORKER', None)
         if saved is not None:

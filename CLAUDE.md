@@ -1,7 +1,7 @@
 # vstack
 
 - Hypertask board: 13556, label: Vstack Maintainer.
-- Owner chats edit 1 file directly; otherwise `~/.local/bin/plan-pick --detached --run` from a branch worktree.
+- Orchestrators decide when to edit directly vs spawn `~/.local/bin/plan-pick --detached --run` from a worktree.
 - Leave the 12 approved skills untouched, including `skills/valentin-mode/SKILL.md`.
 - Route `/correct` fixes to the highest pstack layer: hook/tool gate first, global `playbooks/*.md` extension second, slim `valentin-mode` rule last.
 - No local tests/builds on this VPS; GitHub-hosted CI only. Fast checks below are allowed.

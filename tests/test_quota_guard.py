@@ -88,33 +88,35 @@ class QuotaGuard(unittest.TestCase):
                                env=env)
         self.assertEqual(json.loads(result.stdout), {'decision': 'allow'})
 
-    def test_one_direct_file_edit_per_repo_on_antigravity(self):
+    def test_orchestrator_direct_edits_are_uncapped(self):
+        """VSTA-483: Antigravity/Neon and Claude Code chats edit many files; CLI and 4x subagents stay blocked."""
         with tempfile.TemporaryDirectory() as temp:
             repo = self.repo(temp)
-            first = {'toolName': 'edit_file', 'tool_input': {'Path': 'app.py', 'cwd': str(repo)}}
-            self.assertEqual(self.decision(first), ('allow', ''))
-            (repo / 'app.py').write_text('b\n')
-            self.assertEqual(self.decision(first), ('allow', ''), 'same file again')
-            for path in ('brief.txt', '/tmp/x.txt', '.audit/notes.md'):
-                with self.subTest(path=path):
+            for path in ('app.py', 'second.py', 'third.md', 'brief.txt'):
+                with self.subTest(harness='agy', path=path):
                     self.assertEqual(self.decision(
-                        {'toolName': 'write_file', 'tool_input': {'path': path, 'cwd': str(repo)}}),
+                        {'toolName': 'edit_file', 'tool_input': {'path': path, 'cwd': str(repo)}}),
                         ('allow', ''))
-            second = {'toolName': 'write_file',
-                      'tool_input': {'file_path': 'second.py', 'cwd': str(repo)}}
-            decision, reason = self.decision(second)
-            self.assertEqual(decision, 'deny')
-            self.assertIn('1-file edits directly', reason)
-            self.assertEqual(self.decision(second, env=self.worker_env()), ('allow', ''))
-
-    def test_edit_guard_leaves_other_harnesses_alone(self):
-        with tempfile.TemporaryDirectory() as temp:
-            repo = self.repo(temp)
+                    result = self.run_hook(
+                        {'toolName': 'write_file', 'tool_input': {'file_path': path, 'cwd': str(repo)}},
+                        harness='claude')
+                    self.assertEqual((result.returncode, result.stdout), (0, ''))
             (repo / 'app.py').write_text('b\n')
-            result = self.run_hook({'tool_name': 'Edit',
-                                    'tool_input': {'file_path': 'second.py', 'cwd': str(repo)}},
-                                   harness='claude')
-            self.assertEqual((result.returncode, result.stdout), (0, ''))
+            for command in ('claude -p "fix"', 'codex exec "fix"'):
+                with self.subTest(command=command):
+                    decision, reason = self.decision(
+                        {'toolName': 'run_command', 'tool_input': {'command': command}})
+                    self.assertEqual(decision, 'deny')
+                    self.assertIn(CLI, reason)
+            for kind in ('self', 'poteto-agent', 'general-purpose'):
+                with self.subTest(kind=kind):
+                    decision, reason = self.subagent(kind)
+                    self.assertEqual(decision, 'deny')
+                    self.assertIn(SUBAGENT, reason)
+            self.assertEqual(self.subagent('research'), ('allow', ''))
+            self.assertEqual(self.decision(
+                {'toolName': 'edit_file', 'tool_input': {'path': 'app.py', 'cwd': str(repo)}},
+                env=self.worker_env()), ('allow', ''))
 
     def test_bad_payloads_fail_open(self):
         for data in ({}, {'toolName': 'invoke_subagent'}, {'toolName': 'edit_file'},
