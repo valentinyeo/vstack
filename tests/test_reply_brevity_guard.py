@@ -36,6 +36,15 @@ SHORT = ('**Split the inbox by what needs you.**\n\n'
          '- **Attention:** questions and completed replies.\n'
          '- **Working:** agents still running, using the existing conversation state.\n'
          '- **Keep context:** preserve unread markers and selection when rows move.')
+MONZO_QUESTION = 'Did you ever reply to me when I asked you how we can remove Monzo?'
+MONZO_REPLY = (
+    '**No, I never replied to your Monzo question.**\n\n'
+    '- **Remove Monzo:** open Settings, Connected apps, select Monzo, then Remove access.\n'
+    '- **Why you did not see it:** my earlier turn ended before your question arrived.\n\n'
+    'Waiting on you: please confirm before I start the removal steps.')
+PULSE_FOOTER = (
+    'View: [Vstack](https://app.hypertask.ai/project?id=13556&view=vstack) '
+    'Open: 5 · Done: 1h 2 · 3h 1 · 6h 0 · 12h 0 · Loop: on (5m) · 20:05 CET')
 
 
 def user(text):
@@ -135,6 +144,29 @@ class ReplyBrevityStop(unittest.TestCase):
                 with self.subTest(harness=harness, text=text[:40]):
                     self.assert_allowed(harness, text)
 
+    def test_monzo_question_answer_is_not_forced_into_blocked_waiting(self):
+        for harness in HARNESSES:
+            with self.subTest(harness=harness):
+                self.assert_allowed(harness, MONZO_REPLY, prompt=MONZO_QUESTION)
+                self.assert_blocked(harness, MONZO_REPLY, 'buried confirmation trap',
+                                    prompt='Remove Monzo from my connected apps.')
+
+    def test_buried_confirmation_suppressed_by_explicit_blocked_line(self):
+        reply = (
+            '**Start the Click Blades autopilot.**\n\n'
+            'Blocked: waiting on Valentin for the dev store link.\n'
+            '- **Start** Reply "go" to kick off Owners 1 and 2 now.')
+        for harness in HARNESSES:
+            with self.subTest(harness=harness):
+                self.assert_allowed(harness, reply,
+                                    prompt='Run the Click Blades autopilot.')
+
+    def test_pulse_footer_is_not_counted_against_word_limit(self):
+        bullets = '\n'.join('- ' + 'word ' * 31 for _ in range(5))
+        for harness in HARNESSES:
+            with self.subTest(harness=harness):
+                self.assert_allowed(harness, f'{bullets}\n\n{PULSE_FOOTER}')
+
     def test_existing_go_ahead_diagnostic_is_preserved(self):
         for harness in HARNESSES:
             verdict = self.hook(harness, 'Let me know if you want me to implement the fix.')
@@ -214,6 +246,29 @@ class ReplyBrevityRules(unittest.TestCase):
         self.assertTrue(explicit_long_request({'transcript_path': '/missing/transcript',
                                               'last_user_message': 'Give me a deep dive'}))
         self.assertFalse(explicit_long_request({'last_user_message': 'Brief status please'}))
+
+    def test_pulse_footer_excluded_from_word_and_paragraph_limits(self):
+        bullets = '\n'.join('- ' + 'word ' * 31 for _ in range(5))
+        self.assertGreater(len(PULSE_FOOTER.split()) + 155, 160)
+        self.assertEqual(reply_brevity_violations(f'{bullets}\n\n{PULSE_FOOTER}'), [])
+        self.assertEqual(reply_brevity_violations('word ' * 40 + '\n' + PULSE_FOOTER), [])
+        self.assertTrue(any('reply is ' in v for v in reply_brevity_violations(
+            '\n'.join('- ' + 'word ' * 33 for _ in range(5)))))
+
+    def test_user_question_and_blocked_suppression(self):
+        buried = (
+            '**Start the Click Blades autopilot.**\n\n'
+            '- **Start** Reply "go" to kick off Owners 1 and 2 now.')
+        self.assertTrue(any('buried confirmation trap' in v
+                            for v in reply_brevity_violations(buried)))
+        self.assertFalse(any('buried confirmation trap' in v for v in
+                             reply_brevity_violations(
+                                 buried, {'last_user_message': MONZO_QUESTION})))
+        self.assertFalse(any('buried confirmation trap' in v for v in
+                             reply_brevity_violations(
+                                 buried + '\n\nBlocked: waiting on Valentin.')))
+        self.assertFalse(any('Waiting on you: please confirm' in v
+                             for v in reply_brevity_violations(buried)))
 
 
 if __name__ == '__main__':

@@ -105,9 +105,9 @@ def yeoux_image_links(text):
 
 REPLY_BREVITY_MESSAGE = (
     "BLOCKED by reply_brevity_guard: cut the reply to short scannable pospeak + i-have-adhd "
-    "shape ({violations}). Lead with one bold verdict, max 160 prose words, max 5 short bullets "
-    "(<=35 words each), zero em dashes or filler openers/closers. For longer write-ups, "
-    + BUILT_HTML_GUIDANCE + " and link it with a 3-line summary."
+    "shape ({violations}). Answer the user's question or lead with one bold verdict, max 160 "
+    "prose words, max 5 short bullets (<=35 words each), zero em dashes or filler openers/closers. "
+    "For longer write-ups, " + BUILT_HTML_GUIDANCE + " and link it with a 3-line summary."
 )
 FENCE = re.compile(
     r"^[ ]{0,3}(?:(?P<ticks>`{3,})(?!`)[^`\n]*|(?P<tildes>~{3,})(?!~)[^\n]*)"
@@ -147,6 +147,10 @@ CLOSER = re.compile(
     r"\b(?:Hope (?:this|that) helps|Happy to (?:help|clarify|dig|assist)|Feel free to|"
     r"Don'?t hesitate to|If you (?:have any|need any) (?:questions|help)|"
     r"Anything else (?:you need|I can))\b", re.I)
+CLI_LOOP_WAKE = re.compile(r"\[Message from CLI\]|\[agent-loop\]", re.I)
+PULSE_FOOTER_LINE = re.compile(
+    r"^\s*(?:(?:View|Board):\s+.+\s+)?Open:\s*\d+\s*·\s*Done:\s*1h\s+\d+\s*·\s*3h\s+\d+.*$",
+    re.M)
 
 
 def scan_text(text):
@@ -158,8 +162,8 @@ def scan_text(text):
     return LINK.sub(lambda match: "" if match['image'] else match['label'], text)
 
 
-def explicit_long_request(payload):
-    """Only the latest real user turn can authorize length, never tool results."""
+def latest_user_message(payload):
+    """Text of the latest real user turn, preferring transcript over fallback."""
     payload = payload or {}
     latest = payload.get('last_user_message', '')
     path = payload.get('transcript_path') or payload.get('transcriptPath')
@@ -201,7 +205,18 @@ def explicit_long_request(payload):
                                     and isinstance(block.get('text'), str))
             if isinstance(content, str) and content.strip():
                 latest = content
-    return isinstance(latest, str) and bool(LONG_REQUEST.search(latest))
+    return latest if isinstance(latest, str) else ''
+
+
+def is_user_question(payload):
+    """True for a direct human question turn, never a CLI or agent-loop wake."""
+    message = latest_user_message(payload)
+    return bool(message.strip()) and '?' in message and not CLI_LOOP_WAKE.search(message)
+
+
+def explicit_long_request(payload):
+    """Only the latest real user turn can authorize length, never tool results."""
+    return bool(LONG_REQUEST.search(latest_user_message(payload)))
 
 
 def word_count(text):
@@ -221,24 +236,25 @@ def reply_brevity_violations(text, payload=None):
     if NOTHING_WAITS.search(first) and word_count(text) > 15:
         found.append("empty 'Nothing waits on you' opener — lead with the actual outcome or verdict instead; "
                      "only open with waiting items when something actually waits on the user")
-    if rest and BURIED_CONFIRM.search(rest) and not IDLE_ANNOUNCED.search(first):
-        found.append("buried confirmation trap — you paused waiting for user confirmation at the bottom "
-                     "instead of the first sentence; start reversible work without asking, or open the very "
-                     "first line with 'Waiting on you: please confirm ... before I start' so the user sees "
-                     "the agent is idle")
+    if (rest and BURIED_CONFIRM.search(rest) and not IDLE_ANNOUNCED.search(first)
+            and not is_user_question(payload)
+            and not re.search(r'(?m)^\s*Blocked(?:\s+on\s+you)?(?:\s*\([^)]+\))?\s*:', rest, re.I)):
+        found.append("buried confirmation trap: put the decision you need up front in plain words, "
+                     "or start reversible work without asking")
     if CLOSER.search(text[-400:]):
         found.append('filler closer — end after the useful information')
     if re.search(r'\b(?:Uh oh|Oh no|Oops)\b', text, re.I):
         found.append('hand-wringing tone — state the problem and next action plainly')
     if explicit_long_request(payload):
         return found
-    total_words = word_count('\n'.join(BULLET.sub('', line) for line in text.splitlines()
+    counted = PULSE_FOOTER_LINE.sub('', text)
+    total_words = word_count('\n'.join(BULLET.sub('', line) for line in counted.splitlines()
                                       if not line.lstrip().startswith('|')))
     if total_words > MAX_WORDS:
         found.append(f'reply is {total_words} words (limit 160) — cut to BLUF + <=5 short bullets, '
                      'or ' + BUILT_HTML_GUIDANCE + ' and link it with a 3-line summary')
     paragraphs = []
-    for block in re.split(r'\n\s*\n', text):
+    for block in re.split(r'\n\s*\n', counted):
         items, prose = [], []
 
         def flush_list():
@@ -393,6 +409,29 @@ def self_test():
         '**Waiting on you: please confirm before I start the Click Blades autopilot.**\n\n'
         '- **Owner 1** Wire all 2,506 cars.\n'
         '- **Start** Reply "go" to kick off Owners 1 and 2 now.')
+    # VSTA-482: direct human questions and explicit Blocked lines never fire the trap.
+    buried = (
+        '**This autopilot builds only the new Click Blades wiper dev store.**\n\n'
+        '- **Owner 1** Wire all 2,506 cars.\n'
+        '- **Start** Reply "go" to kick off Owners 1 and 2 now.')
+    assert any('buried confirmation trap' in v for v in reply_brevity_violations(buried))
+    question = {'last_user_message':
+                'Did you ever reply to me when I asked you how we can remove Monzo?'}
+    assert is_user_question(question)
+    assert not any('buried confirmation trap' in v
+                   for v in reply_brevity_violations(buried, question))
+    assert not is_user_question({'last_user_message': '[Message from CLI] drain the view?'})
+    assert any('buried confirmation trap' in v for v in reply_brevity_violations(
+        buried, {'last_user_message': '[Message from CLI] drain the view?'}))
+    assert not any('buried confirmation trap' in v for v in reply_brevity_violations(
+        buried + '\n\nBlocked: waiting on Valentin for the store link.'))
+    for violation in reply_brevity_violations(buried):
+        assert 'Waiting on you: please confirm' not in violation
+    footer = ('View: [Vstack](https://app.hypertask.ai/project?id=13556&view=vstack) '
+              'Open: 5 · Done: 1h 2 · 3h 1 · 6h 0 · 12h 0 · Loop: on (5m) · 20:05 CET')
+    assert not reply_brevity_violations(
+        '\n'.join('- ' + 'word ' * 31 for _ in range(5)) + '\n\n' + footer)
+    assert not reply_brevity_violations('word ' * 40 + '\n' + footer)
     for message in (REPLY_BREVITY_MESSAGE, *reply_brevity_violations('word ' * 161),
                     *reply_brevity_violations('\n'.join('- item' for _ in range(6)))):
         if message.startswith(('paragraph', 'bullet')):

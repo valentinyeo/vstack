@@ -526,6 +526,15 @@ def drain_violation(visible_text, env=None, payload=None):
         return None
     if actionable <= 0:
         return None
+    turn_tail, _full_tail = recent_transcript_tail(payload)
+    turn_commands = turn_shell_commands(turn_tail)
+    user_msg = latest_user_message(payload)
+    human_question = bool(user_msg and '?' in user_msg and not CLI_LOOP_WAKE.search(user_msg))
+    prose = PULSE_FOOTER.sub('', text)
+    active = bool(ACTIVE_WORK.search(turn_commands))
+    reported = bool(OPEN_REPORT.search(prose) or incomplete_goal_signals(prose))
+    if human_question and not active and not reported:
+        return None
     if not has_recurring_loop(session, env):
         return DRAIN_LOOP_OFF_MESSAGE
     if active_workers > 0:
@@ -534,15 +543,10 @@ def drain_violation(visible_text, env=None, payload=None):
         return None
     if waiting_on_open_pr_ci(pulse, text):
         return None
-    turn_tail, _full_tail = recent_transcript_tail(payload)
-    turn_commands = turn_shell_commands(turn_tail)
     if (DETACHED_LAUNCH.search(turn_commands) or TICKET_CLOSED.search(turn_commands)
             or ONCE_START.search(turn_commands)):
         return None
-    wake = bool(CLI_LOOP_WAKE.search(latest_user_message(payload)))
-    active = bool(ACTIVE_WORK.search(turn_commands))
-    prose = PULSE_FOOTER.sub('', text)
-    reported = bool(OPEN_REPORT.search(prose) or incomplete_goal_signals(prose))
+    wake = bool(CLI_LOOP_WAKE.search(user_msg))
     if not (wake or active or reported):
         return None
     if live_session_worker_count(session, env) > 0:
@@ -724,6 +728,14 @@ def self_test():
         pulse(open=5, actionable=5, active_workers=0)
         if mission_loop_violation(clean, env) != [DRAIN_LOOP_OFF_MESSAGE]:
             bad.append('actionable pulse with Loop: OFF is not blocked')
+        # VSTA-482: a pure human question with Loop: OFF and actionable tickets passes.
+        question = Path(raw, 'monzo-question.jsonl')
+        question.write_text(json.dumps({
+            'type': 'USER_INPUT',
+            'content': 'Did you ever reply to me when I asked how we can remove Monzo?'}) + '\n')
+        answer = '**No, I never replied to the Monzo question.**\n\n' + clean
+        if mission_loop_violation(answer, env, {'transcript_path': str(question)}):
+            bad.append('VSTA-482: pure human question with Loop: OFF is held')
         (state / 'view.json').write_text(json.dumps(
             {'name': 'view', 'session': 'drain-sess', 'once': False}))
         if mission_loop_violation(clean, env, {'transcript_path': str(wake)}) != [

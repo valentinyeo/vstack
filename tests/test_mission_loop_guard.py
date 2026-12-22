@@ -200,6 +200,16 @@ class MissionLoopGuard(unittest.TestCase):
         self.assertEqual(mission_loop_violation(clean, env), [DRAIN_LOOP_OFF_MESSAGE])
         self.assertIn('agent-loop start', self.blocked_by_hook(clean, env))
         self.assertIn('--view <slug>', self.blocked_by_hook(clean, env))
+        # VSTA-482: a pure human question with Loop: OFF and actionable tickets passes.
+        question = self.state / 'monzo.jsonl'
+        question.write_text(json.dumps({
+            'type': 'USER_INPUT',
+            'content': 'Did you ever reply to me when I asked how we can remove Monzo?'}) + '\n')
+        answer = f'**No, I never replied to the Monzo question.**\n\n{clean}'
+        self.assertEqual(mission_loop_violation(
+            answer, env, {'transcript_path': str(question)}), [])
+        # CLI wakes and payload=None still hit the Loop: OFF block.
+        self.assertEqual(mission_loop_violation(clean, env, payload), [DRAIN_LOOP_OFF_MESSAGE])
         # b) Recurring loop armed, idle loop-wake turn still blocks.
         self.arm('mission', once=False)
         self.assertEqual(mission_loop_violation(clean, env, payload), [DRAIN_IDLE_MESSAGE])
