@@ -195,6 +195,14 @@ def deliver(config, binary, message):
                    env=env, timeout=30, check=True)
 
 
+def silent_due(config, now):
+    """True when a recurring loop has stayed quiet past its max_silent window."""
+    max_silent = int(config.get('max_silent', 0 if config.get('once') else DEFAULT_MAX_SILENT))
+    last_activity = max(config.get('armed_at', 0), config.get('last_wake_at', 0),
+                        config.get('last_alert_at', 0))
+    return max_silent > 0 and last_activity > 0 and now - last_activity >= max_silent
+
+
 def normal_wake(config, path, binary, args, now, output):
     """exit 0 wakes the chat, then disarms a --once loop even when the send fails."""
     had_error = bool(config.get('consecutive_errors')) or 'last_error' in config
@@ -204,7 +212,8 @@ def normal_wake(config, path, binary, args, now, output):
         save(config, path, args)
         return 0
     if (not config.get('once') and not config.get('repeat')
-            and config.get('last_wake_output') == output):
+            and config.get('last_wake_output') == output
+            and not silent_due(config, now)):
         if had_error:
             save(config, path, args)
         return 0

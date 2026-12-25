@@ -293,6 +293,49 @@ class AgentLoop(unittest.TestCase):
         self.assertEqual(len(self.sent()), 1)
         self.assertEqual(state.read_bytes(), before)
 
+    def test_identical_output_wakes_again_once_max_silent_elapses(self):
+        self.start('pr-watch', 'echo same', '--max-silent', '1m')
+        self.run_loop('tick', '--name', 'pr-watch')
+        self.run_loop('tick', '--name', 'pr-watch')
+        self.assertEqual(len(self.sent()), 1)
+        past = time.time() - 120
+        self.patch_state(armed_at=past, last_wake_at=past)
+        state = self.state / 'pr-watch.json'
+        before = state.read_bytes()
+        dry = self.run_loop('tick', '--name', 'pr-watch', '--dry-run')
+        self.assertEqual(dry.returncode, 0)
+        self.assertIn('WOULD WAKE mb-1: Wake: PR changed.\n\nsame', dry.stdout)
+        self.assertEqual(len(self.sent()), 1)
+        self.assertEqual(state.read_bytes(), before)
+        self.assertEqual(self.run_loop('tick', '--name', 'pr-watch').returncode, 0)
+        self.assertEqual(len(self.sent()), 2)
+        self.assertIn('\n\nsame', self.sent()[1])
+        self.assertGreater(self.state_of()['last_wake_at'], past)
+        self.assertEqual(self.state_of()['last_wake_output'], 'same')
+        self.run_loop('tick', '--name', 'pr-watch')
+        self.assertEqual(len(self.sent()), 2)
+
+    def test_identical_output_stays_suppressed_when_max_silent_is_disabled(self):
+        self.start('pr-watch', 'echo same', '--max-silent', '0')
+        self.run_loop('tick', '--name', 'pr-watch')
+        past = time.time() - 100000
+        self.patch_state(armed_at=past, last_wake_at=past)
+        self.run_loop('tick', '--name', 'pr-watch')
+        self.assertEqual(len(self.sent()), 1)
+
+    def test_identical_output_respects_recent_alert_and_cooldown_after_max_silent(self):
+        self.start('pr-watch', 'echo same', '--max-silent', '1m')
+        self.run_loop('tick', '--name', 'pr-watch')
+        past = time.time() - 120
+        self.patch_state(armed_at=past, last_wake_at=past, last_alert_at=time.time() - 10)
+        self.run_loop('tick', '--name', 'pr-watch')
+        self.assertEqual(len(self.sent()), 1)
+        self.start('cooled', 'echo same', '--max-silent', '1m', '--cooldown', '3600')
+        self.run_loop('tick', '--name', 'cooled')
+        self.patch_state(name='cooled', armed_at=past, last_wake_at=past)
+        self.run_loop('tick', '--name', 'cooled')
+        self.assertEqual(len(self.sent()), 2)
+
     def test_cooldown_holds_repeat_wakes_even_when_output_changes(self):
         for name, extra in (('pr-watch', ()), ('repeat-watch', ('--repeat',))):
             with self.subTest(name=name):

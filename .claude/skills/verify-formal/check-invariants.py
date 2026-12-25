@@ -131,8 +131,11 @@ def model(config, code, idle, dry_run, detail):
         after.pop('last_error', None)
         if NOW - wake < cooldown:
             return {'removed': False, 'state': after, 'sends': [], 'printed': ''}
+        last_activity = max(armed, wake, alert)
+        silent_due = max_silent > 0 and last_activity > 0 and NOW - last_activity >= max_silent
         if (not once and not config.get('repeat')
-                and config.get('last_wake_output') == OUTPUT):
+                and config.get('last_wake_output') == OUTPUT
+                and not silent_due):
             return {'removed': False, 'state': after if had_error else dict(config),
                     'sends': [], 'printed': ''}
         message = PROMPT + (f'\n\n{OUTPUT}' if OUTPUT else '')
@@ -191,8 +194,11 @@ def assert_invariants(config, code, idle, dry, got):
     wake = config.get('last_wake_at', 0)
     state = got['state'] or {}
     recovered = once and wake > 0
+    last_activity = max(config.get('armed_at', 0), wake, config.get('last_alert_at', 0))
+    silent_due = max_silent > 0 and last_activity > 0 and NOW - last_activity >= max_silent
     suppressed = (not once and not repeat
-                  and config.get('last_wake_output') == OUTPUT)
+                  and config.get('last_wake_output') == OUTPUT
+                  and not silent_due)
     if dry:
         assert not got['sends'], ('a dry tick never sends', where)
         assert got['removed'] or got['state'] == config, ('a dry tick never writes', where)
@@ -227,6 +233,10 @@ def assert_invariants(config, code, idle, dry, got):
     if (code == 0 and idle and not dry and not once and repeat
             and NOW - wake >= cooldown):
         assert len(got['sends']) == 1, ('repeat opts out of wake dedupe', where)
+    if (code == 0 and idle and not dry and not once
+            and config.get('last_wake_output') == OUTPUT
+            and silent_due and NOW - wake >= cooldown):
+        assert len(got['sends']) == 1, ('max_silent wakes even on identical stdout', where)
     if code in DETAIL and idle and not dry and not got['sends'] and not recovered:
         recent = max(wake, config.get('last_alert_at', 0))
         quiet = (threshold <= 0 or errors + 1 < threshold
@@ -282,6 +292,11 @@ def loop_states():
     activity_options = (
         {'last_wake_at': 0, 'armed_at': NOW},
         {'last_wake_at': NOW - 1, 'armed_at': NOW},
+        {'last_wake_at': NOW - 21599, 'armed_at': NOW - 30000, 'max_silent': 21600},
+        {'last_wake_at': NOW - 21600, 'armed_at': NOW - 30000, 'max_silent': 21600},
+        {'last_wake_at': NOW - 21600, 'armed_at': NOW - 30000, 'last_alert_at': NOW - 100,
+         'max_silent': 21600},
+        {'last_wake_at': NOW - 100000, 'armed_at': NOW - 100000, 'max_silent': 0},
         {'last_wake_at': 0, 'armed_at': NOW - 100000, 'max_silent': 21600},
     )
     error_states = ({}, {'consecutive_errors': 1}, {'last_error': 'old crash'})
@@ -293,7 +308,8 @@ def loop_states():
                   'cooldown': cooldown, 'repeat': repeat, 'systemd': False,
                   'error_threshold': 2,
                   'max_silent': activity.get('max_silent', 0 if once else 21600),
-                  'last_wake_at': activity['last_wake_at'], 'last_alert_at': 0,
+                  'last_wake_at': activity['last_wake_at'],
+                  'last_alert_at': activity.get('last_alert_at', 0),
                   'armed_at': activity['armed_at']}
         config.update(errors)
         if saved != 'absent':

@@ -23,6 +23,7 @@ Invariants the model asserts by name:
 - A crash or timeout below the threshold, with alerts disabled, or inside cooldown stays quiet and only records the strike and its detail.
 - A crash or timeout that reaches the threshold wakes with `[agent-loop error]`, resets the strikes, sets `last_alert_at` and leaves `last_wake_at` untouched, so it never disarms a once-only loop.
 - A stale loop wakes with `[agent-loop stale]` and resets its silence window through `last_alert_at`.
+- An exit 0 recurring loop suppresses identical `last_wake_output` inside `max_silent` (or forever when `max_silent` is 0), and wakes again once `max_silent` elapses past its last activity (unless `--repeat` opts out or cooldown holds it).
 - An exit 0 wake still removes a once-only loop even when sending fails or times out.
 - A once-only loop whose wake is recorded is removed on the next tick without waking again, whatever the check returns.
 - A dry tick never sends and never rewrites state.
