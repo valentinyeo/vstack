@@ -19,14 +19,19 @@ VISIBILITY_MESSAGE = (
     'Worker visibility guard: detached workers must carry MULTIBOT_SESSION_ID so Multi Bot shows the '
     'live subworker count on this chat. Use `~/.local/bin/plan-pick --detached --run ...` (it sets '
     'MULTIBOT_SESSION_ID and PLAN_PICK_WORKER=1 automatically), or pass '
-    '`--setenv="MULTIBOT_SESSION_ID=$MULTIBOT_SESSION_ID"` on `systemd-run`.'
+    '`--setenv="MULTIBOT_SESSION_ID=$MULTIBOT_SESSION_ID"` on `systemd-run`. Never launch workers '
+    'through `nohup`, `setsid`, `tmux`, `screen`, non-detached `plan-pick --run`, or with '
+    'MULTIBOT_SESSION_ID unset.'
 )
 HELP = {'--help', '-h'}
 SHELLS = frozenset({'sh', 'bash', 'zsh'})
 # Naming a tool to read, search or commit is not launching it.
 QUIET = frozenset({'echo', 'printf', 'grep', 'egrep', 'fgrep', 'rg', 'cat', 'git', 'python3', 'python'})
 WORKER_CLIS = frozenset({'plan-pick', 'token-ladder', 'launch-worker.sh', 'claude', 'codex',
-                         'opencode', 'pi'})
+                         'opencode', 'pi', 'cursor-agent'})
+RUN_LAUNCHERS = frozenset({'plan-pick', 'token-ladder'})
+DETACH_WRAPPERS = frozenset({'nohup', 'setsid'})
+MULTIPLEXERS = frozenset({'tmux', 'screen'})
 WRAPPERS = {
     'env': {'-u', '--unset', '-C', '--chdir'},
     'timeout': {'-s', '--signal', '-k', '--kill-after'},
@@ -158,8 +163,86 @@ def worker_launch(payload, unit):
     return low.startswith('plan-pick') or 'worker' in low or mentions_worker(payload)
 
 
-def detached_worker_visibility_block(command, env=None, depth=0):
-    """Block a systemd-run worker launch that would hide the Multi Bot subworker count."""
+def prefix_session_state(args, index):
+    """Return 'cleared', 'set', or 'unchanged' for MULTIBOT_SESSION_ID in args[:index]."""
+    state = 'unchanged'
+    pos = 0
+    while pos < index:
+        token = args[pos]
+        if ASSIGNMENT.match(token):
+            key, _, value = token.partition('=')
+            if key == VISIBILITY_KEY:
+                state = 'set' if value.strip() else 'cleared'
+            pos += 1
+            continue
+        wrapper = Path(token).name
+        pos += 1
+        if wrapper != 'env':
+            while pos < index and args[pos].startswith('-'):
+                option = args[pos]
+                pos += 1
+                if option == '--':
+                    break
+                if option in WRAPPERS.get(wrapper, set()) and pos < index:
+                    pos += 1
+            if wrapper in ('timeout', 'nice', 'sudo') and pos < index and re.match(
+                    r'^[+-]?[\d.]+[smhd]?$', args[pos]):
+                pos += 1
+            continue
+        while pos < index:
+            option = args[pos]
+            if option == '--':
+                pos += 1
+                break
+            if option in ('-i', '--ignore-environment', '-'):
+                state = 'cleared'
+                pos += 1
+            elif option in ('-u', '--unset') and pos + 1 < index:
+                if args[pos + 1] == VISIBILITY_KEY:
+                    state = 'cleared'
+                pos += 2
+            elif option.startswith('--unset='):
+                if option[len('--unset='):] == VISIBILITY_KEY:
+                    state = 'cleared'
+                pos += 1
+            elif option.startswith('-u') and len(option) > 2:
+                if option[2:] == VISIBILITY_KEY:
+                    state = 'cleared'
+                pos += 1
+            elif option in WRAPPERS['env'] and pos + 1 < index:
+                pos += 2
+            elif option.startswith('-'):
+                pos += 1
+            else:
+                break
+    return state
+
+
+def uses_detach_wrapper(args, index):
+    """Whether any wrapper prefix before index is nohup or setsid."""
+    return any(not ASSIGNMENT.match(arg) and Path(arg).name in DETACH_WRAPPERS
+               for arg in args[:index])
+
+
+def multiplexer_launches_worker(rest):
+    """Whether tmux/screen arguments launch a worker CLI directly or via a quoted snippet."""
+    for pos, arg in enumerate(rest):
+        if arg.startswith('-'):
+            continue
+        if mentions_worker(rest[pos:]):
+            return True
+        if any(mentions_worker(group) for group in groups(arg)):
+            return True
+    return False
+
+
+def non_detached_run(name, rest):
+    """Whether plan-pick or token-ladder invokes --run without --detached."""
+    return name in RUN_LAUNCHERS and '--run' in rest and '--detached' not in rest
+
+
+def detached_worker_visibility_block(command, env=None, depth=0, session_unset=False):
+    """Block worker launches inside a Multi Bot chat that hide the live subworker count."""
     if depth > 4 or not isinstance(command, str):
         return None
     env = os.environ if env is None else env
@@ -167,18 +250,50 @@ def detached_worker_visibility_block(command, env=None, depth=0):
         return None
     for args in groups(command):
         index = command_index(args)
-        name = Path(args[index]).name if index < len(args) else ''
+        if index >= len(args):
+            state = prefix_session_state(args, len(args))
+            if state == 'cleared':
+                session_unset = True
+            elif state == 'set':
+                session_unset = False
+            continue
+        name = Path(args[index]).name
+        rest = args[index + 1:]
+        if name == 'unset':
+            if VISIBILITY_KEY in rest:
+                session_unset = True
+            continue
+        if name == 'export':
+            for item in rest:
+                key, found, value = item.partition('=')
+                if found and key == VISIBILITY_KEY:
+                    session_unset = not value.strip()
+            continue
         if name.lower() in QUIET or any(arg in HELP for arg in args[index:]):
             continue
         position = next((i for i, arg in enumerate(args) if Path(arg).name == 'systemd-run'), None)
-        if position is None:
-            script = shell_script(args[index + 1:]) if name in SHELLS else None
-            if script and detached_worker_visibility_block(script, env, depth + 1):
+        if position is not None:
+            assigned, unit, payload = run_parts(args[position + 1:])
+            if worker_launch(payload, unit) and not tagged(assigned):
                 return VISIBILITY_MESSAGE
             continue
-        assigned, unit, payload = run_parts(args[position + 1:])
-        if worker_launch(payload, unit) and not tagged(assigned):
-            return VISIBILITY_MESSAGE
+        state = prefix_session_state(args, index)
+        missing_session = state == 'cleared' or (session_unset and state != 'set')
+        if name in SHELLS:
+            if uses_detach_wrapper(args, index) and mentions_worker(args):
+                return VISIBILITY_MESSAGE
+            script = shell_script(rest)
+            if script and detached_worker_visibility_block(
+                    script, env, depth + 1, session_unset=missing_session):
+                return VISIBILITY_MESSAGE
+            continue
+        if name in MULTIPLEXERS:
+            if multiplexer_launches_worker(rest):
+                return VISIBILITY_MESSAGE
+            continue
+        if mentions_worker(args):
+            if uses_detach_wrapper(args, index) or missing_session or non_detached_run(name, rest):
+                return VISIBILITY_MESSAGE
     return None
 
 
@@ -195,17 +310,43 @@ def self_test():
         "bash -c 'systemd-run --user --no-block plan-pick --run'",
         "systemd-run --user --no-block bash -lc 'cd /tmp/w || exit 1\n~/.local/bin/plan-pick --run'",
         "systemd-run --user --no-block bash -lc 'cd /tmp/w && timeout 1200 ~/.local/bin/plan-pick --run'",
+        'nohup ~/.local/bin/plan-pick --run --rung medium >/tmp/w.log 2>&1 &',
+        'nohup ~/.local/bin/plan-pick --detached --run --rung medium &',
+        'setsid /tmp/launch-worker.sh',
+        "setsid -f bash -lc 'plan-pick --run'",
+        "tmux new-session -d -s worker 'plan-pick --run'",
+        "screen -dm bash -lc 'plan-pick --run'",
+        '~/.local/bin/plan-pick --run --rung medium',
+        '~/.local/bin/plan-pick --run --rung hard &',
+        "bash -lc '~/.local/bin/plan-pick --run'",
+        'env -u MULTIBOT_SESSION_ID ~/.local/bin/plan-pick --detached --run',
+        'env --unset=MULTIBOT_SESSION_ID ~/.local/bin/plan-pick --detached --run',
+        'env -i ~/.local/bin/plan-pick --detached --run',
+        'MULTIBOT_SESSION_ID= ~/.local/bin/plan-pick --detached --run',
+        'MULTIBOT_SESSION_ID= scripts/launch-worker.sh --label mbru-1',
+        'unset MULTIBOT_SESSION_ID && ~/.local/bin/plan-pick --detached --run',
+        "unset MULTIBOT_SESSION_ID; bash -lc 'plan-pick --detached --run'",
     )
     allowed = (
         '~/.local/bin/plan-pick --detached --run --rung medium',
+        '~/.local/bin/plan-pick --plans',
+        '~/.local/bin/plan-pick --rung hard',
+        'scripts/launch-worker.sh --label mbru-1',
+        'MULTIBOT_SESSION_ID=abc ~/.local/bin/plan-pick --detached --run',
+        'env -i MULTIBOT_SESSION_ID=abc ~/.local/bin/plan-pick --detached --run',
+        'env -u MULTIBOT_SESSION_ID multibotd sessions send abc hi && ~/.local/bin/plan-pick --detached --run',
         "systemd-run --user --no-block --unit=plan-pick-V1 --setenv=\"MULTIBOT_SESSION_ID=$MULTIBOT_SESSION_ID\" bash -lc 'plan-pick --run'",
         "systemd-run --user --no-block -E MULTIBOT_SESSION_ID=abc123 bash -lc '/b/plan-pick --run'",
         "systemd-run --user --no-block -EMULTIBOT_SESSION_ID=abc123 bash -lc 'plan-pick --run'",
         "systemd-run --user --no-block bash -lc 'env -u MULTIBOT_SESSION_ID multibotd sessions send hi'",
         'systemd-run --user --scope -- git status',
+        'nohup git status >/tmp/g.log 2>&1 &',
+        'tmux new-session -d -s shell',
         'echo systemd-run --user --no-block plan-pick --run',
+        'echo plan-pick --run',
         'systemd-run --user --no-block --help',
-        "cat > brief.txt <<'EOF'\nsystemd-run --user plan-pick --run\nEOF",
+        '~/.local/bin/plan-pick --run --help',
+        "cat > brief.txt <<'EOF'\nsystemd-run --user plan-pick --run\nplan-pick --run\nEOF",
         'git log --oneline plan-pick',
     )
     bad = []

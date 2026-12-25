@@ -27,7 +27,8 @@ class QuotaGuard(unittest.TestCase):
 
     def owner_env(self):
         """An owner chat, whatever launched this test run."""
-        return {key: value for key, value in os.environ.items() if key != 'PLAN_PICK_WORKER'}
+        return {key: value for key, value in os.environ.items()
+                if key not in ('PLAN_PICK_WORKER', 'MULTIBOT_SESSION_ID')}
 
     def worker_env(self):
         return {**self.owner_env(), 'PLAN_PICK_WORKER': '1'}

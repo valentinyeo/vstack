@@ -25,6 +25,14 @@ BLOCKED = (
     "systemd-run --user --no-block --unit=plan-pick-123 bash -lc '~/.local/bin/plan-pick --rung medium --run'",
     "systemd-run --user --no-block --setenv=MULTIBOT_SESSION_ID= bash -lc 'plan-pick --run'",
     'systemd-run --user --no-block --unit=mb-worker-1 /tmp/launch-worker.sh',
+    'nohup ~/.local/bin/plan-pick --run --rung medium >/tmp/w.log 2>&1 &',
+    'setsid /tmp/launch-worker.sh',
+    "tmux new-session -d -s worker 'plan-pick --run'",
+    "screen -dm bash -lc 'plan-pick --run'",
+    '~/.local/bin/plan-pick --run --rung medium',
+    'env -u MULTIBOT_SESSION_ID ~/.local/bin/plan-pick --detached --run',
+    'MULTIBOT_SESSION_ID= ~/.local/bin/plan-pick --detached --run',
+    'unset MULTIBOT_SESSION_ID && ~/.local/bin/plan-pick --detached --run',
 )
 ALLOWED = (
     'systemd-run --user --no-block --setenv="MULTIBOT_SESSION_ID=$MULTIBOT_SESSION_ID" '
@@ -32,6 +40,11 @@ ALLOWED = (
     "systemd-run --user --no-block --setenv MULTIBOT_SESSION_ID=abc bash -lc 'plan-pick --run'",
     "systemd-run --user --no-block -E MULTIBOT_SESSION_ID=abc bash -lc 'plan-pick --run'",
     '~/.local/bin/plan-pick --detached --run --rung medium',
+    '~/.local/bin/plan-pick --plans',
+    'scripts/launch-worker.sh --label mbru-1',
+    'env -u MULTIBOT_SESSION_ID multibotd sessions send abc hi && ~/.local/bin/plan-pick --detached --run',
+    'nohup git status >/tmp/g.log 2>&1 &',
+    'tmux new-session -d -s shell',
     "systemd-run --user --no-block bash -lc 'env -u MULTIBOT_SESSION_ID multibotd sessions send hi'",
     'systemd-run --user --scope -- git status',
 )
