@@ -18,55 +18,100 @@ EXCLUSIONS = ('.*', 'systemd-*', 'ssh-*', 'tmux-*', 'screen-*', 'pulse-*', 'dbus
               'snap.*', 'multiprompt*', 'agent-host*')
 
 
+def _excluded(name):
+    return name == '.git' or any(fnmatch.fnmatch(name, pattern) for pattern in EXCLUSIONS)
+
+
 def safe_entry(path, cutoff):
     """A stale parent alone is not proof: every descendant must be stale and ours."""
     try:
+        uid = os.getuid()
+        if _excluded(path.name) or path.is_mount():
+            return False
         root = path.lstat()
-        stack = [path]
+        if (root.st_uid != uid or root.st_mtime >= cutoff
+                or stat.S_ISLNK(root.st_mode)
+                or not (stat.S_ISREG(root.st_mode) or stat.S_ISDIR(root.st_mode))):
+            return False
+        if not stat.S_ISDIR(root.st_mode):
+            return True
+        stack = [os.fspath(path)]
         while stack:
             current = stack.pop()
-            info = current.lstat()
-            if (info.st_uid != os.getuid() or info.st_dev != root.st_dev
-                    or info.st_mtime >= cutoff or current.is_mount()
-                    or stat.S_ISLNK(info.st_mode)
-                    or not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode))
-                    or current.name == '.git'
-                    or any(fnmatch.fnmatch(current.name, pattern) for pattern in EXCLUSIONS)):
+            has_head = False
+            has_objects = False
+            with os.scandir(current) as entries:
+                for entry in entries:
+                    name = entry.name
+                    if _excluded(name):
+                        return False
+                    info = entry.stat(follow_symlinks=False)
+                    if (info.st_uid != uid or info.st_dev != root.st_dev
+                            or info.st_mtime >= cutoff
+                            or stat.S_ISLNK(info.st_mode)):
+                        return False
+                    if stat.S_ISDIR(info.st_mode):
+                        if name == 'objects':
+                            has_objects = True
+                        stack.append(entry.path)
+                    elif stat.S_ISREG(info.st_mode):
+                        if name == 'HEAD':
+                            has_head = True
+                    else:
+                        return False
+            if has_head and has_objects:
                 return False
-            if current.is_dir():
-                # Bare repositories and git worktrees belong to repo-tidy, never this timer.
-                if (current / 'HEAD').exists() and (current / 'objects').is_dir():
-                    return False
-                stack.extend(current.iterdir())
         return True
     except OSError:
         return False
 
 
-def active_paths():
-    """Keep open files and process working directories, including non-git scratch work."""
-    paths = []
-    for process in Path('/proc').glob('[0-9]*'):
-        for link in [process / 'cwd', *process.glob('fd/*')]:
+def active_names(directory):
+    """Top-level names under directory currently held open or used as cwd by any process."""
+    prefixes = {os.fspath(directory).rstrip('/') + '/'}
+    try:
+        prefixes.add(os.fspath(directory.resolve()).rstrip('/') + '/')
+    except OSError:
+        pass
+    names = set()
+    try:
+        proc_entries = list(os.scandir('/proc'))
+    except OSError:
+        return names
+    for proc in proc_entries:
+        if not proc.name.isdigit():
+            continue
+        links = [os.path.join(proc.path, 'cwd')]
+        fd_dir = os.path.join(proc.path, 'fd')
+        try:
+            with os.scandir(fd_dir) as fds:
+                links.extend(fd.path for fd in fds)
+        except OSError:
+            pass
+        for link in links:
             try:
-                target = link.readlink()
-                if target.is_absolute():
-                    paths.append(target)
+                target = os.readlink(link)
             except OSError:
-                pass
-    return paths
+                continue
+            for prefix in prefixes:
+                if target.startswith(prefix):
+                    top = target[len(prefix):].split('/', 1)[0]
+                    if top:
+                        names.add(top)
+                    break
+    return names
 
 
 def tidy(directory, days, apply=False, docker=False):
     cutoff = time.time() - days * 86400
-    active = active_paths()
+    active = active_names(directory)
     for path in sorted(directory.iterdir()):
-        if any(target == path or path in target.parents for target in active):
+        if path.name in active:
             continue
         if not safe_entry(path, cutoff):
             continue
         print(f'{"REMOVE" if apply else "WOULD REMOVE"} {path}')
-        if apply and safe_entry(path, cutoff):
+        if apply:
             try:
                 if path.is_dir():
                     shutil.rmtree(path)
