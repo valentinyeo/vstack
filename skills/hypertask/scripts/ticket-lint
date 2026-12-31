@@ -47,9 +47,15 @@ DESIGN_PICK = re.compile(r"\b(build|pick|choose|use|go with|ship)\b[^.?\n]{0,80}
 PAID_API = ("zero-API economics: never propose a paid API testing budget or agent tests on the $200 Anthropic "
             "or Google free gift (those are for Hypertask clients only). Tests run on GitHub CI, agent work "
             "on subscriptions")
-API_BUDGET = re.compile(r"\bmicro[- ]?budgets?\b|\b(?:test(?:ing)?|evals?|QA|API|overflow)[- ](?:budgets?|caps?|allowances?)\b"
-                        r"|[$€£]\s?\d[\d,]*(?:\.\d+)?\s*(?:/\s*|per\s+|a\s+|each\s+)?(?:task|run|test|eval|week|day|month)s?\b"
-                        r"[^.?\n]{0,60}\b(?:tests?|testing|evals?|QA|API|budget|cap)\b", re.I)
+API_BUDGET = re.compile(r"\bmicro[- ]?budgets?\b|\b(?:test(?:ing)?|evals?|QA|API|overflow)[- ](?:budgets?|caps?|allowances?)\b", re.I)
+PER_UNIT = re.compile(r"[$€£]\s?\d[\d,]*(?:\.\d+)?\s*(?:/\s*|per\s+|a\s+|an\s+|each\s+)"
+                      r"(?:task|run|test|eval|week|day|month|ticket|job|PR)s?\b", re.I)
+TEST_WORDS = re.compile(r"\b(?:tests?|testing|evals?|QA|API|budgets?|caps?|capped)\b", re.I)
+API_CONTEXT = re.compile(
+    r"\b(?:APIs?|LLMs?|tokens?|models?|agents?|subagents?|workers?|evals?|verifiers?|"
+    r"benchmarks?|openrouter|anthropic|openai|deepseek|claude|gemini|codex|vercel|pay[- ]per[- ]use)\b",
+    re.I,
+)
 CLIENT_GIFT = re.compile(r"\b(?:anthropic|claude|google|gemini)\b[^.\n]{0,40}\b(?:credits?|gifts?)\b"
                          r"|\b(?:credits?|gifts?)\b[^.\n]{0,40}\b(?:anthropic|claude|google|gemini)\b"
                          r"|\$200\b[^.\n]{0,30}\b(?:credits?|gifts?)\b", re.I)
@@ -64,7 +70,10 @@ def paid_api_rules(text, old=""):
         if line in seen:
             continue
         for s in re.split(r"(?<=[.!?;])\s+", QUOTE.sub(" ", line)):
-            if not REFUSAL.search(s) and (API_BUDGET.search(s) or (CLIENT_GIFT.search(s) and AGENT_USE.search(s))):
+            budget = API_BUDGET.search(s) or (
+                PER_UNIT.search(s) and TEST_WORDS.search(s) and API_CONTEXT.search(s)
+            )
+            if not REFUSAL.search(s) and (budget or (CLIENT_GIFT.search(s) and AGENT_USE.search(s))):
                 return [f"{PAID_API}: {s[:80]}"]
     return []
 

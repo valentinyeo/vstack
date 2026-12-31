@@ -37,8 +37,11 @@ lint = load('ticket_lint_zero_api', LINT)
 PAST_COMMANDS = ('curl https://openrouter.ai/api/v1/chat/completions -H "Authorization: Bearer $KEY" -d @q.json',
                  'pi --provider vercel-ai-gateway --model deepseek/deepseek-v4.1-flash -p "run the evals"')
 PAST_REPLIES = ('Approve a hard-capped $5 per task and $25 per week testing budget',
-                'Agents freely run tests on your included $200 per month Anthropic credit')
-PAST_TICKETS = ('Confirm a $5 task and $25 weekly test cap', 'Run tests on the $200 Anthropic credit')
+                'Agents freely run tests on your included $200 per month Anthropic credit',
+                'Allow $2 per run for API tests on OpenRouter')
+PAST_TICKETS = ('Confirm a $5 task and $25 weekly test cap',
+                'Run tests on the $200 Anthropic credit',
+                'Spend $2 per run on API tests')
 
 
 class PacerGuard(unittest.TestCase):
@@ -96,7 +99,9 @@ class StopHook(unittest.TestCase):
                       'The $200 Anthropic gift and the Google free gift are only for Hypertask clients.',
                       'Paid API usage is forbidden unless you explicitly approve a specific provider.',
                       'Do you approve DeepSeek as an explicit exception for this one verifier run?',
-                      'Claude Max costs $200 per month.'):
+                      'Claude Max costs $200 per month.',
+                      'Should the invoice charge €40 per test for only 10 tests?',
+                      'Invoice line item is €40/test for 10 client A/B tests, capped at €400.'):
             with self.subTest(reply=reply):
                 self.assertEqual(self.decide(reply), {})
 
@@ -121,7 +126,8 @@ class TicketLint(unittest.TestCase):
     def test_subscription_and_client_only_text_passes(self):
         for text in ('Tests run on GitHub. Agents use the subscriptions.',
                      'The $200 Anthropic gift is only for Hypertask clients.',
-                     'Agent tests never use the Google free gift.'):
+                     'Agent tests never use the Google free gift.',
+                     'Invoice charges €40 per test for 10 tests.'):
             with self.subTest(text=text):
                 self.assertEqual(lint.lint(text), [])
                 self.assertEqual(self.run_lint(text).returncode, 0)

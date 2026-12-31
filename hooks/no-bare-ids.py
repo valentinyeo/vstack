@@ -161,6 +161,11 @@ API_BUDGET = re.compile(r"\bmicro[- ]?budgets?\b|\b(?:test(?:ing)?|evals?|QA|API
 PER_UNIT = re.compile(r"[$€£]\s?\d[\d,]*(?:\.\d+)?\s*(?:/\s*|per\s+|a\s+|an\s+|each\s+)"
                       r"(?:task|run|test|eval|week|day|month|ticket|job|PR)s?\b", re.I)
 TEST_WORDS = re.compile(r"\b(?:tests?|testing|evals?|QA|API|budgets?|caps?|capped)\b", re.I)
+API_CONTEXT = re.compile(
+    r"\b(?:APIs?|LLMs?|tokens?|models?|agents?|subagents?|workers?|evals?|verifiers?|"
+    r"benchmarks?|openrouter|anthropic|openai|deepseek|claude|gemini|codex|vercel|pay[- ]per[- ]use)\b",
+    re.I,
+)
 CLIENT_GIFT = re.compile(r"\b(?:anthropic|claude|google|gemini)\b[^.\n]{0,40}\b(?:credits?|gifts?)\b"
                          r"|\b(?:credits?|gifts?)\b[^.\n]{0,40}\b(?:anthropic|claude|google|gemini)\b"
                          r"|\$200\b[^.\n]{0,30}\b(?:credits?|gifts?)\b", re.I)
@@ -255,7 +260,9 @@ def paid_api_proposals(reply):
         sentence = " ".join(sentence.split())
         if not sentence or REFUSAL.search(sentence):
             continue
-        budget = API_BUDGET.search(sentence) or (PER_UNIT.search(sentence) and TEST_WORDS.search(sentence))
+        budget = API_BUDGET.search(sentence) or (
+            PER_UNIT.search(sentence) and TEST_WORDS.search(sentence) and API_CONTEXT.search(sentence)
+        )
         gift = CLIENT_GIFT.search(sentence) and AGENT_USE.search(sentence)
         if (budget or gift) and sentence not in found:
             found.append(sentence)
@@ -597,6 +604,9 @@ def self_test():
         ("Let evals use the Google free gift.", 1, "a Google gift ask"),
         ("Set a micro-budget of $3 a day for API evals.", 1, "a micro-budget"),
         ("Add an overflow cap for paid models.", 1, "an overflow cap"),
+        ("Allow $2 per run for API tests on OpenRouter.", 1, "per-run API test spend"),
+        ("Should the invoice charge €40 per test for only 10 tests?", 0, "client A/B test invoice"),
+        ("Client retainer is €40/test for 10 A/B tests, capped at €400.", 0, "capped A/B test invoice"),
         ("Tests run on GitHub-hosted CI; agent work runs on subscriptions via plan-pick.", 0, "subscription-only"),
         ("The $200 Anthropic gift and the Google free gift are only for Hypertask clients in the app.", 0,
          "client-only gift text"),
