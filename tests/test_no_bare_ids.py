@@ -437,8 +437,8 @@ class Wiring(unittest.TestCase):
 
     def test_screenshots_use_titled_links_or_markdown_images(self):
         text = SKILL.read_text()
-        self.assertIn('titled Markdown link or Markdown image', text)
-        self.assertIn('![Caption](https://...)', text)
+        self.assertIn('Visuals & image embeds', text)
+        self.assertIn('![Caption](https://screencast2.com/<id>.png)', text)
 
     def test_the_hook_sits_beside_the_skill_as_a_link_to_the_shared_copy(self):
         self.assertTrue(BESIDE_SKILL.is_symlink(), 'no-bare-ids.py must be a symlink to the shared hook')
