@@ -266,7 +266,8 @@ class ImageUploads(unittest.TestCase):
         self.assertIn('link_one sc2-upload "$ROOT/scripts/sc2-upload" "$HOME/.local/bin"',
                       (ROOT / 'install').read_text())
         skill = MODE_SKILL.read_text()
-        for phrase in ('sc2-upload <file>', 'screencast2.com', 'HTML pages only'):
+        for phrase in ('Visuals & image embeds', '![Caption](https://screencast2.com/<id>.png)',
+                       'sc2-upload <file>', 'screencast2.com', 'HTML pages only'):
             self.assertIn(phrase, skill)
         rules = RULES.read_text()
         for phrase in ('scripts/sc2-upload', 'hooks/reply_brevity_guard.py', 'hooks/no-bare-ids.py'):
